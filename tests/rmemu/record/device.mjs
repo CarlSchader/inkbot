@@ -46,6 +46,20 @@ async function openGuide() {
   await tap(64,64);    // Hide toolbar
 }
 
+async function ask() {
+  await delay(3600);
+  await tap(1495,408,2000);
+  if (dark(810,1583,60,40) > 1200) await tap(1058,1603,1050);
+  assert(dark(1028,1525,60,40) > 1200, 'Expected Ink mode');
+  for (const stroke of question()) {
+    await play(dev,stroke);
+    await delay(50);
+  }
+  await delay(1700);
+  assert(dark(790,1730,735,385) > 1800, 'No visible handwritten prompt');
+  await tap(1492,1545);
+}
+
 async function record() {
   await openGuide();
   const {reply} = await channel(process.argv[2]);
@@ -59,18 +73,11 @@ async function record() {
     tape.push([clock(),buf]);
   };
   dev.on('rect',update);
-  await delay(3600);
-  await tap(1495,408,2000);
-  if (dark(810,1583,60,40) > 1200) await tap(1058,1603,1050);
-  assert(dark(1028,1525,60,40) > 1200, 'Expected Ink mode');
-  for (const stroke of question()) {
-    await play(dev,stroke);
-    await delay(50);
-  }
-  await delay(1700);
-  assert(dark(790,1730,735,385) > 1800, 'No visible handwritten prompt');
-  await tap(1492,1545);
-  const event = await Promise.race([reply,delay(105000).then(() => { throw Error('No reply'); })]);
+  // Observe Stop or a dropped consumer even during the submission gesture.
+  const [event] = await Promise.race([
+    Promise.all([reply, ask()]),
+    delay(135000).then(() => { throw Error('No reply'); })
+  ]);
   await delay(4750);
   assert(dark(1245,2074,60,40) > 1200, 'Expected Read mode');
   if (/pine loop/i.test(event.reply) && event.sources?.length === 2) {

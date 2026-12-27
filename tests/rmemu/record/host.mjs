@@ -7,24 +7,27 @@ import { once } from 'node:events';
 import { linkSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, rmdirSync, rmSync, writeFileSync } from 'node:fs';
 import { dirname, join, resolve } from 'node:path';
 import { createInterface } from 'node:readline';
-import { Readable } from 'node:stream';
 import { setTimeout as delay } from 'node:timers/promises';
 import { fileURLToPath } from 'node:url';
+import { coversQuestion } from './ink.mjs';
 import { rehearsal } from './rehearse.mjs';
 import { checkEncoder, render } from './render.mjs';
+import { probe, relayAnswer } from './transport.mjs';
 
-const local = 'http://127.0.0.1:47831';
 const doc = 'b473265c-210e-4a56-a1c1-438bcff31f3a';
+const pageOne = '3d0044a2-e80d-4008-91b0-ce42e64898cf';
 
 // One ink-only question on the seeded PDF. Never forward a destination, header,
 // history, additional grant or typed prompt chosen by the device.
 export function checkQuestion(q, health) {
   const user = q.messages?.[0];
   if (q.session !== health.session || q.requestId !== health.requestId || q.stream !== true ||
-      q.messages?.length !== 1 || user?.role !== 'user' || user.text !== '' || !user.ink?.strokes?.length ||
+      !Array.isArray(q.messages) || q.messages.length !== 1 || user?.role !== 'user' || user.text !== '' ||
       q.context?.title !== 'Fox Hollow' || q.context?.page !== 1 || q.context?.pages !== 2 ||
       q.documents?.id !== doc || q.documents.images !== false || q.documents.library !== false ||
+      (q.documents.pageId !== undefined && q.documents.pageId !== pageOne) ||
       q.pageImage !== undefined) throw Error('Expected one ink question on Fox Hollow, page 1, saved text only');
+  if (!coversQuestion(user.ink)) throw Error('Incomplete handwritten question; check all three rows of the pad');
   return {
     session: health.session, requestId: health.requestId, stream: true,
     messages: [{role: 'user', text: '', ink: user.ink}],
@@ -36,10 +39,8 @@ export function checkQuestion(q, health) {
 async function ready(bridge, provider) {
   for (let i = 0; i < 40; i++) {
     if (bridge.exitCode !== null || bridge.signalCode) break;
-    const r = await fetch(local + '/health', {headers: {'X-InkBot-Cancel': '1'},
-      redirect: 'error', signal: AbortSignal.timeout(1500)}).catch(() => null);
-    if (!r) { await delay(100); continue; }
-    const h = await r.json();
+    const h = await probe({prepare: true});
+    if (!h) { await delay(100); continue; }
     if (!h.ok || h.demo || h.provider !== provider || !h.requestId || !h.session || !h.documents || !h.streaming)
       throw Error('Unexpected bridge capabilities');
     return h;
@@ -47,29 +48,10 @@ async function ready(bridge, provider) {
   throw Error('InkBot did not start. Check the local profile and port 47831.');
 }
 
-async function answer(q, input, signal) {
-  const r = await fetch(local + '/v1/chat', {method: 'POST', redirect: 'error', signal,
-    headers: {'Content-Type': 'application/json'}, body: JSON.stringify(q)});
-  if (!r.ok) throw Error(`InkBot rejected the question (${r.status})`);
-  let done = false;
-  for await (const line of createInterface({input: Readable.fromWeb(r.body), crlfDelay: Infinity})) {
-    const event = JSON.parse(line);
-    if (event.error) throw Error(`InkBot: ${event.error}`);
-    input.write(line + '\n');
-    if (event.reply) {
-      done = true;
-      if (![1, 2].every(n => event.sources?.includes(`Fox Hollow · page ${n}`)))
-        console.error('Check this take: the reply did not cite both pages.');
-    }
-  }
-  assert(done, 'No complete answer from InkBot');
-}
-
 // Start the host bridge only once the device is ready, and stop it before
 // encoding. The only port it binds is InkBot's usual workstation loopback.
 async function chat(binary, home, live, lines, device, signal) {
-  const busy = await fetch(local + '/health', {redirect: 'manual', signal: AbortSignal.timeout(1500)}).catch(() => null);
-  if (busy) throw Error('InkBot port already in use. Leave it running and use a different workstation.');
+  if (await probe()) throw Error('InkBot port already in use. Leave it running and use a different workstation.');
   const bridge = spawn(binary, live ? ['-chatgpt'] : ['-provider', 'custom'], {
     env: {HOME: home}, stdio: ['ignore', 'inherit', 'inherit']
   });
@@ -78,18 +60,19 @@ async function chat(binary, home, live, lines, device, signal) {
     const health = await ready(bridge, live ? 'chatgpt' : 'custom');
     device.stdin.write(JSON.stringify(health) + '\n');
     const request = (await lines.next()).value;
+    if (request === 'cancel') throw Error('Recording stopped before submission');
     if (!request || request.length > 512 * 1024) throw Error('Missing or oversized device question');
     const q = checkQuestion(JSON.parse(request), health);
     assert(bridge.exitCode === null && !bridge.signalCode && !signal.aborted, 'Bridge or device disconnected');
     console.error(live ? 'Submitting one InkBot question using ChatGPT plan usage.' : 'Rehearsal: local test provider only.');
-    await answer(q, device.stdin, signal);
+    await relayAnswer(q, device.stdin, lines, signal);
   } finally {
     bridge.kill();
   }
 }
 
 // A local runner or SSH child, not a forwarded port. Protocol in order:
-// PDF digest -> health -> question -> NDJSON reply -> timed display changes.
+// PDF digest -> health -> question -> NDJSON reply -> answered -> display changes.
 async function take(command, sha, output, binary, home, live, stop) {
   const device = spawn(command[0], command.slice(1), {stdio: ['pipe', 'pipe', 'inherit'], timeout: 360000});
   const exited = new Promise(resolve => {
@@ -153,4 +136,7 @@ async function main([mode, binary, target, ...command]) {
   }
 }
 
-if (import.meta.main) main(process.argv.slice(2)).catch(e => { console.error(e.message); process.exitCode = 1; });
+// import.meta.main is unavailable in Node 24.0 and 24.1.
+if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  main(process.argv.slice(2)).catch(e => { console.error(e.message); process.exitCode = 1; });
+}

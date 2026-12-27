@@ -22,7 +22,8 @@ case ${1-} in
             [[ $# == 4 && $3 =~ ^[a-zA-Z0-9_][a-zA-Z0-9_.@-]*$ && $3 != 0.0.0.0 ]] || usage
             # OpenSSH passes the command through the remote login shell.
             [[ $4 =~ ^/?[a-zA-Z0-9_.][a-zA-Z0-9_./-]*$ ]] || usage
-            exec ssh -T -o ControlMaster=no -o ControlPath=none -o ExitOnForwardFailure=yes \
+            # Do not inherit extra LocalForward/RemoteForward directives.
+            exec ssh -F /dev/null -T -o ControlMaster=no -o ControlPath=none -o ExitOnForwardFailure=yes \
                 -o ForwardAgent=no -o ForwardX11=no -L 127.0.0.1:47832:127.0.0.1:47832 \
                 "$3" "$4/tests/rmemu/record.sh login"
         fi

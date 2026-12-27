@@ -46,6 +46,32 @@ export function* question() {
   }
 }
 
+// Check the actual pad snapshot before sending it, not just the gestures we
+// attempted. The tablet can coalesce input samples and miss a dot. The three
+// lines of question() occupy separate thirds of the 1440 x 720 pad.
+export function coversQuestion(ink) {
+  if (ink?.width !== 1440 || ink.height !== 720 || !Array.isArray(ink.strokes)) return false;
+  const rows = [17, 12, 14].map(expected => ({expected, count: 0, left: ink.width, right: 0, top: ink.height, bottom: 0}));
+  let points = 0;
+  for (const stroke of ink.strokes) {
+    if (!Array.isArray(stroke) || !stroke.length || (points += stroke.length) > 16384) return false;
+    let row;
+    for (const p of stroke) {
+      if (!Array.isArray(p) || p.length !== 2 || !p.every(Number.isInteger)) return false;
+      const [x, y] = p;
+      if (x < 0 || x > ink.width || y < 0 || y > ink.height) return false;
+      row ??= rows[Math.min(2, Math.floor(3 * y / ink.height))];
+      row.left = Math.min(x, row.left);
+      row.right = Math.max(x, row.right);
+      row.top = Math.min(y, row.top);
+      row.bottom = Math.max(y, row.bottom);
+    }
+    row.count++;
+  }
+  return rows.every(r => Math.abs(r.count - r.expected) <= 2 &&
+    r.left < ink.width * .2 && r.right > ink.width * .7 && r.bottom - r.top > ink.height * .08);
+}
+
 export function circle() {
   const points = Array.from({length:85}, (_,i) => {
     const t = -1.17 - i*0.078;

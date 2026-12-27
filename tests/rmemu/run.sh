@@ -124,6 +124,13 @@ launch() {
         --env LD_PRELOAD=/opt/rmemu/rmemu-shim.so --log-driver=k8s-file \
         --log-opt path="$state/emulator.log" --log-opt max-size=8m "$firmware" \
         /bin/sh /opt/rmemu/entrypoint.sh > "$state/cid"
+    if [[ $cmd == record ]]; then
+        # A failed copy, boot or readiness check must not strand this take.
+        # Use the ID returned by our own create, never a name or previous ID.
+        record_cid=$(<"$state/cid")
+        [[ $record_cid =~ ^[0-9a-f]{64}$ ]] || die 'invalid recording container ID'
+        trap 'p rm -fv "$record_cid" >/dev/null' EXIT
+    fi
     p cp "$state/opt" "$name:/opt"
     p start "$name" >/dev/null
     echo 'Waiting for XOVI to build its firmware hashtable (~60s)…'
@@ -210,8 +217,6 @@ case $cmd in
         # Only this client's private stdin/stdout connect to the recording host.
         launch </dev/null >&2
         isolated
-        cid=$(<"$state/cid")
-        trap 'p rm -fv "$cid" >/dev/null' EXIT
         client -i -v "$state/rmemu/host:/rmemu/host:ro" -v "$src/record:/record:ro" \
             "$node" node /record/device.mjs "${digest%% *}" ;;
     observer)

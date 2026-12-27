@@ -6,10 +6,10 @@ This is a real InkBot panel running in [rmemu](../README.md), not a hardware rec
 
 ## Two roles
 
-- **Emulator:** A disposable ARM64 Linux environment with the [smoke-test prerequisites and firmware entitlement](../README.md#host-and-isolation), plus `flock`. The firmware stays network-isolated. Each take boots clean disposable volumes and removes them afterward. Never give the emulator a personal document, login, key, or host home directory.
-- **Recorder:** A trusted Linux workstation with Go 1.22+, `cc`, a native `libpdfium.so`, Bash, `jq`, Node 24 and FFmpeg with libx264, drawtext and a font. Use the same checkout revision on both machines. They may be the same Linux machine. Run commands from the repo root.
+- **Emulator:** A disposable ARM64 Linux environment with the [smoke-test prerequisites and firmware entitlement](../README.md#host-and-isolation), plus `flock`. Building the bundle with `make package` requires Zig 0.16.0. The firmware stays network-isolated. Each take boots clean disposable volumes and removes them afterward. Never give the emulator a personal document, login, key, or host home directory.
+- **Recorder:** A trusted Linux workstation with Go 1.22+, `cc`, a native `libpdfium.so`, Bash, `jq`, OpenSSH, Node 24 and FFmpeg with libx264, drawtext and a font. Use the same checkout revision on both machines. They may be the same Linux machine. Run commands from the repo root.
 
-The workstation runs the ordinary InkBot bridge and PDF helper against a separate, identically seeded two-page library, **not** a mount of the emulator's library. This demonstrates saved PDF text, not access to annotations or other files. The Node client in the emulator's network namespace serves InkBot's loopback UI protocol. Only a fixture digest, bridge capabilities, one ink-only question, the visible response stream and timed display updates travel over private stdin/stdout. The recorder does not forward arbitrary HTTP requests or expose the model server. As with desktop preview, use a trusted workstation: other local processes can reach the bridge on loopback port 47831 while it runs.
+The workstation runs the ordinary InkBot bridge and PDF helper against a separate, identically seeded two-page library, **not** a mount of the emulator's library. This demonstrates saved PDF text, not access to annotations or other files. The Node client in the emulator's network namespace serves InkBot's loopback UI protocol. Only a fixture digest, bridge capabilities, one ink-only question, the visible response stream, a completion or cancellation marker and timed display updates travel over private stdin/stdout. The recorder contacts InkBot directly on numeric loopback, ignoring HTTP proxy settings. It does not forward arbitrary HTTP requests or expose the model server. As with desktop preview, use a trusted workstation: other local processes can reach the bridge on loopback port 47831 while it runs.
 
 ## Prepare
 
@@ -48,7 +48,7 @@ tests/rmemu/record.sh rehearse rehearsal.mp4 \
   'cd /path/to/inkbot && tests/rmemu/run.sh record /tmp/your-workspace'
 ```
 
-Expect a firmware startup delay. Do not interact with the screen. The recorder uses the original display timing, crops the active portrait area, adds a disclosure strip, and writes a new 24 fps H.264 MP4. It won't overwrite an existing file. The test target is Paper Pro 3.27.1.0, 1620×2160 input and a 1404×1872 active area. Review locally; the [firmware and evidence restrictions](../README.md#scope-and-inputs) apply to recordings too. Don't upload footage or logs to the repository.
+Expect a firmware startup delay. Do not interact with the screen. The recorder checks page one and the approximate stroke counts and coverage of all three lines before forwarding the question. This detects incomplete captures, not what the handwriting says. A matching **Stop** or a disconnected panel aborts the take and the pending bridge request. It cannot undo prior provider usage. The recorder uses the original display timing, crops the active portrait area, adds a disclosure strip, and writes a new 24 fps H.264 MP4. It won't overwrite an existing file. The test target is Paper Pro 3.27.1.0, 1620×2160 input and a 1404×1872 active area. Review locally; the [firmware and evidence restrictions](../README.md#scope-and-inputs) apply to recordings too. Don't upload footage or logs to the repository.
 
 ## Optional: one live ChatGPT take
 
@@ -60,7 +60,7 @@ Only proceed with an eligible account and permission to send the ink, context an
 tests/rmemu/record.sh login --host user@recorder code/inkbot
 ```
 
-Keep SSH open and open the printed private link on the **browser machine**. This forwards only `127.0.0.1:47832` for the duration of sign-in. The [OpenAI callback](https://developers.openai.com/siwc/token-sharing-open-source/sign-in) must return to `127.0.0.1` in that browser. Don't substitute a LAN or Tailscale IP in the link or bind the listener to all interfaces. Don't paste the link, callback or codes into chat.
+Keep SSH open and open the printed private link on the **browser machine**. Use a resolvable hostname or address, not an SSH config alias: the helper ignores SSH config files (`-F /dev/null`) to avoid inheriting unrelated forwards. This forwards only `127.0.0.1:47832` for the duration of sign-in. The [OpenAI callback](https://developers.openai.com/siwc/token-sharing-open-source/sign-in) must return to `127.0.0.1` in that browser. Don't substitute a LAN or Tailscale IP in the link or bind the listener to all interfaces. Don't paste the link, callback or codes into chat.
 
 After authorization, on the **recorder**, run `tests/rmemu/record.sh status`. Substitute `chatgpt live.mp4` for `rehearse rehearsal.mp4` in the rehearsal command. **This submits one question without a further prompt.** Up to four provider requests can count against the plan or enabled credits. Check [usage settings](https://chatgpt.com/settings/usage) first. A failed take may still count. Review the actual reply and its source labels; the model chooses whether to consult both pages.
 
