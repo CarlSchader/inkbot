@@ -15,7 +15,7 @@ qrr=$xovi/exthome/qt-resource-rebuilder
 unit=/run/systemd/system/inkbot.service
 drop=/etc/systemd/system/xochitl.service.d
 service=inkbot-setup.service
-app_version=0.8.0
+app_version=0.11.0
 legacy_components='ChatOverlay DocumentAccess InkPad KeyButton PageContext RmShot TextKeyboard Transcript'
 components="$legacy_components Updates"
 

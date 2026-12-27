@@ -4,7 +4,9 @@
 
 **Upgrading from 0.6.0 or 0.7.0?** Eligible standalone installs can [update from the InkBot panel](#in-app-updates). Saved 0.7.0 chats stay on the tablet, but in-memory chats and drafts won't transfer. From 0.7.0, supported tablets save recent text, pen prompts and replies locally by default, including in demo. InkBot does not encrypt these chats. Use **History** to turn saving off and delete the chat for a document and profile. A live question includes up to five recent exchanges, even when saving is off. [How history works](manual.md#local-chat-history)
 
-**Which version?** The download and build examples below are for [stable v0.7.1](https://github.com/CarlSchader/inkbot/releases/tag/v0.7.1). The [0.8.0 PR](manual.md#release-notes) is unreleased and isn't offered by the updater. In that preview, web search is on by default in live chats with tools, even with a local model. Choose **Web: On → Turn off** before a private question: model-written DuckDuckGo queries can include details from chat or notes. [Web privacy and controls](manual.md#web-search)
+**Which version?** The download and build examples below are for [stable v0.7.1](https://github.com/CarlSchader/inkbot/releases/tag/v0.7.1). The [0.11.0 preview](manual.md#release-notes) is unreleased and isn't offered by the updater. Its [OpenRouter picker](providers.md#choose-an-openrouter-model) and model display aren't in the stable installer.
+
+**Before your first live question in the preview:** [Saved text, Search library and Saved images](manual.md#ask-about-saved-documents) default on when available. The model can request excerpts from other files and images of **one saved page per question** without preview. Use **Document access** to turn them off. [Web](manual.md#web-search) defaults on separately: even with a local model, DuckDuckGo can receive terms based on chat or notes. Tap **Web: On → Turn off** to opt out. Saved choices apply across chats, providers and restarts.
 
 ## Before you begin
 
@@ -54,7 +56,7 @@ Use the setup script **matching the installed app version**. After an in-app upg
 
 `--login` starts the selected bridge without updating the app or restarting the notebook UI. `--resume` asks before restarting the previous mode; it doesn't download, sign in, or choose another provider. It can finish a pending UI activation. Both require a matching installation. An explicit `inkbot.sh stop` clears the mode selection; use `--login` to choose again.
 
-Use `--cli` without `--login` for terminal setup on a first install. Wait for each prompt, enter keys only with echo disabled, and use `q` at the picker to quit. A **new** ChatGPT authorization still requires the browser on this computer. Don't pipe answers or run a session recorder.
+Use `--cli` without `--login` for terminal setup on a first install. Wait for each prompt, enter keys only with echo disabled, and use `q` at the provider menu to quit. A **new** ChatGPT authorization still requires the browser on this computer. Don't pipe answers or run a session recorder.
 
 ## In-app updates
 
@@ -109,6 +111,7 @@ The generated script still fetches the **published v0.7.1 archive**; it does not
 
 **Release maintainers:**
 
+- Advance the minor number once for **each** bug fix or backward-compatible feature and reset the patch number to zero. The [roadmap](../ROADMAP.md) tracks the cumulative unreleased changes from 0.8.0 through 0.11.0. Do not create intermediate tags or downloads for those steps.
 - To support upgrades from 0.6.0, 0.7.0 and 0.7.1, retain the exact 18-file USTAR layout, unchanged service and QMD template. Run each supported prior release's `TestUpdateBundle` on Linux with `INKBOT_TEST_UPDATE_BUNDLE` set to the absolute path of the new archive.
 - Use a stable `vX.Y.Z` tag in `CarlSchader/inkbot`, not a draft or prerelease. Alongside `inkbot-setup` and `SHA256SUMS`, upload exactly one `inkbot-X.Y.Z.tar.gz` (the same bundle pinned by the installer, at most 32 MiB). Verify that GitHub reports its size and SHA-256.
 - Open the release notes with a short plain-text paragraph describing what changed. The tablet shows at most six lines and 600 characters from that introduction. Put headings, links, commands and installation instructions after a blank line.

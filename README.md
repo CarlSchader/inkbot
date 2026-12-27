@@ -10,7 +10,7 @@ Type or handwrite a question about a notebook, PDF or EPUB. Read the AI’s repl
 
 **Chat history is on by default** on supported tablets, including demo. InkBot saves recent text, pen prompts and replies locally per document and profile, without encryption. Choose **History → Turn off & delete** to opt out for that chat. Live questions include up to five recent exchanges, even with saving off. [How history works][history]
 
-**[Circle and ask · 0.8.0 PR](docs/manual.md#release-notes) (unreleased).** In this preview, **Web search defaults on** in live chats with tools. Even local models can send DuckDuckGo queries based on your chat or notes. Tap **Web: On → Turn off** before a private question.
+**[0.11.0 preview](docs/manual.md#release-notes) · unreleased.** Circle a passage or [pick and check your OpenRouter model](docs/providers.md#choose-an-openrouter-model). In live chats with tools, **Saved text, Search library, Saved images and Web are on by default**. Models can request excerpts from other files and images of one saved page per question. Even local models can send DuckDuckGo queries based on your notes. Opt out under **Document access** and **Web** before sending.
 
 ## Quick install from macOS or Linux
 
@@ -39,8 +39,8 @@ For a new install, an upgrade from 0.4.0 or 0.5.0, or an unregistered official b
 With a live provider, try “How can I make this a fair test?” Tap **Type** or **Ink**, then **Send**.
 Keep writing on the page while the reply streams, or tap **Stop**. Drag the sidebar’s left edge to resize it; double-tap the divider to reset.
 
-**Document access → Saved text** defaults on when available. The model can request excerpts from
-the open document. **Search library** and **Saved images** need separate permission for each question.
+**On stable 0.7.1**, saved text from the open document is available on request by default.
+**Search library** and **Saved images** need separate permission for each question.
 Switching documents switches chats and discards unsent drafts. [What gets shared?][privacy]
 
 With the installer matching your InkBot version:
