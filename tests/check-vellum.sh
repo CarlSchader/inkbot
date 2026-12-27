@@ -21,7 +21,7 @@ lic=home/root/.vellum/licenses/inkbot
 mkdir -p "$work/$app/ui" "$work/$lic"
 cp LICENSE tablet/inkbot.sh tablet/inkbot.service "$work/$app/"
 cp tablet/inkbot.qmd "$work/$app/inkbot.qmd.in"
-for name in ChatOverlay InkPad KeyButton PageContext RmShot TextKeyboard Transcript; do
+for name in ChatOverlay DocumentAccess InkPad KeyButton PageContext RmShot TextKeyboard Transcript; do
     cp "ui/$name.qml" "$work/$app/ui/"
 done
 printf 'INKBOT_FLAGS=-demo\n' > "$work/$app/demo.env"
@@ -29,7 +29,13 @@ cp LICENSE "$work/$lic/"
 recipe=packages/inkbot/VELBUILD
 commit=$(awk -F'"' '/^_commit=/{print $2}' "$recipe")
 version=$(awk -F= '/^pkgver=/{v=$2} /^pkgrel=/{r=$2} END{print v "-r" r}' "$recipe")
-printf 'https://github.com/CarlSchader/inkbot/archive/%s.tar.gz\n' "$commit" > "$work/$lic/SOURCES"
+zig=$(awk -F= '/^_zig=/{print $2}' "$recipe")
+{
+    printf 'https://github.com/CarlSchader/inkbot/archive/%s.tar.gz\n' "$commit"
+    for host in x86_64 aarch64; do
+        printf 'https://ziglang.org/download/%s/zig-%s-linux-%s.tar.xz\n' "$zig" "$host" "$zig"
+    done
+} > "$work/$lic/SOURCES"
 
 for arch in aarch64 armv7; do
     cp "dist/$arch/inkbot-$version.apk" "$work/package.apk"
@@ -45,9 +51,10 @@ app=/home/root/inkbot
 base=/home/root/.vellum/share/inkbot
 patch=/home/root/xovi/exthome/qt-resource-rebuilder/inkbot.qmd
 key=/home/root/.config/inkbot.env
+profile=/home/root/.config/inkbot-providers/custom.json
 {
     (cd /check && find home)
-    printf '%s\n' "${base#/}/inkbot" .PKGINFO .pre-install .post-install .pre-upgrade .post-upgrade .pre-deinstall
+    printf '%s\n' "${base#/}/inkbot" "${base#/}/inkbot-pdf" .PKGINFO .pre-install .post-install .pre-upgrade .post-upgrade .pre-deinstall
     printf '.SIGN.RSA.%s\n' "$(basename /check/keys/*.rsa.pub)"
 } | sort > /expected
 find . -mindepth 1 | cut -c3- | sort > /actual
@@ -62,9 +69,19 @@ for dep in xovi 'qt-resource-rebuilder>=19' 'qt-resource-rebuilder<20' \
            'remarkable-os>=3.24' 'remarkable-os<3.31' '!rm-agent' '!inkcolumn'; do
     grep -Fqx "depend = $dep" .PKGINFO
 done
-case $arch in armv7) cpu=ARM ;; aarch64) cpu=AArch64 ;; esac
-readelf -h ".$base/inkbot" | grep -Eq "Machine: +$cpu$"
+case $arch in
+    armv7) cpu=ARM; loader=/lib/ld-linux-armhf.so.3 ;;
+    aarch64) cpu=AArch64; loader=/lib/ld-linux-aarch64.so.1 ;;
+esac
+for bin in inkbot inkbot-pdf; do
+    [ -x ".$base/$bin" ]
+    readelf -h ".$base/$bin" | grep -Eq "Machine: +$cpu$"
+done
+# Static Go bridge; isolated PIE helper loads the tablet's own PDFium at runtime.
 if readelf -l ".$base/inkbot" | grep -Eq 'INTERP|DYNAMIC'; then exit 1; fi
+readelf -h ".$base/inkbot-pdf" | grep -Eq 'Type: +DYN '
+readelf -l ".$base/inkbot-pdf" | grep -Fq "[Requesting program interpreter: $loader]"
+if readelf -d ".$base/inkbot-pdf" | grep -Eq 'RPATH|RUNPATH|libpdfium'; then exit 1; fi
 
 # apk may unpack files even when pre-install fails. A failed install and
 # subsequent purge must leave a colliding manual install and its key alone.
@@ -73,12 +90,13 @@ absent() { [ ! -e "$1" ] && [ ! -L "$1" ] || { echo "unexpected: $1" >&2; exit 1
 mkdir -p "$app" "$(dirname "$key")" "$(dirname "$patch")"
 echo manual > "$app/marker"
 echo fixture > "$key"
+(umask 077; mkdir "$(dirname "$profile")"; echo fixture > "$profile")
 reject sh .pre-install
 mv home/root/.vellum /home/root/
 reject sh .post-install
 VELLUM_PURGE=1 sh .pre-deinstall
 grep -qx manual "$app/marker"
-grep -qx fixture "$key"
+grep -qx fixture "$key"; grep -qx fixture "$profile"
 rm "$app/marker"; rmdir "$app"
 ln -s /unrelated "$patch"
 reject sh .pre-install
@@ -113,18 +131,19 @@ reject "$app/inkbot.sh" uninstall
 reject "$app/inkbot.sh" preflight  # no tablet or hashtable in this container
 absent "$patch"; absent "$base/mode.env"; absent "$base/inkbot.qmd"
 absent /run/systemd/system/inkbot.service
-ln -s "$base/demo.env" "$base/mode.env"
+(umask 077; printf 'INKBOT_FLAGS=-provider custom\n' > "$base/custom.env")
+ln -s "$base/custom.env" "$base/mode.env"
 { printf 'VERSION "3.29.0.120"\n'; cat "$base/inkbot.qmd.in"; } > "$base/inkbot.qmd"
 ln -s "$base/inkbot.qmd" "$patch"
 sh .pre-upgrade
-absent "$app"; absent "$patch"; absent "$base/mode.env"; absent "$base/inkbot.qmd"
+absent "$app"; absent "$patch"; absent "$base/mode.env"; absent "$base/custom.env"; absent "$base/inkbot.qmd"
 sh .post-upgrade
 [ "$(readlink "$app")" = "$base" ]
 sh .pre-deinstall
-absent "$app"; grep -qx fixture "$key"
+absent "$app"; grep -qx fixture "$key"; grep -qx fixture "$profile"
 sh .post-install
 VELLUM_PURGE=1 sh .pre-deinstall
-absent "$app"; absent "$key"
+absent "$app"; absent "$key"; absent "$profile"
 for legacy in rm-agent inkcolumn; do grep -qx legacy "/home/root/.config/$legacy.env"; done
 echo "$arch: signed manifest, architecture and ownership hooks passed"
 CHECK

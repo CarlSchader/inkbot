@@ -1,8 +1,10 @@
 # Packaging InkBot for Vellum
 
-`inkbot/VELBUILD` is a standalone recipe for **0.3.0-r0**. It is not a catalog listing. See the [tablet guide](../README.md) for precautions, supported firmware, migration, activation and removal. The APK is for Vellum on reMarkable, **not Android**.
+`inkbot/VELBUILD` is a standalone recipe for **0.4.0-r0**. It is not a catalog listing. See the [tablet guide](../README.md) for precautions, supported firmware, migration, activation and removal. The APK is for Vellum on reMarkable, **not Android**.
 
-Both APKs include the `RmShot.qml` client, **not** the screenshot plugins. Text and ink work without them. **View unavailable** is expected by default. The [optional image review](../README.md#optional-paper-pro-page-images) requires separately installed, verified extensions and a specific Paper Pro 3.27.1.0 portrait layout. Don't overwrite package-managed XOVI files to enable it.
+Both APKs include `DocumentAccess.qml` and the `inkbot-pdf` helper. The helper uses the tablet's existing `/usr/lib/libpdfium.so` at runtime. No PDFium library, model, document or account settings are bundled. A missing or incompatible library makes PDF extraction unavailable; it does not trigger an upload of the file.
+
+Both APKs also include the `RmShot.qml` client, **not** the screenshot plugins. Text and ink work without them. **View unavailable** is expected by default. The [optional image review](../README.md#optional-paper-pro-page-images) requires separately installed, verified extensions and a specific Paper Pro 3.27.1.0 portrait layout. Don't overwrite package-managed XOVI files to enable it.
 
 ## Build locally
 
@@ -19,24 +21,24 @@ make vellum                  # both targets, serially
 # Or: make vellum-armv7      # reMarkable 1 / 2
 ```
 
-The recipe fetches the **pinned public commit**, not your working tree, checks its SHA-512, and builds with the pinned official Go image. The Go build itself has module downloads and cgo disabled. vbuild still needs network access for the source, metadata and builder images. The outer builder is selected by vbuild; do not assume independently signed APKs are byte-for-byte identical.
+The recipe fetches the **pinned public commit**, not your working tree, and both official Zig 0.16.0 Linux tool archives (x86-64 and ARM64). It checks all three SHA-512 digests and builds in a pinned official Go image. The static Go bridge is built with module downloads and cgo disabled. The builder selects the Zig compiler for its host architecture to cross-compile the separate PDF helper for the tablet's glibc loader. No host Zig installation is needed for `make vellum`. vbuild still needs network access for sources, metadata and builder images. The outer builder is selected by vbuild; do not assume independently signed APKs are byte-for-byte identical.
 
 Outputs:
 
-- `dist/aarch64/inkbot-0.3.0-r0.apk` and `dist/armv7/inkbot-0.3.0-r0.apk`
+- `dist/aarch64/inkbot-0.4.0-r0.apk` and `dist/armv7/inkbot-0.4.0-r0.apk`
 - `dist/inkbot-dev.rsa.pub` — **public** signing key. Override the basename at build time, e.g. `make vellum VBUILD_KEY_NAME=inkbot-lab`. An isolated test build may use a name such as `inkbot-local-<12 hex digits>.rsa.pub`. The filename must match the APK signature: **do not rename it**.
 
 vbuild creates or reuses the corresponding private key under `~/.config/vbuild/` and updates `abuild.conf`. Keep the private key there; never transfer, publish or commit it. Don't start another vbuild job using the same configuration during a build.
 
 ## Sideload a signed test build
 
-Only trust a key from your own build or a signer you verified independently. A trusted key can authorize **any** package, including root scripts. Use the tablet guide to back up first, return to stock, remove any manual InkBot install, and prepare Vellum, XOVI and qt-resource-rebuilder v19. If Home Manager owns InkBot, [disable it first](../nix/README.md#update-or-remove). **Migrating from `rm-agent` or `inkcolumn`?** Remove it first; the package declares conflicts, not replacements. InkBot will not import or remove either old key. Keep SSH recovery access. These steps do not start ChatGPT, Claude, XOVI or the bridge.
+Only trust a key from your own build or a signer you verified independently. A trusted key can authorize **any** package, including root scripts. Use the tablet guide to back up first, return to stock, remove any manual InkBot install, and prepare Vellum, XOVI and qt-resource-rebuilder v19. If Home Manager owns InkBot, [disable it first](../nix/README.md#update-or-remove). **Migrating from `rm-agent` or `inkcolumn`?** Remove it first; the package declares conflicts, not replacements. InkBot will not import or remove either old key. Keep SSH recovery access. These steps do not contact any model provider, start XOVI or activate the bridge.
 
 On your computer, pick the tablet architecture and the **matching public key**. Check the SSH host key. Stop on any error, including a pre-existing staging directory:
 
 ```sh
 arch=aarch64                # or armv7
-apk=inkbot-0.3.0-r0.apk
+apk=inkbot-0.4.0-r0.apk
 pub=inkbot-dev.rsa.pub      # use your actual signer filename here and below
 sha256sum "dist/$arch/$apk" "dist/$pub"
 ssh root@10.11.99.1 'umask 077; mkdir /home/root/inkbot-stage' &&
@@ -47,7 +49,7 @@ In a tablet SSH shell:
 
 ```sh
 cd /home/root/inkbot-stage
-apk=inkbot-0.3.0-r0.apk
+apk=inkbot-0.4.0-r0.apk
 pub=inkbot-dev.rsa.pub
 sha256sum "$apk" "$pub"
 ```
@@ -83,11 +85,11 @@ If interrupted, check the trust directory before removing the staging files. Nev
 cd /home/root && rmdir inkbot-stage
 ```
 
-Follow the [tablet guide](../README.md) to check the hashtable and explicitly select `start demo`. To connect an eligible ChatGPT plan, follow the [browser sign-in steps](../README.md#use-your-chatgpt-plan). Run `/home/root/inkbot/inkbot.sh logout` before uninstall to revoke the saved grant. `vellum del inkbot` keeps local authorization and the Claude key. `vellum purge inkbot` also removes their local files, but cannot revoke remote access.
+Follow the [tablet guide](../README.md) to check the hashtable and explicitly select `start demo`. To connect an eligible ChatGPT plan, follow the [browser sign-in steps](../README.md#use-your-chatgpt-plan). For OpenAI API billing, OpenRouter or your own server, use [provider profiles](../docs/providers.md). `vellum del inkbot` keeps local authorization, the Claude key and saved profiles. `vellum purge inkbot` also removes their recognized local files, but cannot revoke remote access. Before uninstalling, run `/home/root/inkbot/inkbot.sh logout` to revoke the ChatGPT grant and revoke any unused API keys with their issuers.
 
 ## Verify or update the recipe
 
-After building **both** targets, optionally run `./tests/check-vellum.sh dist/inkbot-dev.rsa.pub` with your actual signing **public** key. The check uses the local builder container, not a connected tablet. `make clean` removes the manual outputs and InkBot APKs, not public keys or vbuild’s signing configuration.
+After building **both** targets, optionally run `./tests/check-vellum.sh dist/inkbot-dev.rsa.pub` with your actual signing **public** key. The check verifies signatures, the exact payload, both ELF architectures and loaders, and lifecycle hooks in fresh offline builder containers, not a connected tablet. `make clean` removes the manual outputs and InkBot APKs, not public keys or vbuild’s signing configuration.
 
 The APK owns real files in `/home/root/.vellum/share/inkbot` and vbuild's license metadata. The helper links `/home/root/inkbot` only if safe: a failing pre-install script alone cannot reliably prevent unpacking. No packaged key, generated QMD, active mode or boot unit is allowed. Check both architectures, a manual-install collision, offline activation, upgrade, deletion and purge before release.
 
@@ -104,6 +106,6 @@ cd "$registry"
 ./scripts/build-package.sh inkbot armv7
 ```
 
-For a new app version, publish the reviewed app source first. Pin its full commit in `_commit`, update the archive checksum and filename using `./scripts/update-checksums.sh inkbot`, verify the fetched archive matches the reviewed source, then repeat lint and both builds. Bump `pkgver` and reset `pkgrel` for app changes; bump only `pkgrel` for recipe-only changes.
+For a new app version, publish the reviewed app source first. Pin its full commit in `_commit`, update the archive checksum and filename using `./scripts/update-checksums.sh inkbot`, verify the fetched archive matches the reviewed source, then repeat lint and both builds. If changing Zig, verify both official compiler downloads against the upstream release and update the version and checksums together. Bump `pkgver` and reset `pkgrel` for app changes; bump only `pkgrel` for recipe-only changes.
 
 For catalog consideration, a human maintainer must review the recipe and the [current contribution rules](https://github.com/vellum-dev/vellum#contributing). Only `packages/inkbot/` belongs in the registry contribution, not binaries, keys or this guide. A person must author the commits and open and write any PR, issue, description and follow-up themselves. Do not use agent submissions or bot co-authorship. reManager reads Vellum's published metadata; the recipe cannot register custom maintenance commands.

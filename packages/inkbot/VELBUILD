@@ -1,17 +1,24 @@
 maintainer="Carl Schader <19509471+CarlSchader@users.noreply.github.com>"
 pkgname=inkbot
-pkgver=0.3.0
+pkgver=0.4.0
 pkgrel=0
 upstream_author="CarlSchader"
 category="ui"
-pkgdesc="ChatGPT plan or Claude API chat for reMarkable notebooks, PDFs and EPUBs with pen input and optional page images"
+pkgdesc="AI chat with pen input and optional saved-document tools for reMarkable notebooks, PDFs and EPUBs"
 url="https://github.com/$upstream_author/$pkgname"
 arch="aarch64 armv7"
 license="MIT"
 depends="xovi qt-resource-rebuilder>=19 qt-resource-rebuilder<20 remarkable-os>=3.24 remarkable-os<3.31 !rm-agent !inkcolumn"
-_commit="605c9745bc7b6ec016d19a50c4d00a0d654d8669"
+_commit="fb000badb425e26d443c931e1bd494db6ba07461"
 readmeurl="https://raw.githubusercontent.com/$upstream_author/$pkgname/$_commit/README.md"
-source="$pkgname-$_commit.tar.gz::$url/archive/$_commit.tar.gz"
+# Static Zig build tools for the builder host, not the tablet. Pin both host
+# architectures so the same recipe also works with a local ARM64 builder.
+_zig=0.16.0
+source="
+$pkgname-$_commit.tar.gz::$url/archive/$_commit.tar.gz
+https://ziglang.org/download/$_zig/zig-x86_64-linux-$_zig.tar.xz
+https://ziglang.org/download/$_zig/zig-aarch64-linux-$_zig.tar.xz
+"
 builddir="$srcdir/$pkgname-$_commit"
 
 # Official golang:1.26.10-alpine3.24 multi-platform image.
@@ -26,18 +33,21 @@ build() {
 	cd "$builddir" || exit 1
 	CGO_ENABLED=0 GOOS=linux GOTOOLCHAIN=local GOPROXY=off go build \
 		-buildvcs=false -trimpath -ldflags='-s -w' -o inkbot ./cmd/inkbot
+	ZIG="$srcdir/zig-$(uname -m)-linux-$_zig/zig" sh cmd/inkbot-pdf/build.sh "$CARCH" inkbot-pdf
 }
 
 package() {
 	local app="$pkgdir/home/root/.vellum/share/inkbot"
 	install -Dm755 inkbot "$app"/inkbot
+	install -m755 inkbot-pdf "$app"/inkbot-pdf
 	install -m755 tablet/inkbot.sh "$app"/inkbot.sh
 	install -m644 tablet/inkbot.service "$app"/inkbot.service
 	install -m644 tablet/inkbot.qmd "$app"/inkbot.qmd.in
 	install -m644 LICENSE "$app"/LICENSE
+	install -Dm644 LICENSE "$pkgdir/home/root/.vellum/licenses/$pkgname/LICENSE"
 	printf 'INKBOT_FLAGS=-demo\n' > "$app"/demo.env
 	chmod 644 "$app"/demo.env
-	for component in ChatOverlay InkPad KeyButton PageContext RmShot TextKeyboard Transcript; do
+	for component in ChatOverlay DocumentAccess InkPad KeyButton PageContext RmShot TextKeyboard Transcript; do
 		install -Dm644 "ui/$component.qml" "$app/ui/$component.qml"
 	done
 }
@@ -82,5 +92,7 @@ predeinstall() {
 }
 
 sha512sums="
-281b3a538baab6a9c39ca55587fecd30e8e928b4c81ea9da10e3c5ef4eee9d89ade8f9bfe3c197d8527f0dd954e19b7accaf6cb4e20b81cbc51f1da0d70cf6de  inkbot-605c9745bc7b6ec016d19a50c4d00a0d654d8669.tar.gz
+2a562ce60a5d63e3e902e0ed90737f248d3a6a74784bc87c8c557d615bb616743180bd49f0fc3be449f63ad0391f83407e2c228c0e4b48811adca785f9fcdd1f  inkbot-fb000badb425e26d443c931e1bd494db6ba07461.tar.gz
+7883953b20974c487318a134d826bf87e76e9c80f9be1aebf63a0cf362c7e03291842ed3acff61b1892efa85dc72ef37bd60da301f266675c47623e4808a4895  zig-x86_64-linux-0.16.0.tar.xz
+031285b96682ddd3321fd7ad95f7832570dc079ce6f048179fca2f85c9aa116976e2d2b37f6eca4bd1922d020bbaf9f2d80b90e16f28488bbcac641110891a70  zig-aarch64-linux-0.16.0.tar.xz
 "
