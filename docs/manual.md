@@ -6,9 +6,9 @@ For the standalone installer, see [Quick install](../README.md#quick-install-fro
 - [Providers](#choose-a-provider) · [Local chat history](#local-chat-history) · [Saved documents](#ask-about-saved-documents) · [Controls and privacy](#using-the-panel-and-what-leaves-the-tablet)
 - [In-app updates](setup.md#in-app-updates) · [Stop or uninstall](#stop-roll-back-or-uninstall) · [Troubleshooting and development](#troubleshooting-and-development)
 
-This is an **experimental, unofficial** extension, not an app from reMarkable, OpenAI or Anthropic. It uses [XOVI and qt-resource-rebuilder](https://github.com/asivery/rm-xovi-extensions) to add a Qt Quick panel to the existing document view. A small Go service on the tablet sends chat requests to the selected provider. Eligible standalone installs also [check GitHub for updates](setup.md#in-app-updates). No companion computer is needed unless you run your own model there. An earlier offline demo ran on a physical Paper Pro with OS 3.28.0.172. That is not a hardware test of 0.7.0. Try the demo first.
+This is an **experimental, unofficial** extension, not an app from reMarkable, OpenAI or Anthropic. It uses [XOVI and qt-resource-rebuilder](https://github.com/asivery/rm-xovi-extensions) to add a Qt Quick panel to the existing document view. A small Go service on the tablet sends chat requests to the selected provider. Eligible standalone installs also [check GitHub for updates](setup.md#in-app-updates). No companion computer is needed unless you run your own model there. An earlier offline demo ran on a physical Paper Pro with OS 3.28.0.172. That is not a hardware test of 0.7.1. Try the demo first.
 
-**New in 0.7.0:** Supported tablets save recent chat text, pen prompts and replies locally by default, including in demo. Saved chats are **not encrypted by InkBot**. Use [History](#local-chat-history) to stop saving and delete a chat. When you send a live question, up to five recent exchanges go with it.
+**Since 0.7.0:** Supported tablets save recent chat text, pen prompts and replies locally by default, including in demo. Saved chats are **not encrypted by InkBot**. Use [History](#local-chat-history) to stop saving and delete a chat. When you send a live question, up to five recent exchanges go with it.
 
 ## Try it on a computer
 

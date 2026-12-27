@@ -12,8 +12,8 @@ Type or handwrite a question about a notebook, PDF or EPUB. Read the AI’s repl
 
 ## Quick install from macOS or Linux
 
-Already using standalone 0.6.0? [Update from the panel][updates] if eligible.
-For a new install or an upgrade from 0.4.0 or 0.5.0, use the steps below. No Vellum or build tools needed. Setup offers XOVI if missing.
+Already using standalone 0.6.0 or 0.7.0? [Update from the panel][updates] if eligible.
+For a new install, an upgrade from 0.4.0 or 0.5.0, or an unregistered official build, use the steps below. No Vellum or build tools needed. Setup offers XOVI if missing.
 
 1. **Back up first.** Enabling Developer Mode on a Paper Pro, Move or Pure **factory-resets it and erases local data**.
    You need [root SSH](https://remarkable.guide/guide/access/ssh.html) and [stock firmware 3.24–3.30][compatibility].
@@ -24,7 +24,7 @@ For a new install or an upgrade from 0.4.0 or 0.5.0, use the steps below. No Vel
 
    ```sh
    curl -qfsSL --proto '=https' --proto-redir '=https' \
-     https://github.com/CarlSchader/inkbot/releases/download/v0.7.0/inkbot-setup \
+     https://github.com/CarlSchader/inkbot/releases/download/v0.7.1/inkbot-setup \
      -o inkbot-setup && bash inkbot-setup
    ```
 

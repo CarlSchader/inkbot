@@ -39,7 +39,7 @@ let
 in
 stdenvNoCC.mkDerivation {
   pname = "inkbot" + lib.optionalString (tabletTarget != null) "-${target.GOARCH}";
-  version = "0.7.0";
+  version = "0.7.1";
   src = lib.fileset.toSource {
     root = ../.;
     fileset = lib.fileset.unions (

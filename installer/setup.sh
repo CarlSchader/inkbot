@@ -6,7 +6,7 @@ umask 077
 export LC_ALL=C
 shopt -u nocasematch
 
-version=0.7.0
+version=0.7.1
 app_sha=@APP_SHA256@
 helper_sha=@HELPER_SHA256@
 
@@ -188,7 +188,7 @@ fi
 ssh "${common[@]}" "${master[@]}" "$host" || die 'Could not open SSH. Check USB, the host key and any other sign-in using port 47832.'
 connected=yes
 probe=$(bootstrap probe) || die 'Tablet preflight failed. Resolve the reported problem before retrying.'
-probe_re='^(armv7|arm64) (absent|0\.4\.0|0\.5\.0|0\.6\.0|0\.7\.0|manual) (absent|ready) (active|stock)$'
+probe_re='^(armv7|arm64) (absent|0\.4\.0|0\.5\.0|0\.6\.0|0\.7\.0|0\.7\.1|manual) (absent|ready) (active|stock)$'
 [[ $probe =~ $probe_re ]] || die 'Unrecognized tablet preflight reply. No install attempted.'
 IFS=' ' read -r arch app xovi ui <<< "$probe"
 say "Tablet: $arch · InkBot: $app · XOVI: $xovi · UI: $ui"
