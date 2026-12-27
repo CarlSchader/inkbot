@@ -17,11 +17,17 @@ InkBot can send terms the model picks from your chat or notes to DuckDuckGo.
 Search needs no API key. Tool calls may cost extra.
 To opt out, tap Web: On → Turn off. This choice is saved across providers.`
 
+const documentAccessNotice = `Saved text, Search library and Saved images are on by default in live chats
+with tools. Models may request excerpts from other saved documents and images
+of one saved page per question, including scans or handwriting from other files,
+without preview. Use Document access before sending. Choices persist across
+chats, providers and restarts. Turning off Saved text blocks all three. Circle
+stays inside the box. Crop image and Attach view need separate approval each time.`
+
 const terminalPrivacyNotice = localChatNotice + `
 
-Live questions can include recent chat, ink and notebook location. By default,
-models with tools can request saved text from the open document. Library search
-and saved images each need permission per question.
+Live questions can include recent chat, ink and notebook location.
+` + documentAccessNotice + `
 
 ` + webSearchNotice
 
@@ -42,11 +48,11 @@ Choose 1–6 or q to quit: `
 // The calling shell captures stdout. Only main may print the selected mode,
 // and only after successful confirmation, authorization or a full settings save.
 func runSetupCLI() (string, error) {
-	ask, err := newProfilePrompt()
+	prompts, err := newProfilePrompt(openRouterCatalog)
 	if err != nil {
 		return "", err
 	}
-	return chooseSetupMode(ask, func() error {
+	return chooseSetupMode(prompts, func() error {
 		dir, err := configDir()
 		if err != nil {
 			return err
@@ -55,7 +61,8 @@ func runSetupCLI() (string, error) {
 	})
 }
 
-func chooseSetupMode(ask profilePrompt, login func() error) (string, error) {
+func chooseSetupMode(prompts profilePrompts, login func() error) (string, error) {
+	ask := prompts.ask
 	choice, err := ask(setupMenu, false)
 	if err != nil {
 		return "", err
@@ -126,12 +133,16 @@ func chooseSetupMode(ask profilePrompt, login func() error) (string, error) {
 			return "", err
 		}
 	}
-	settings, err := promptProviderSettings(mode, ask)
+	settings, err := promptProviderSettings(mode, prompts)
 	if err != nil {
 		return "", err
 	}
 	settings.DisableStreaming = !stream
-	if err := confirmSetup(ask, "Save this profile on the tablet and use it now? This replaces only this provider’s settings."); err != nil {
+	confirmation := "Save this profile on the tablet and use it now? This replaces only this provider’s settings."
+	if mode == "openrouter" {
+		confirmation = "OpenRouter model: " + settings.Model + "\n" + confirmation
+	}
+	if err := confirmSetup(ask, confirmation); err != nil {
 		return "", err
 	}
 	if err := checkCurrent(); err != nil {

@@ -10,9 +10,9 @@ import (
 
 // A leading ! marks an answer that must never be echoed. Running out of
 // answers simulates a terminal disconnect, not implicit confirmation.
-func cliInput(t *testing.T, answers ...string) profilePrompt {
+func cliInput(t *testing.T, answers ...string) profilePrompts {
 	t.Helper()
-	return func(label string, hidden bool) (string, error) {
+	return profilePrompts{ask: func(label string, hidden bool) (string, error) {
 		t.Helper()
 		if strings.Contains(label, "private-fixture") {
 			t.Fatal("private answer appeared in a later prompt")
@@ -26,7 +26,7 @@ func cliInput(t *testing.T, answers ...string) profilePrompt {
 			t.Fatal("key was not prompted for separately with echo disabled")
 		}
 		return strings.TrimPrefix(answer, "!"), nil
-	}
+	}}
 }
 
 func TestWizardCLISelection(t *testing.T) {
@@ -93,14 +93,14 @@ func TestWizardCLICancelAndStale(t *testing.T) {
 	}
 	for _, action := range []string{"1", "2"} {
 		ask := cliInput(t, "openai", action, "replacement", "n", "!new-fixture", "yes")
-		mode, err := chooseSetupMode(func(label string, hidden bool) (string, error) {
+		mode, err := chooseSetupMode(profilePrompts{ask: func(label string, hidden bool) (string, error) {
 			if strings.Contains(label, "saved settings") {
 				if err := saveSetupProfile("openai", first); err != nil {
 					t.Fatal(err)
 				}
 			}
-			return ask(label, hidden)
-		}, noLogin)
+			return ask.ask(label, hidden)
+		}}, noLogin)
 		if err == nil || mode != "" {
 			t.Fatal("stale settings reused or overwritten")
 		}

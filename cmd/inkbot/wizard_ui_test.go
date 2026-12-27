@@ -43,13 +43,14 @@ func TestWizardPrivacyNotices(t *testing.T) {
 		{setupMenu, "Choose 1"},
 		{wizardMarkup(t, wizardView{Step: "pick"}), `value="demo"`},
 		{wizardMarkup(t, wizardView{Step: "settings", Mode: "live", Saved: map[string]bool{"live": true}}), `action="/reuse"`},
+		{wizardMarkup(t, wizardView{Step: "routerSaved", Mode: "openrouter"}), `action="/reuse"`},
 		{wizardMarkup(t, wizardView{Step: "settings", Mode: "custom"}), `action="/save"`},
 		{wizardMarkup(t, wizardView{Step: "chatgpt", Mode: "chatgpt", Saved: map[string]bool{"chatgpt": true}}), `action="/reuse"`},
 		{wizardMarkup(t, wizardView{Step: "models", Mode: "chatgpt"}), ">Use ChatGPT plan</button>"},
 		{login.Body.String(), ">Use ChatGPT plan</button>"},
 	} {
 		before, _, found := strings.Cut(tc.page, tc.action)
-		if !found || !strings.Contains(before, localChatNotice) || !strings.Contains(before, webSearchNotice) {
+		if !found || !strings.Contains(before, localChatNotice) || !strings.Contains(before, webSearchNotice) || !strings.Contains(before, documentAccessNotice) {
 			t.Errorf("local saving and web search must be explained before %s", tc.action)
 		}
 	}
@@ -62,6 +63,9 @@ func TestWizardUIForms(t *testing.T) {
 	}{
 		{"pick", "", "cancel select"},
 		{"settings", "custom", "cancel reuse save back"},
+		{"routerSaved", "openrouter", "cancel reuse catalog back"},
+		{"catalog", "openrouter", "cancel manual back"},
+		{"settings", "openrouter", "cancel catalog save back"},
 		{"chatgpt", "chatgpt", "cancel reuse authorize back"},
 		{"models", "chatgpt", "cancel activate back"},
 		{"done", "live", ""},
@@ -126,6 +130,9 @@ func TestWizardUISettings(t *testing.T) {
 				t.Error("unexpected provider links")
 			}
 			v.Saved = map[string]bool{mode: true}
+			if mode == "openrouter" {
+				v.Step = "routerSaved"
+			}
 			v.Error = `<script>unsafe & private</script>`
 			s = wizardMarkup(t, v)
 			if !strings.Contains(s, `action="/reuse"`) || !strings.Contains(s, "Replace saved settings") ||

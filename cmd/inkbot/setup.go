@@ -1,6 +1,7 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"fmt"
 	"net/http"
@@ -18,6 +19,8 @@ type wizardView struct {
 	Selected, Email         string
 	Models                  []planModel
 	Accounts                []registration
+	Catalog                 []openRouterModel
+	RouterID                string // public catalog selection, never a submitted setting
 }
 
 var errSetupChanged = errors.New("Saved settings changed. Go back and select the provider again.")
@@ -26,6 +29,9 @@ type setupState struct {
 	step, mode, form, message string
 	saved                     bool
 	previous                  os.FileInfo
+	loadRouter                openRouterLoader
+	catalog                   []openRouterModel
+	routerID                  string
 }
 
 func runSetup(args []string) error {
@@ -55,7 +61,7 @@ func runSetup(args []string) error {
 
 func newSetupLogin(client *http.Client) *planLogin {
 	f := newBrowserFlow(client)
-	f.wizard = &setupState{step: "pick", form: randomHex(24)}
+	f.wizard = &setupState{step: "pick", form: randomHex(24), loadRouter: openRouterCatalog}
 	return f
 }
 
@@ -78,7 +84,7 @@ func (f *planLogin) pickProvider(mode string) error {
 	f.pending, f.tokens, f.models, f.identity = nil, nil, nil, registration{}
 	f.path, f.hostID, f.selected, f.generation, f.accounts = "", "", "", "", nil
 	s := f.wizard
-	*s = setupState{step: "pick", form: randomHex(24)}
+	*s = setupState{step: "pick", form: randomHex(24), loadRouter: s.loadRouter}
 	if mode == "" {
 		return nil
 	}
@@ -163,8 +169,27 @@ func setupFields(values url.Values, names ...string) bool {
 	return true
 }
 
+// Fetch only after an explicit new/replacement selection, never on GET,
+// saved-profile reuse or while processing a credential-bearing form.
+func (s *setupState) browseRouter(ctx context.Context) {
+	s.step, s.routerID = "catalog", ""
+	if s.catalog == nil && s.loadRouter != nil {
+		if models, err := s.loadRouter(ctx); err == nil {
+			s.catalog = models
+		}
+	}
+}
+
 func (s *setupState) save(v url.Values) error {
-	fields := []string{"model", "api_key"}
+	fields := []string{"api_key"}
+	model := s.routerID
+	if model == "" {
+		fields = append(fields, "model")
+		model = v.Get("model")
+	}
+	if s.mode == "openrouter" && (!validOpenRouterID(model) || model == v.Get("api_key")) {
+		return errors.New("Enter a valid OpenRouter model ID, not a key or URL.")
+	}
 	if s.mode != "live" {
 		fields = append(fields, "tools")
 	}
@@ -175,7 +200,7 @@ func (s *setupState) save(v url.Values) error {
 		return errors.New("Invalid settings form. Check the options and try again.")
 	}
 	return saveSetupProfile(s.mode, providerSettings{
-		Model: v.Get("model"), APIKey: v.Get("api_key"), BaseURL: v.Get("base_url"),
+		Model: model, APIKey: v.Get("api_key"), BaseURL: v.Get("base_url"),
 		AllowHTTP: v.Has("allow_http"), Tools: v.Has("tools"), DisableStreaming: v.Has("disable_streaming"),
 	})
 }
@@ -192,6 +217,10 @@ func (f *planLogin) serveSetup(w http.ResponseWriter, r *http.Request) {
 			v.Accounts, v.Selected = f.accounts, f.selected
 		} else if s.step == "models" {
 			v.Models, v.Email = f.models, f.identity.Email
+		} else if s.step == "catalog" {
+			v.Catalog = s.catalog
+		} else if s.step == "settings" {
+			v.RouterID = s.routerID
 		}
 		renderWizard(w, v)
 		return
@@ -230,7 +259,31 @@ func (f *planLogin) serveSetup(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		err = f.pickProvider(mode)
-	case path == "/reuse" && (s.step == "settings" || s.step == "chatgpt") && s.saved && setupFields(v):
+		if err == nil && mode == "openrouter" {
+			if s.saved {
+				s.step = "routerSaved"
+			} else {
+				s.browseRouter(r.Context())
+			}
+		}
+	case path == "/catalog" && s.mode == "openrouter" && (s.step == "routerSaved" || s.step == "settings") && setupFields(v):
+		if f.unchanged() {
+			s.browseRouter(r.Context())
+		} else {
+			err = errSetupChanged
+		}
+	case s.step == "catalog" && path == "/manual" && setupFields(v):
+		s.step = "settings"
+	case s.step == "catalog" && path == "/model" && setupFields(v, "model"):
+		err = errors.New("Choose a listed model or enter the ID manually.")
+		for _, m := range s.catalog {
+			if m.ID == v.Get("model") && validOpenRouterID(m.ID) {
+				s.step, s.routerID, err = "settings", m.ID, nil
+				break
+			}
+		}
+	case path == "/reuse" && s.saved && setupFields(v) &&
+		(s.step == "chatgpt" || s.step == "routerSaved" || (s.step == "settings" && s.mode != "openrouter")):
 		if f.unchanged() {
 			f.finish(w, s.mode)
 			return
