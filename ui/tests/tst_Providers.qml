@@ -569,7 +569,7 @@ Item {
         }
 
         function test_shortBurst_data() {
-            return [{tag: "loading"}, {tag: "done"}, {tag: "one-left"}]
+            return [{tag: "loading"}, {tag: "done"}, {tag: "one-left"}, {tag: "poll"}]
         }
         function test_shortBurst(row) {
             streamHealth("chatgpt")
@@ -592,6 +592,8 @@ Item {
                     post.responseText = wire
                 else
                     post.chunk(wire)
+                if (row.tag === "poll")
+                    chat.previewStream(post) // Poll tick between LOADING and the first paint.
                 post.finish({reply: text}) // no event loop turn between LOADING and DONE
                 verify(!chat.busy && !chat.turn)
                 compare(chat.messages[1].text, text)
@@ -602,6 +604,21 @@ Item {
             } finally {
                 host.Window.window.frameSwapped.disconnect(observe)
             }
+        }
+
+        function test_pollBeforePaintStillHandlesResetAndError() {
+            streamHealth("chatgpt")
+            chat.draft = "Question"
+            const post = stream()
+            post.chunk('{"delta":"Discard this"}\n')
+            post.responseText += '{"reset":true}\n{"delta":"New round"}\n'
+            chat.previewStream(post)
+            compare(chat.partial, "New round")
+            post.responseText += '{"error":"failed","status":502}\n'
+            chat.previewStream(post)
+            compare(chat.partial, "")
+            post.reply(200, post.responseText)
+            verify(!chat.tail && !chat.messages.length && chat.draft === "Question")
         }
 
         function test_paintedPrefixDoesNotDelayLastDelta() {

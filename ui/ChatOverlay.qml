@@ -595,7 +595,9 @@ Item {
         } else {
             preview.text = next
             if (!done) {
-                partial = nextBatch(preview)
+                // A poll can follow LOADING before the first prefix paints.
+                if (preview.shown === 0 || transcript.sawPartial)
+                    partial = nextBatch(preview)
                 readingDocuments = reading
             }
         }
