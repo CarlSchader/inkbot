@@ -60,6 +60,7 @@ let
     Description=InkBot Home Manager bridge
     [Service]
     Type=exec
+    Environment=HOME=/home/root
     ExecStart=${launch}
     UMask=0077
     LimitCORE=0

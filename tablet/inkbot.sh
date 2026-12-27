@@ -10,10 +10,10 @@ qrr=/home/root/xovi/exthome/qt-resource-rebuilder
 patch=$qrr/inkbot.qmd
 unit=/run/systemd/system/inkbot.service
 src=$(CDPATH='' cd "$(dirname "$0")" && pwd -P)
-ui_files='ChatOverlay InkPad KeyButton PageContext RmShot TextKeyboard Transcript'
+ui_files='ChatOverlay DocumentAccess InkPad KeyButton PageContext RmShot TextKeyboard Transcript'
 
 die() { echo "inkbot: $*" >&2; exit 1; }
-usage() { die 'usage: inkbot.sh install | login | status | logout | start demo|live|chatgpt | stop | uninstall | stage armv7|arm64 NEW_DIR | preflight [--layout-only]'; }
+usage() { die 'usage: inkbot.sh install | login | status | logout | configure openai|openrouter|custom | start demo|live|chatgpt|openai|openrouter|custom | stop | uninstall | stage armv7|arm64 NEW_DIR | preflight [--layout-only]'; }
 exists() { [ -e "$1" ] || [ -L "$1" ]; }
 regular() { [ ! -L "$1" ] && [ -f "$1" ]; }
 owned_link() { [ -L "$1" ] && [ "$(readlink "$1")" = "$2" ]; }
@@ -46,14 +46,21 @@ write_patch() {
     cat "$1"
 }
 
-flags() { printf 'INKBOT_FLAGS=-%s\n' "$1"; }
+flags() {
+    case "$1" in
+        demo|chatgpt) printf 'INKBOT_FLAGS=-%s\n' "$1" ;;
+        openai|openrouter|custom) printf 'INKBOT_FLAGS=-provider %s\n' "$1" ;;
+        *) return 1 ;;
+    esac
+}
 
 copy_bundle() {
     mkdir "$1/ui"
     for name in $ui_files; do cp "$src/ui/$name.qml" "$1/ui/"; done
     cp "$src/inkbot-$2" "$1/inkbot"
+    cp "$src/inkbot-pdf-$2" "$1/inkbot-pdf"
     cp "$src/inkbot.sh" "$src/inkbot.service" "$src/LICENSE" "$1/"
-    chmod 700 "$1/inkbot" "$1/inkbot.sh"
+    chmod 700 "$1/inkbot" "$1/inkbot-pdf" "$1/inkbot.sh"
     flags demo > "$1/demo.env"
     write_patch "$src/inkbot.qmd" "$3" > "$1/inkbot.qmd"
 }
@@ -74,7 +81,7 @@ fi
 # delete a previous installation or its API key.
 legacy_apps='rm-agent inkcolumn'
 case "$1" in
-    install|vellum-link|login|start|preflight)
+    install|vellum-link|login|configure|start|preflight)
         for old in $legacy_apps; do
             for path in "/home/root/$old" "/home/root/.vellum/share/$old" \
                         "$qrr/$old.qmd" "/run/systemd/system/$old.service"; do
@@ -153,14 +160,21 @@ else
     if exists "$template" || ! regular "$pin"; then die 'not a manual installation'; fi
 fi
 case "$1" in
-    login|status|logout|start)
+    login|status|logout|configure|start)
         regular "$base/inkbot" && [ -x "$base/inkbot" ] || die 'missing or unexpected InkBot executable' ;;
 esac
 
-owned_mode() { owned_link "$mode" "$base/demo.env" || owned_link "$mode" "$config" || owned_link "$mode" "$chatgpt_env"; }
+generated_modes='chatgpt openai openrouter custom'
+owned_mode() {
+    if owned_link "$mode" "$config"; then return 0; fi
+    for name in demo $generated_modes; do
+        if owned_link "$mode" "$base/$name.env"; then return 0; fi
+    done
+    return 1
+}
 valid_flags() {
     regular "$1" || return 1
-    case "$(stat -c '%u:%a' "$1")" in 0:600|0:644) ;; *) return 1 ;; esac
+    case "$(stat -c '%u:%a:%h' "$1")" in 0:600:1|0:644:1) ;; *) return 1 ;; esac
     flags "$2" | cmp -s "$1" -
 }
 generated_patch() {
@@ -175,16 +189,26 @@ stop_bridge() {
         systemctl daemon-reload
     fi
     if owned_mode; then rm "$mode"; fi
-    if valid_flags "$chatgpt_env" chatgpt; then rm "$chatgpt_env"; fi
+    for name in $generated_modes; do
+        if valid_flags "$base/$name.env" "$name"; then rm "$base/$name.env"; fi
+    done
 }
 
-# Purge only the private profile, never follow links or recursively delete.
-purge_chatgpt() {
-    dir=$HOME/.config/inkbot-chatgpt
-    if [ ! -L "$HOME/.config" ] && [ ! -L "$dir" ] && [ -d "$dir" ] &&
-        [ "$(stat -c '%u:%a' "$dir")" = 0:700 ] && regular "$dir/config.json" &&
-        [ "$(stat -c '%u:%a' "$dir/config.json")" = 0:600 ]; then
-        rm "$dir/config.json"
+# Remove only known, singly linked private files. Never follow a symlink,
+# remove arbitrary contents or descend through a writable shared parent.
+purge_profiles() {
+    dir=$HOME/.config/$1
+    shift
+    for parent in "$HOME" "$HOME/.config"; do
+        [ ! -L "$parent" ] && [ -d "$parent" ] || return 0
+        case "$(stat -c '%u:%a' "$parent")" in 0:7[0145][0145]) ;; *) return 0 ;; esac
+    done
+    if [ ! -L "$dir" ] && [ -d "$dir" ] && [ "$(stat -c '%u:%a' "$dir")" = 0:700 ]; then
+        for name do
+            if regular "$dir/$name" && [ "$(stat -c '%u:%a:%h' "$dir/$name")" = 0:600:1 ]; then
+                rm "$dir/$name"
+            fi
+        done
         rmdir "$dir" 2>/dev/null || :
     fi
 }
@@ -205,7 +229,8 @@ case "$1" in
         if owned_link "$app" "$package"; then
             if [ "${2-}" = purge ]; then
                 if [ ! -L "$HOME/.config" ] && regular "$config"; then rm "$config"; fi
-                purge_chatgpt
+                purge_profiles inkbot-chatgpt config.json
+                purge_profiles inkbot-providers openai.json openrouter.json custom.json
             fi
             rm "$app"
         fi
@@ -224,6 +249,11 @@ case "$1" in
         if owned_link "$mode" "$chatgpt_env"; then stop_bridge; fi
         exec "$base/inkbot" chatgpt-logout
         ;;
+    configure)
+        [ "$#" -eq 2 ] || usage
+        case "$2" in openai|openrouter|custom) ;; *) usage ;; esac
+        exec "$base/inkbot" -provider "$2" -configure
+        ;;
     start)
         [ "$#" -eq 2 ] || usage
         check_start
@@ -232,6 +262,10 @@ case "$1" in
             chatgpt)
                 "$base/inkbot" chatgpt-status >/dev/null || die "run $app/inkbot.sh login first"
                 envfile=$chatgpt_env ;;
+            openai|openrouter|custom)
+                # Validate the private profile offline before replacing the active mode.
+                "$base/inkbot" -provider "$2" -check-profile
+                envfile=$base/$2.env ;;
             live)
                 [ ! -L /home/root/.config ] && regular "$config" && [ "$(stat -c '%u:%a' "$config")" = 0:600 ] ||
                     die "create $config owned by root, mode 600"
@@ -262,8 +296,8 @@ case "$1" in
             write_patch "$template" "$version" > "$tmp"
         fi
         # Generate only a non-secret flag, not an environment copy of the profile.
-        if [ "$2" = chatgpt ] && ! exists "$envfile"; then
-            (set -C; flags chatgpt > "$envfile")
+        if [ "$2" != demo ] && [ "$2" != live ] && ! exists "$envfile"; then
+            (set -C; flags "$2" > "$envfile")
         fi
         if [ "$2" != live ] && ! valid_flags "$envfile" "$2"; then die "invalid $envfile"; fi
         if ! owned_link "$unit" "$service"; then ln -s "$service" "$unit"; fi
@@ -293,9 +327,9 @@ case "$1" in
         stop_bridge
         if owned_link "$patch" "$pin"; then rm "$patch"; fi
         for name in $ui_files; do rm -f "$app/ui/$name.qml"; done
-        rm -f "$app/inkbot" "$service" "$pin" "$app/inkbot.sh" "$app/demo.env" "$app/LICENSE"
+        rm -f "$app/inkbot" "$app/inkbot-pdf" "$service" "$pin" "$app/inkbot.sh" "$app/demo.env" "$app/LICENSE"
         rmdir "$app/ui" "$app"
-        echo 'Removed InkBot. Any Claude key and ChatGPT authorization were kept.'
+        echo 'Removed InkBot. Saved provider profiles, Claude key and ChatGPT authorization were kept.'
         ;;
     *) usage ;;
 esac

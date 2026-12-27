@@ -1,8 +1,10 @@
 # InkBot — AI chat for reMarkable
 
-Open **InkBot** on the right side of a notebook, PDF or EPUB to [use your ChatGPT plan](#use-your-chatgpt-plan) or [chat with Claude](#switch-to-live-claude). The page on the left stays live: write, pan, zoom or turn the page without closing the chat. Type a question, write in the ink pad, or combine both. InkBot includes available page details with each question, **not a notebook image by default**. A separate [Paper Pro experiment](#optional-paper-pro-page-images) lets you review and send one image on a specific firmware and layout.
+Open **InkBot** beside a notebook, PDF or EPUB. Type a question, draw in the ink pad, or combine both. The page on the left stays live: write, pan, zoom or turn pages without closing chat. Choose your [ChatGPT plan](#use-your-chatgpt-plan), [Claude API](#switch-to-live-claude), [OpenAI API, OpenRouter or an OpenAI-compatible server](#use-an-api-profile).
 
-This is an **experimental, unofficial** extension, not an app from reMarkable, OpenAI or Anthropic. It uses [XOVI and qt-resource-rebuilder](https://github.com/asivery/rm-xovi-extensions) to add a Qt Quick panel to the existing document view. A small Go service on the tablet contacts only the selected provider. No companion computer is needed while chatting. The offline demo has run on a physical Paper Pro with OS 3.28.0.172; this does not guarantee compatibility with other firmware, hardware, or live services. Try the demo first.
+In InkBot 0.4.0, **Saved text is on by default** when [document tools](#ask-about-saved-documents) are available. The model gets your location first, not the entire document. It can then request excerpts from the open document. Searching other documents and sharing saved images need separate permission for each question.
+
+This is an **experimental, unofficial** extension, not an app from reMarkable, OpenAI or Anthropic. It uses [XOVI and qt-resource-rebuilder](https://github.com/asivery/rm-xovi-extensions) to add a Qt Quick panel to the existing document view. A small Go service on the tablet contacts only the selected provider. No companion computer is needed unless you run your own model there. The offline demo has run on a physical Paper Pro with OS 3.28.0.172; this does not guarantee compatibility with other firmware, hardware, or live services. Try the demo first.
 
 ## Try it on a computer
 
@@ -13,7 +15,7 @@ make demo                # terminal 1: offline bridge, no key or live requests
 qml ui/Preview.qml       # terminal 2: a simulated notebook
 ```
 
-Tap **InkBot**, then **Type** or **Ink**, and **Send**. The demo reports what it received; it doesn't generate answers. Tap the exposed sample page to change pages. On supported desktop renderers, **Attach view** tests sending the exposed sample page with one message. Close the preview and stop the bridge with Ctrl+C when finished.
+Tap **InkBot**, then **Type** or **Ink**, and **Send**. The demo reports what it received; it doesn't generate answers or read saved documents. Tap the exposed sample page to change pages. On supported desktop renderers, **Attach view** tests sending the exposed sample page with one message. Close the preview and stop the bridge with Ctrl+C when finished.
 
 With Nix on your computer, run `nix develop` in each terminal for the locked toolchain and Qt imports. The [Nix guide](https://github.com/CarlSchader/inkbot/blob/main/nix/README.md) also covers `nix flake check`, both ARM builds and `nix build .#bundle` for the manual archive.
 
@@ -60,7 +62,7 @@ reManager uses Vellum's catalog. If InkBot is listed in future, install it via D
 
 ### B. Manual archive
 
-Install [XOVI with qt-resource-rebuilder](https://github.com/asivery/rm-xovi-extensions#to-install-xovi) first. With work saved and closed, run `/home/root/xovi/rebuild_hashtable` interactively on the tablet, including after updates. Wait for it to finish. On the **computer**, build with Go, Make and `tar`, then transfer over USB:
+Install [XOVI with qt-resource-rebuilder](https://github.com/asivery/rm-xovi-extensions#to-install-xovi) first. With work saved and closed, run `/home/root/xovi/rebuild_hashtable` interactively on the tablet, including after updates. Wait for it to finish. On the **computer**, build with Go 1.22+, Zig 0.16.0, Make and `tar` (or use `nix develop`), then transfer over USB:
 
 ```sh
 make package
@@ -68,7 +70,7 @@ scp dist/inkbot.tar.gz root@10.11.99.1:/home/root/
 ssh root@10.11.99.1
 ```
 
-The archive contains both static Linux binaries, tablet UI, QMD, service and installer. If `scp` reports no SFTP subsystem, use `scp -O` with the same paths. For a local dry run instead of copying anything, run `dist/inkbot-bundle/inkbot.sh stage arm64 /tmp/inkbot-stage` with a **new** destination directory (or use `armv7`).
+The archive contains a static Go bridge and separate `inkbot-pdf` helper for each tablet architecture, the UI, QMD, service and installer. The helper uses the tablet's own PDFium library; the archive does not include that library. If `scp` reports no SFTP subsystem, use `scp -O` with the same paths. For a local dry run instead of copying anything, run `dist/inkbot-bundle/inkbot.sh stage arm64 /tmp/inkbot-stage` with a **new** destination directory (or use `armv7`).
 
 In the **tablet's SSH shell**, with documents saved and closed:
 
@@ -145,7 +147,35 @@ Optional: add a line `ANTHROPIC_MODEL=your-model-id` to `/home/root/.config/inkb
 
 Run `/home/root/inkbot/inkbot.sh start live` and verify `/health` now returns `"demo":false`. Re-run `start live` after configuration changes. Switching modes restarts only the bridge; don't restart XOVI just to change modes.
 
-**After a reboot**, unlock the tablet, reconnect over USB, run `/home/root/inkbot/inkbot.sh start demo`, `start chatgpt` or `start live`, verify `/health`, then run `/home/root/xovi/start` again. The bridge and XOVI intentionally do not auto-start.
+### Use an API profile
+
+On a manual or Vellum installation, use **one row** in a private, interactive tablet SSH shell. The [provider guide](https://github.com/CarlSchader/inkbot/blob/main/docs/providers.md) covers model IDs, private settings, endpoint rules and offline validation. These profiles are separate from the ChatGPT sign-in and Claude key.
+
+| Destination | Configure once | Start with saved settings |
+| --- | --- | --- |
+| OpenAI API | `/home/root/inkbot/inkbot.sh configure openai` | `/home/root/inkbot/inkbot.sh start openai` |
+| OpenRouter | `/home/root/inkbot/inkbot.sh configure openrouter` | `/home/root/inkbot/inkbot.sh start openrouter` |
+| Your server | `/home/root/inkbot/inkbot.sh configure custom` | `/home/root/inkbot/inkbot.sh start custom` |
+
+**OpenAI API charges are separate from a ChatGPT plan.** OpenRouter may forward requests to other providers. A custom server uses Chat Completions; enter its API base URL, typically ending in `/v1`, not `/chat/completions`. Prefer HTTPS. Plain HTTP requires explicit consent and can expose messages, documents and keys. Use only a trusted server and route.
+
+Enter secrets only at the hidden prompt. Choose a model with image input for ink and images. If your model or server lacks function calling, answer **no** to document tools. `configure` saves the profile without switching. After `start`, reopen InkBot, start a new chat if prompted and check the provider label. InkBot doesn't automatically retry with another provider or billing mode.
+
+**After a reboot**, unlock the tablet, reconnect over USB, start your chosen mode (`demo`, `chatgpt`, `live` or a profile above), verify `/health`, then run `/home/root/xovi/start` again. The bridge and XOVI intentionally do not auto-start.
+
+## Ask about saved documents
+
+With a live, tool-enabled provider and a local library, tap **Document access** before sending. The settings apply to saved files, not your typed prompt, the ink pad or the separate [Attach view experiment](#optional-paper-pro-page-images).
+
+- **Saved text** starts **on**. The initial request can include the open document's logical library path (for example, `Research/Field notes`), page and visible position. InkBot does not automatically send file contents. The model can ask to search or read bounded excerpts from **this document**, including other pages. Turn this off to block all new file reads. The choice lasts for the panel's lifetime, including new chats. Ordinary title, page and position metadata can still be sent.
+- **Search library** allows the model to find other downloaded documents and request their names, logical paths and excerpts **for this question only**. For example: “Find the budget in my project notes.” Search is limited and may miss results. It doesn't perform handwriting recognition or OCR.
+- **Saved images** lets the model request images of **one saved page** for scans or handwriting. This can include a PDF image and a separate annotation layer. **There is no preview.** With both permissions on, that page can come from a library match instead of the open document. Choose Search library first: changing its scope clears image permission.
+
+Tap **Done**, then send. The two one-question grants clear on submission, including errors, and on cancellation, closing, page or document changes, a bridge change or a new chat. Recheck them before retrying. **Sources** under a reply identify saved pages or chapters shared by the tools, not a guarantee that the model's answer is correct. Source labels, raw tool results and saved images aren't attached to later questions, but the reply itself can repeat their contents.
+
+Only locally saved material is available. Recent edits may not be saved yet; cloud-only, trashed, protected or unsupported files can be unavailable. For “What does this passage mean?”, InkBot can focus a PDF read on the exposed region when it can map the page. Without reliable geometry, or for an explicitly numbered page, the model can receive a bounded excerpt from the **whole saved page**, not just the visible area. Saved annotations and supported v6 notebook text and ink use page-level reads. EPUBs use a rendered companion PDF when available; otherwise text is organized by **chapter**, not tablet page number.
+
+One question can involve up to **four model requests** and use more plan allowance or API credit. Follow-up requests within that question can repeat earlier inputs, including reviewed page images and excerpts. Limits include three rounds of tool use, six tool calls including at most two searches, 64 KiB of tool text, and up to two images totaling 4 MiB for a single saved page. The assistant cannot edit documents.
 
 ### Optional Paper Pro page images
 
@@ -169,13 +199,13 @@ Don't overwrite managed files. Symlinks, group/world-writable files and other bu
 ## Using the panel and what leaves the tablet
 
 - **Type** opens the on-screen keyboard. **Ink** opens a separate writing pad with **Undo** and **Clear**. Switch between them to combine a sketch and typed instructions. Ink is sent as an image for the selected model to interpret, not converted to text locally. **Read** hides the input area; scroll the conversation for longer answers.
-- **Send** requires text or pen input. In ChatGPT mode the bridge uses OpenAI's Responses API (`api.openai.com`, `store: false`, streaming); Claude mode uses `api.anthropic.com`. HTTPS requests include up to **five previous question/answer pairs**, including prior ink. Available **document title, page number/count and visible location** accompany each new request, even without an image. Pages start at 1. The location is the top-left x/y and width/height of the exposed page area in document scene units, not screenshot pixels. The internal document ID is not sent.
+- **Send** requires text or pen input. ChatGPT mode uses OpenAI's Responses API (`api.openai.com`, `store: false`, streaming); Claude uses `api.anthropic.com`. API profiles use Chat Completions at OpenAI, OpenRouter or the configured server. Requests include up to **five previous question/answer pairs**, including prior ink. Available **document path or title, page number/count and visible location** accompany each question, even without an image. Pages start at 1. Location is the top-left x/y and width/height of the exposed area in document scene units, not screenshot pixels. Internal document and page IDs are used only on the tablet; the provider doesn't receive storage paths or those IDs.
 - **Notebook images:** on the optional tablet setup, rm-shot captures only the exposed left rectangle (618×1872). The bridge removes the temporary PNG before showing the 507×1536 preview. The desktop preview instead uses Qt to attach the exposed sample page directly at send time. Neither path resends page images with later turns. The selection resets after success, closing, clearing or switching documents.
 - **Temporary files:** the tablet crop uses a private root-only directory on RAM-backed `/run` (tmpfs). An interrupted or late capture can leave a file there until reboot. Empty private directories can also remain. The third-party plugin may report the random filename in its logs and to other broker clients.
 - **Close** hides the panel; it does not clear the chat or recall a request already sent. Chat and drafts live in memory, not per document. **A new document can inherit the previous chat**, including its text and ink history on the next send. Use **New chat → Clear?** before changing topics or documents. Restarting the UI can lose the conversation. The bridge doesn't save chat, images or keys to logs. Live requests are subject to the selected provider's data policies.
-- The bridge listens only on `127.0.0.1:47831`. Other local processes can still use your ChatGPT allowance or spend API credit; only install trusted extensions. A device administrator can read local credentials and the running process environment. Don't expose or forward the port. Stop the bridge when not in use.
+- The bridge listens only on `127.0.0.1:47831`. Other local processes can still submit questions, request document access or spend your plan allowance or API credit. Only install trusted extensions. A device administrator can read local credentials and the running process environment. Don't expose or forward the port. Stop the bridge when not in use.
 
-Limits: 4,096 UTF-8 bytes of user text per turn, 1,024 strokes / 16,384 points per ink pad, a page PNG up to 1,536 pixels per side and 4 MiB, and an 8 MiB total request. One request runs at a time. Replies are plain text, up to 32 KiB. Claude also has a 1,024-token output cap. The ChatGPT plan route does not accept an output-token cap. The assistant cannot edit the notebook or read hidden pages.
+Limits: 4,096 UTF-8 bytes of user text per turn, 1,024 strokes / 16,384 points per ink pad, a page PNG up to 1,536 pixels per side and 4 MiB, and an 8 MiB total request. One request runs at a time. Replies are plain text, up to 32 KiB. Claude also has a 1,024-token output cap. The ChatGPT plan route does not accept an output-token cap.
 
 ## Stop, roll back or uninstall
 
@@ -186,7 +216,7 @@ Save your work first. Run on the tablet:
 /home/root/inkbot/inkbot.sh stop          # stop the bridge and remove its runtime link
 ```
 
-reManager's **Start without mods** is equivalent to `xovi/stock`. Stopping the bridge alone doesn't unload the QMD. **Manual uninstall and normal Vellum removal preserve ChatGPT authorization.** Run `/home/root/inkbot/inkbot.sh logout` first to revoke it. Vellum purge also deletes InkBot’s local ChatGPT configuration; it cannot revoke a remote session. To remove InkBot or migrate to the other method:
+reManager's **Start without mods** is equivalent to `xovi/stock`. Stopping the bridge alone doesn't unload the QMD. **Manual uninstall and normal Vellum removal preserve API profiles and ChatGPT authorization.** Run `/home/root/inkbot/inkbot.sh logout` first to revoke ChatGPT access. Vellum purge also deletes recognized profiles and InkBot's local ChatGPT configuration; it cannot revoke a remote session or API key. To remove InkBot or migrate to the other method:
 
 - **Vellum / reManager:** `vellum del inkbot` removes the package and its generated links, keeping the key. To delete the key too, use `vellum purge inkbot` **instead**. Review dependent package removals first: uninstalling XOVI can affect other mods. The manual uninstaller refuses a Vellum-managed app.
 - **Manual:** `/home/root/inkbot/inkbot.sh uninstall` removes app files and the QMD link. It keeps the key. If no longer needed, delete `/home/root/.config/inkbot.env` separately. Removing a local key doesn't revoke it with Anthropic.
@@ -200,6 +230,7 @@ For an app upgrade, keep the last working package or archive. Upgrade with a new
 - **No InkBot tab:** open a document, not the file browser. Check the QMD link, `IMG_VERSION`, XOVI status and `journalctl -u xochitl -n 100 --no-pager` for Loader or missing-hash errors. Remove conflicting UI mods and rebuild the hashtable per upstream instructions.
 - **Can't reach the bridge:** check the exact loopback `/health` URL and `journalctl -u inkbot -n 40 --no-pager`. A successful health check confirms the local mode, not API credentials. For live errors check key permissions, API credits, model access, network, clock and CA certificates. Don't disable TLS verification or publish private logs.
 - **ChatGPT:** if port 47832 is busy, close the other login session. Check SSH forwarding and the tablet's internet connection. Do not bypass certificate checks. If the bridge changed, reopen InkBot and clear the old conversation. For authorization or entitlement errors, check [ChatGPT settings](https://chatgpt.com/settings/usage) and reconnect. If you reach a plan limit, wait or manage the limit there.
+- **Document access missing or incomplete:** demo mode never reads files. Check `documents` in `/health`, profile tool settings, local download status and model capabilities. Save recent edits and try a precise title, page or chapter. Without compatible PDFium, PDF reads can fail while ordinary chat still works.
 - **No page details or pen bleed:** firmware may expose different page properties or route stylus input directly to the notebook. Use typed text or finger input, and return to stock if normal writing is affected.
 
 From the source checkout, `make test` runs Go tests. `make integration` uses Qt 6 `qmltestrunner` and QtTest for offscreen UI and demo bridge tests; stop any existing bridge first. `make armv7` and `make arm64` build individual binaries under `dist/inkbot-bundle/` with `CGO_ENABLED=0`.

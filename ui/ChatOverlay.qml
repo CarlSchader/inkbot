@@ -22,17 +22,27 @@ Item {
     property var healthRequest: null
     property bool reviewDraft: false
     property bool showUsage: false
+    property bool documentsAvailable: false
     readonly property bool checking: healthRequest !== null
     readonly property bool changed: bridgeState === "changed"
-    readonly property string assistant: provider === "chatgpt" ? "ChatGPT" : provider === "anthropic" ? "Claude" :
-                                        provider === "demo" ? "Offline demo" : "InkBot"
+    readonly property var providers: ({
+        chatgpt: {name: "ChatGPT", status: "Using ChatGPT plan"},
+        anthropic: {name: "Claude", status: "Using Claude API"},
+        openai: {name: "OpenAI API", status: "Using OpenAI API"},
+        openrouter: {name: "OpenRouter", status: "Using OpenRouter"},
+        custom: {name: "Custom server", status: "Using custom server"},
+        demo: {name: "Offline demo", status: "Offline demo · No live AI"}
+    })
+    readonly property string assistant: provider ? providers[provider].name : "InkBot"
     readonly property bool busy: preparing || request !== null
     readonly property bool reviewingView: opened && preparing && !!pageContext.viewPreview
+    readonly property bool composing: !reviewingView && !access.editing
     readonly property bool hasText: draft.trim().length > 0
     readonly property bool hasInk: ink.pointCount > 0
     readonly property bool tooLong: utf8Length(draft) > 4096
-    readonly property bool canSend: opened && !busy && !checking && !changed && !ink.writing && !tooLong && (hasText || hasInk)
-    readonly property int em: Math.max(11, Math.round(Math.min(chatPanel.width / 25.5, height / 30)))
+    readonly property bool canSend: opened && composing && !busy && !checking && !changed && !ink.writing && !tooLong && (hasText || hasInk)
+    // Reserve room for provider, permissions and a multi-line error in landscape.
+    readonly property int em: Math.max(11, Math.round(Math.min(chatPanel.width / 25.5, height / 36)))
     readonly property int gap: Math.round(em * 0.55)
     readonly property int buttonHeight: Math.round(em * 2.25)
 
@@ -58,6 +68,8 @@ Item {
         mode = "type"
         provider = ""
         session = ""
+        documentsAvailable = false
+        access.resetGrants()
         bridgeState = "offline"
         reviewDraft = false
         showUsage = false
@@ -106,10 +118,12 @@ Item {
         if (changed)
             return // Only New chat can release a stale conversation.
         if (!info || info.ok !== true
-                || !["chatgpt", "anthropic", "demo"].includes(info.provider)
+                || typeof info.provider !== "string" || !Object.keys(providers).includes(info.provider)
                 || info.demo !== (info.provider === "demo")
                 || typeof info.session !== "string" || !/^[0-9a-f]{32}$/.test(info.session)) {
             bridgeState = "offline"
+            documentsAvailable = false
+            access.resetGrants()
             reviewDraft = false
             if (preparing)
                 fail("Cannot verify the InkBot bridge. Check that it is running, then retry.")
@@ -120,9 +134,15 @@ Item {
             return
         }
         const wasOffline = bridgeState === "offline"
+        const hadDocuments = documentsAvailable
         provider = info.provider
         session = info.session
         bridgeState = "ready"
+        documentsAvailable = !info.demo && info.documents === true
+        if (preparing && !wasOffline && hadDocuments !== documentsAvailable && access.textEnabled) {
+            fail("Document access changed. Review the settings before retrying.")
+            return
+        }
         if (wasOffline && !request && provider !== "demo" && (hasText || hasInk)) {
             // An offline draft (including Retry) needs a new, informed submit.
             preparing = false
@@ -136,6 +156,7 @@ Item {
 
     function bridgeChanged() {
         bridgeState = "changed"
+        documentsAvailable = false
         confirmClear = false
         attachView = false
         showUsage = false
@@ -144,6 +165,7 @@ Item {
     }
 
     function fail(message) {
+        access.resetGrants()
         timeout.stop()
         cancelHealth()
         attempt++
@@ -161,6 +183,7 @@ Item {
 
     function disarmView() {
         const hadView = attachView
+        access.resetGrants()
         attachView = false
         if (preparing)
             fail(hadView ? "View changed. Nothing sent. Select Attach view again to include it." :
@@ -182,6 +205,8 @@ Item {
     function prepareMessage() {
         const current = ++attempt
         const includeView = attachView
+        const grants = documentsAvailable && access.textEnabled ?
+                       {library: access.library, images: access.images} : null
         const user = {role: "user", text: draft}
         if (hasInk)
             user.ink = ink.snapshot()
@@ -205,16 +230,25 @@ Item {
                 const body = {session: session, messages: history.concat([user])}
                 if (fields && fields.context)
                     body.context = fields.context
+                if (fields && fields.documents)
+                    body.documents = fields.documents
+                else if (access.expanded) {
+                    fail("Saved document unavailable. Check document access and retry.")
+                    return
+                }
                 if (includeView)
                     body.pageImage = fields.pageImage
                 post(current, body, user, includeView)
-            })
+            }, grants)
         } catch (error) {
             fail("Could not prepare the message. Check the current page and retry.")
         }
     }
 
     function post(current, body, user, includeView) {
+        // Consume the grant even on an HTTP error. Retry is a new question.
+        access.resetGrants()
+        const usingDocuments = !!body.documents
         // Preview time is separate from the bridge request's timeout.
         timeout.restart()
         const xhr = createRequest()
@@ -229,8 +263,10 @@ Item {
                 bridgeChanged()
                 return
             }
-            if (xhr.status === 0)
+            if (xhr.status === 0) {
                 bridgeState = "offline"
+                documentsAvailable = false
+            }
             let result = null
             try {
                 result = JSON.parse(xhr.responseText)
@@ -251,7 +287,13 @@ Item {
             }
             if (includeView)
                 user.includedView = true
-            messages = messages.concat([user, {role: "assistant", text: result.reply}]).slice(-10)
+            const reply = {role: "assistant", text: result.reply}
+            if (usingDocuments && Array.isArray(result.sources)) {
+                reply.sources = result.sources.slice(0, 6)
+                    .filter(label => typeof label === "string" && label.trim())
+                    .map(label => Array.from(label).slice(0, 180).join("").replace(/\s+/g, " "))
+            }
+            messages = messages.concat([user, reply]).slice(-10)
             keyboard.reset()
             ink.clear()
             attachView = false
@@ -283,6 +325,11 @@ Item {
         if (!opened)
             return
         event.accepted = true
+        if (access.editing) {
+            if (event.key === Qt.Key_Escape)
+                access.resetGrants()
+            return
+        }
         if (reviewingView) {
             if (event.key === Qt.Key_Escape)
                 pageContext.cancelView()
@@ -325,6 +372,12 @@ Item {
         panel: chatPanel
         active: chat.opened
         onDocumentKeyChanged: chat.disarmView()
+        onPageTextChanged: {
+            if (access.expanded && chat.preparing)
+                chat.fail("Page changed. Check document access before retrying.")
+            else
+                access.resetGrants()
+        }
     }
 
     KeyButton {
@@ -375,6 +428,16 @@ Item {
             color: "black"
         }
 
+        DocumentAccess {
+            id: access
+            anchors.fill: parent
+            anchors.margins: chatPanel.margin
+            visible: editing
+            em: chat.em
+            assistant: chat.assistant
+            hasDocument: !!pageContext.documentId
+        }
+
         // Keep the notebook live, but replace the entire composer while the
         // one-use page image awaits inspection. No keyboard shortcut sends it.
         Item {
@@ -394,7 +457,8 @@ Item {
                 anchors.top: reviewTitle.bottom
                 anchors.topMargin: chat.gap
                 text: preview.status === Image.Error ? "Cannot display this image. Cancel and try again." :
-                      "Check for private information. Send this image and message to " + chat.assistant + "?"
+                      "Check for private information. Send this image and message to " + chat.assistant + "?" +
+                      (chat.documentsAvailable ? "\nDocument access: " + access.summary : "")
                 wrapMode: Text.WordWrap
                 font.pixelSize: chat.em
             }
@@ -440,7 +504,7 @@ Item {
 
         Item {
             id: header
-            visible: !chat.reviewingView
+            visible: chat.composing
             x: chatPanel.margin
             y: chatPanel.margin
             width: chatPanel.innerWidth
@@ -545,7 +609,7 @@ Item {
         }
         Rectangle {
             id: divider
-            visible: !chat.reviewingView
+            visible: chat.composing
             x: chatPanel.margin
             y: header.y + header.height + chat.gap
             width: chatPanel.innerWidth
@@ -554,7 +618,7 @@ Item {
         }
         Item {
             id: providerRow
-            visible: !chat.reviewingView
+            visible: chat.composing
             x: chatPanel.margin
             y: divider.y + divider.height + chat.gap
             width: chatPanel.innerWidth
@@ -571,9 +635,8 @@ Item {
                 textFormat: Text.PlainText
                 text: chat.changed ? "Previous chat: " + chat.assistant :
                       chat.checking && !chat.preparing ? "Checking InkBot…" :
-                      chat.bridgeState === "offline" ? "InkBot bridge unavailable" :
-                      chat.provider === "chatgpt" ? "Using ChatGPT plan" :
-                      chat.provider === "anthropic" ? "Using Claude API" : "Offline demo · No live AI"
+                      chat.bridgeState === "offline" || !chat.provider ? "InkBot bridge unavailable" :
+                      chat.providers[chat.provider].status
             }
             KeyButton {
                 id: usageButton
@@ -600,10 +663,41 @@ Item {
                 horizontalAlignment: Text.AlignHCenter
             }
         }
-        Transcript {
-            visible: !chat.reviewingView
+        Item {
+            id: accessBar
+            visible: chat.composing && chat.documentsAvailable
             x: chatPanel.margin
             y: providerRow.y + providerRow.height + chat.gap
+            width: chatPanel.innerWidth
+            height: chat.buttonHeight
+            KeyButton {
+                id: accessButton
+                objectName: "documentAccess"
+                text: "Document access"
+                width: Math.round(chat.em * 9.5)
+                height: parent.height
+                enabled: !chat.busy && !chat.checking && !ink.writing
+                selected: access.expanded
+                onClicked: access.editing = true
+            }
+            Text {
+                objectName: "documentAccessSummary"
+                anchors.left: accessButton.right
+                anchors.leftMargin: chat.gap
+                anchors.right: parent.right
+                height: parent.height
+                text: access.summary
+                textFormat: Text.PlainText
+                verticalAlignment: Text.AlignVCenter
+                wrapMode: Text.WordWrap
+                font.pixelSize: Math.round(chat.em * 0.78)
+                font.weight: access.expanded ? Font.DemiBold : Font.Normal
+            }
+        }
+        Transcript {
+            visible: chat.composing
+            x: chatPanel.margin
+            y: accessBar.y + (accessBar.visible ? accessBar.height + chat.gap : 0)
             width: chatPanel.innerWidth
             height: Math.max(0, status.y - y - chat.gap)
             em: chat.em
@@ -611,9 +705,11 @@ Item {
             assistant: chat.assistant
             heading: chat.provider === "demo" ? "Try the offline demo" :
                      chat.provider ? "Chat with " + chat.assistant : "Start a conversation"
-            hint: "The title, page and position are sent when available. " +
-                  (pageContext.rendererSupported ? "Attach view includes a picture of the exposed page for one message." :
-                                                   "Page images are unavailable here. Use Ink to share a sketch.")
+            hint: chat.documentsAvailable ?
+                      "Choose Document access to control saved text, library search and scanned or handwritten pages." :
+                      "The title, page and position are sent when available. " +
+                      (pageContext.rendererSupported ? "Attach view includes a picture of the exposed page for one message." :
+                                                       "Page images are unavailable here. Use Ink to share a sketch.")
         }
         Text {
             id: status
@@ -626,7 +722,7 @@ Item {
             wrapMode: Text.Wrap
             maximumLineCount: 3
             elide: Text.ElideRight
-            visible: !chat.reviewingView && text.length > 0
+            visible: chat.composing && text.length > 0
             textFormat: Text.PlainText
             text: chat.changed ? chat.errorText :
                   chat.tooLong ? "Shorten your message to 4,096 UTF-8 bytes." :
@@ -640,7 +736,7 @@ Item {
         }
         Row {
             id: actions
-            visible: !chat.reviewingView
+            visible: chat.composing
             x: chatPanel.margin
             y: editorArea.y - height - (editorArea.height ? chat.gap : 0)
             height: chat.buttonHeight
@@ -683,7 +779,7 @@ Item {
         }
         Item {
             id: editorArea
-            visible: !chat.reviewingView
+            visible: chat.composing
             x: chatPanel.margin
             y: parent.height - chatPanel.margin - height
             width: chatPanel.innerWidth
@@ -732,7 +828,7 @@ Item {
                     objectName: "inkSurface"
                     anchors.bottom: parent.bottom
                     anchors.horizontalCenter: parent.horizontalCenter
-                    width: Math.min(parent.width, chat.height * 0.82)
+                    width: Math.min(parent.width, chat.em * 24)
                     onPointCountChanged: if (!chat.busy) chat.errorText = ""
                 }
             }

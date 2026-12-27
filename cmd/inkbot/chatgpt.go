@@ -370,14 +370,13 @@ func (c *chatGPTClient) credentials(ctx context.Context) (string, string, error)
 	return s.Tokens.Access, s.Model, nil
 }
 
-func (c *chatGPTClient) reply(ctx context.Context, messages []apiMessage) (string, *problem) {
-	ctx, cancel := context.WithTimeout(ctx, 95*time.Second)
-	defer cancel()
+func (c *chatGPTClient) step(ctx context.Context, t *modelTurn) (string, *problem) {
+	// Recheck the pinned account generation before each follow-up request.
 	token, model, err := c.credentials(ctx)
 	if err != nil {
 		return "", &problem{http.StatusServiceUnavailable, err.Error()}
 	}
-	return chatGPTReply(ctx, c.client, token, model, messages)
+	return chatGPTReply(ctx, c.client, token, model, t)
 }
 
 func logoutPlan(ctx context.Context, path string, client *http.Client) error {

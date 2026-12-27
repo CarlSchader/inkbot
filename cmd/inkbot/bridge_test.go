@@ -36,6 +36,7 @@ func checkResponse(t *testing.T, w *httptest.ResponseRecorder, code int, contain
 }
 
 func TestConfigurationAndOfflineMode(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
 	t.Setenv("ANTHROPIC_API_KEY", "")
 	t.Setenv("ANTHROPIC_MODEL", "")
 	if _, err := newBridge(false); err == nil {

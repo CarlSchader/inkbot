@@ -9,6 +9,14 @@ Item {
     Item {
         id: host
         readonly property bool rmAllowQtGrab: true
+        property var rmSceneView: null
+        Item {
+            id: notebook
+            anchors.fill: parent
+            property var document
+            property int page: 0
+            function viewToScene(point) { return point }
+        }
     }
     Component {
         id: panel
@@ -38,8 +46,14 @@ Item {
         readonly property var requests: chat ? chat.sent : []
         readonly property string first: "0123456789abcdef".repeat(2)
         readonly property string second: "b".repeat(32)
+        readonly property string bookId: "9ae8261e-71de-41b7-92cb-e9d11c870d3d"
+        readonly property string pageId: "2529b6bc-40ae-4988-aae3-c811a3a66f96"
 
         function init() {
+            host.rmSceneView = null
+            notebook.page = 0
+            notebook.document = {id: "{" + bookId.toUpperCase() + "}", visibleName: "Synthetic book", pageCount: 2,
+                                 idForPage: index => index === 0 ? "{" + pageId + "}" : null}
             host.width = 1404
             host.height = 1872
             chat = createTemporaryObject(panel, host)
@@ -81,6 +95,9 @@ Item {
             return [
                 {tag: "chatgpt", name: "ChatGPT", status: "Using ChatGPT plan", placeholder: "Message ChatGPT…"},
                 {tag: "anthropic", name: "Claude", status: "Using Claude API", placeholder: "Message Claude…"},
+                {tag: "openai", name: "OpenAI API", status: "Using OpenAI API", placeholder: "Message OpenAI API…"},
+                {tag: "openrouter", name: "OpenRouter", status: "Using OpenRouter", placeholder: "Message OpenRouter…"},
+                {tag: "custom", name: "Custom server", status: "Using custom server", placeholder: "Message Custom server…"},
                 {tag: "demo", name: "Offline demo", status: "Offline demo · No live AI", placeholder: "Try the offline demo…"}
             ]
         }
@@ -88,6 +105,7 @@ Item {
             ready(row.tag)
             compare(control("providerStatus").text, row.status)
             compare(control("draftPlaceholder").text, row.placeholder)
+            verify(!control("documentAccess").visible)
             compare(control("manageUsage").visible, row.tag === "chatgpt")
             chat.draft = "hello"
             mouseClick(control("send"))
@@ -100,6 +118,193 @@ Item {
             const label = control("assistantLabel")
             compare(label.text, row.name.toUpperCase())
             verify(label.implicitWidth <= label.parent.width + 1, "Speaker must fit even on a short reply")
+        }
+
+        function documentHealth(provider = "custom", capability = true) {
+            const state = health(provider)
+            state.documents = capability
+            take("GET").reply(200, state)
+        }
+
+        function editAccess() {
+            mouseClick(control("documentAccess"))
+            verify(!control("send").visible && !chat.canSend)
+            const first = control("savedText"), last = control("savedImages")
+            tryVerify(() => last.visible && last.y > first.y)
+        }
+
+        function armBoth() {
+            editAccess()
+            mouseClick(control("searchLibrary"))
+            mouseClick(control("savedImages"))
+            verify(control("searchLibrary").selected && control("savedImages").selected)
+            mouseClick(control("accessDone"))
+            verify(control("documentAccess").selected)
+        }
+
+        function submit() {
+            chat.send()
+            documentHealth()
+            return take("POST")
+        }
+
+        function test_documentDefaults() {
+            host.rmSceneView = notebook
+            documentHealth()
+            chat.draft = "Question 1"
+            const question = submit()
+            const body = JSON.parse(question.body)
+            compare(body.documents, {id: bookId, pageId: pageId, library: false, images: false})
+            verify(!JSON.stringify(body.context).includes(bookId))
+            const label = "My books / <b>Title</b> · p. 1"
+            question.reply(200, {reply: "Answer", sources: [label]})
+            const source = control("sourceLabels")
+            compare(source.textFormat, Text.PlainText)
+            verify(source.visible && source.text.includes(label))
+            chat.draft = "Question 2"
+            const next = submit()
+            verify(!next.body.includes(label) && !next.body.includes("sources"))
+            compare(JSON.parse(next.body).messages[1], {role: "assistant", text: "Answer"})
+            next.reply(200, {reply: "ok"})
+        }
+
+        function test_documentPermissions() {
+            host.rmSceneView = notebook
+            documentHealth()
+            chat.draft = "Question"
+            editAccess()
+            mouseClick(control("savedImages"))
+            verify(control("savedImages").selected)
+            mouseClick(control("searchLibrary"))
+            verify(!control("savedImages").selected, "Broader scope needs a fresh image grant")
+            mouseClick(control("savedImages"))
+            keyClick(Qt.Key_Return, Qt.ControlModifier)
+            compare(requests.length, 0, "Settings cannot submit the draft")
+            mouseClick(control("accessDone"))
+            const post = submit()
+            compare(JSON.parse(post.body).documents, {id: bookId, pageId: pageId, library: true, images: true})
+            post.reply(503, {error: "Failure"})
+            verify(!control("documentAccess").selected)
+            const retry = submit()
+            compare(JSON.parse(retry.body).documents, {id: bookId, pageId: pageId, library: false, images: false})
+            retry.reply(200, {reply: "ok"})
+            armBoth()
+            editAccess()
+            mouseClick(control("savedText"))
+            for (const key of ["searchLibrary", "savedImages"]) {
+                verify(!control(key).selected && !control(key).enabled)
+            }
+            mouseClick(control("accessDone"))
+            chat.draft = "No saved files"
+            const off = submit()
+            const body = JSON.parse(off.body)
+            verify(!body.documents && body.context.page === 1)
+            off.reply(200, {reply: "ok"})
+            chat.newChat()
+            documentHealth()
+            verify(!control("savedText").selected, "New chat must not opt a user back in")
+        }
+
+        function test_independentGrants_data() {
+            return ["searchLibrary", "savedImages"].map(tag => ({tag: tag}))
+        }
+        function test_independentGrants(row) {
+            host.rmSceneView = notebook
+            documentHealth()
+            chat.draft = "Question"
+            editAccess()
+            mouseClick(control(row.tag))
+            mouseClick(control("accessDone"))
+            const post = submit()
+            const grant = JSON.parse(post.body).documents
+            compare(grant.library, row.tag === "searchLibrary")
+            compare(grant.images, row.tag === "savedImages")
+            post.reply(200, {reply: "ok"})
+            verify(!control("documentAccess").selected)
+        }
+        function test_documentReset_data() {
+            return ["close", "page", "book", "session", "unavailable", "cancel", "capture", "new", "send"]
+                .map(tag => ({tag: tag}))
+        }
+        function test_documentReset(row) {
+            host.rmSceneView = notebook
+            documentHealth()
+            chat.draft = "Private"
+            armBoth()
+            switch (row.tag) {
+            case "close": chat.opened = false; chat.opened = true; documentHealth(); break
+            case "page": notebook.page = 1; break
+            case "book": {
+                chat.send()
+                const pending = take("GET")
+                notebook.document = {id: pageId, visibleName: "Another book", pageCount: 1}
+                pending.reply(200, health("custom"))
+                verify(pending.aborted && !chat.busy)
+                break
+            }
+            case "session": chat.send(); ready("openrouter", second); verify(chat.changed); break
+            case "unavailable": chat.send(); documentHealth("custom", false); verify(!!chat.errorText); break
+            case "cancel": editAccess(); keyClick(Qt.Key_Escape); break
+            case "capture": {
+                chat.attachView = true
+                notebook.visible = false
+                chat.send()
+                documentHealth()
+                notebook.visible = true
+                verify(!chat.busy && !!chat.errorText)
+                break
+            }
+            case "new": chat.newChat(); documentHealth(); break
+            case "send": submit().reply(200, {reply: "ok"}); break
+            }
+            verify(!control("savedImages").selected && !control("searchLibrary").selected)
+        }
+
+        function test_accessLayout_data() {
+            return [{tag: "move", w: 954, h: 1696}, {tag: "landscape", w: 1696, h: 954},
+                    {tag: "compact", w: 480, h: 720}, {tag: "wide", w: 800, h: 600}]
+        }
+        function test_accessLayout(row) {
+            host.width = row.w
+            host.height = row.h
+            host.rmSceneView = notebook
+            documentHealth("chatgpt")
+            mouseClick(control("manageUsage"))
+            armBoth()
+            chat.mode = "ink"
+            chat.errorText = "A long provider error. ".repeat(7)
+            const warning = control("chatError")
+            const summary = control("documentAccessSummary")
+            verify(summary.contentWidth <= summary.width && summary.contentHeight <= summary.height)
+            verify(warning.mapToItem(host, 0, 0).y >= summary.mapToItem(host, 0, summary.height).y,
+                   "Access summary and provider error must not overlap")
+            editAccess()
+            const images = control("savedImages")
+            verify(images.mapToItem(host, 0, images.height).y <= host.height)
+        }
+
+        function test_noActiveBook() {
+            documentHealth()
+            chat.draft = "Find a document"
+            const firstPost = submit()
+            verify(!JSON.parse(firstPost.body).documents)
+            firstPost.reply(503, {error: "Failure"})
+            armBoth()
+            const post = submit()
+            compare(JSON.parse(post.body).documents, {id: "", library: true, images: true})
+            post.reply(200, {reply: "ok"})
+        }
+
+        function test_demoCannotReadFiles() {
+            host.rmSceneView = notebook
+            documentHealth("demo")
+            verify(!control("documentAccess").visible)
+            chat.draft = "hello"
+            chat.send()
+            documentHealth("demo")
+            const post = take("POST")
+            verify(!JSON.parse(post.body).documents)
+            post.reply(200, {reply: "ok"})
         }
 
         function test_usage_data() { return [{tag: "portrait", w: 1404}, {tag: "paper-pro", w: 1620}] }

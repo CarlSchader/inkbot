@@ -10,6 +10,7 @@ import (
 	"net/http"
 	"strings"
 	"time"
+	"unicode/utf8"
 )
 
 const systemPrompt = `You are helping someone on a small e-ink tablet. Reply concisely in plain text without Markdown.
@@ -92,13 +93,28 @@ type problem struct {
 	message string
 }
 
-func (c *claudeClient) reply(ctx context.Context, messages []apiMessage) (string, *problem) {
-	body, err := json.Marshal(map[string]any{
-		"model":      c.model,
-		"max_tokens": 1024,
-		"system":     systemPrompt,
-		"messages":   messages,
-	})
+func readProviderJSON(r io.Reader, dst any) bool {
+	const maxResponse = 256 << 10
+	data, err := io.ReadAll(io.LimitReader(r, maxResponse+1))
+	return err == nil && len(data) <= maxResponse && utf8.Valid(data) && json.Unmarshal(data, dst) == nil
+}
+
+func (c *claudeClient) step(ctx context.Context, t *modelTurn) (string, *problem) {
+	messages := make([]any, 0, len(t.messages)+2*len(t.rounds))
+	for _, m := range t.messages {
+		messages = append(messages, m)
+	}
+	for _, round := range t.rounds {
+		var calls, results []any
+		for _, call := range round.calls {
+			calls = append(calls, map[string]any{"type": "tool_use", "id": call.id, "name": call.name, "input": call.args})
+			results = append(results, map[string]any{"type": "tool_result", "tool_use_id": call.id, "content": call.result})
+		}
+		messages = append(messages, map[string]any{"role": "assistant", "content": calls}, map[string]any{"role": "user", "content": results})
+	}
+	payload := map[string]any{"model": c.model, "max_tokens": 1024, "system": t.prompt(), "messages": messages}
+	t.addTools(payload, "anthropic")
+	body, err := json.Marshal(payload)
 	if err != nil {
 		return "", &problem{500, "Could not prepare the chat."}
 	}
@@ -106,6 +122,7 @@ func (c *claudeClient) reply(ctx context.Context, messages []apiMessage) (string
 	if err != nil {
 		return "", &problem{500, "Could not prepare the Claude request."}
 	}
+	req.GetBody = nil
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("anthropic-version", "2023-06-01")
 	req.Header.Set("x-api-key", c.key)
@@ -117,22 +134,34 @@ func (c *claudeClient) reply(ctx context.Context, messages []apiMessage) (string
 	if resp.StatusCode != http.StatusOK {
 		return "", claudeProblem(resp.StatusCode)
 	}
-	const maxResponse = 256 << 10
-	data, err := io.ReadAll(io.LimitReader(resp.Body, maxResponse+1))
-	if err != nil {
-		return "", networkProblem(err)
-	}
 	var result struct {
-		Content []struct{ Type, Text string }
+		Error      json.RawMessage
+		StopReason string `json:"stop_reason"`
+		Content    []struct {
+			Type, Text, ID, Name string
+			Input                json.RawMessage
+		}
 	}
-	if len(data) > maxResponse || json.Unmarshal(data, &result) != nil {
+	if !readProviderJSON(resp.Body, &result) {
 		return "", &problem{502, "Invalid response from Claude."}
+	}
+	if result.Error != nil && string(result.Error) != "null" {
+		return "", &problem{502, "Claude returned an error instead of a text reply. Try again later."}
 	}
 	var parts []string
 	for _, part := range result.Content {
 		if part.Type == "text" && strings.TrimSpace(part.Text) != "" {
 			parts = append(parts, part.Text)
 		}
+		if part.Type == "tool_use" {
+			t.pending.calls = append(t.pending.calls, toolCall{id: part.ID, name: part.Name, args: part.Input})
+		}
+	}
+	if len(t.pending.calls) > 0 || result.StopReason == "tool_use" {
+		if result.StopReason != "tool_use" || len(t.pending.calls) == 0 {
+			return "", toolProblem()
+		}
+		return "", nil
 	}
 	reply := strings.TrimSpace(strings.Join(parts, "\n"))
 	if reply == "" || len(reply) > maxReplyBytes {

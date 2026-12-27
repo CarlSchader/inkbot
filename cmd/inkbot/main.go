@@ -28,19 +28,24 @@ func main() {
 	}
 	demo := flag.Bool("demo", false, "test InkBot offline without any provider requests")
 	plan := flag.Bool("chatgpt", false, "use the ChatGPT plan authorized via inkbot chatgpt-login (no API key)")
+	provider := flag.String("provider", "", "use a saved profile: openai, openrouter or custom")
+	check := flag.Bool("check-profile", false, "validate the selected profile offline, then exit")
+	configure := flag.Bool("configure", false, "configure the selected profile interactively, then exit")
 	flag.Parse()
-	if flag.NArg() != 0 || (*demo && *plan) {
-		log.Fatal("select one mode: -demo, -chatgpt or default Claude; account commands: chatgpt-login, chatgpt-status, chatgpt-logout")
+	if flag.NArg() != 0 {
+		log.Fatal("unexpected arguments; use -help for usage")
 	}
-	var handler *bridge
-	var err error
-	if *plan {
-		handler, err = newPlanBridge()
-	} else {
-		handler, err = newBridge(*demo)
-	}
+	flag.Visit(func(f *flag.Flag) {
+		if f.Name == "provider" && *provider == "" {
+			log.Fatal(errProfileName)
+		}
+	})
+	handler, err := selectBridge(*demo, *plan, *provider, *check, *configure)
 	if err != nil {
 		log.Fatal(err)
+	}
+	if handler == nil {
+		return // offline profile command
 	}
 	server := http.Server{
 		Addr:              listenAddr,
@@ -72,6 +77,27 @@ func serve(server *http.Server) error {
 		return nil
 	}
 	return err
+}
+
+func selectBridge(demo, plan bool, provider string, check, configure bool) (*bridge, error) {
+	if (demo && plan) || ((demo || plan) && provider != "") || (check && configure) ||
+		((check || configure) && provider == "") {
+		return nil, errors.New("select one mode: -demo, -chatgpt, -provider NAME or default Claude; -check-profile or -configure requires -provider")
+	}
+	if provider != "" {
+		if configure {
+			return nil, configureProviderProfile(provider)
+		}
+		profile, err := loadProviderProfile(provider)
+		if err != nil || check {
+			return nil, err
+		}
+		return &bridge{completions: newCompletionsClient(profile), session: randomHex(16), views: newViewServer()}, nil
+	}
+	if plan {
+		return newPlanBridge()
+	}
+	return newBridge(demo)
 }
 
 func newPlanBridge() (*bridge, error) {

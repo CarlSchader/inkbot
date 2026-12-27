@@ -13,6 +13,7 @@ Item {
         color: "#00ff00"
         property var document
         property int page: 2
+        property var pageBorderRect: null
         property var scroll: ({x: -30}) // no notify signal when panning
         property string mapping: ""
         function viewToScene(p) {
@@ -107,6 +108,9 @@ Item {
             view.scroll.x = -30
             view.page = 2
             view.mapping = ""
+            view.pageBorderRect = null
+            view.width = 640
+            host.width = 640
             view.x = 0
             view.y = 0
             host.height = 480
@@ -137,6 +141,56 @@ Item {
             compare(fields, {context: {title: "Notes", page: 6, pages: 12,
                     viewport: {x: -90, y: 10, width: 150, height: 240}}})
             tryCompare(context, "viewportText", "x -90 y 10 · 150×240", 2000)
+        }
+        function test_documentRegion_data() {
+            // Fit and zoom bounds measured on a synthetic PDF. Both rectangles
+            // are in view pixels; the scene coordinates deliberately differ.
+            return [
+                {tag: "fit", border: Qt.rect(0, 0, 1404, 1872), region: [0, 0, 618/1404, 1]},
+                {tag: "pinch", border: Qt.rect(-416, -1245, 3127, 4169),
+                 region: [416/3127, 1245/4169, 1034/3127, 3117/4169]},
+                {tag: "pan", border: Qt.rect(-416, 0, 3127, 4169),
+                 region: [416/3127, 0, 1034/3127, 1872/4169]},
+                {tag: "margins", border: Qt.rect(200, 100, 500, 900), region: [0, 0, 418/500, 1]},
+                {tag: "offscreen", border: Qt.rect(700, 0, 500, 900)},
+                {tag: "empty", border: Qt.rect(0, 0, 0, 0)},
+                {tag: "nan", border: {x: NaN, y: 0, width: 5, height: 5}},
+                {tag: "flip", border: Qt.rect(0, 0, 1404, 1872)},
+                {tag: "skew", border: Qt.rect(0, 0, 1404, 1872)}
+            ]
+        }
+        function test_documentRegion(row) {
+            host.width = view.width = 1404
+            host.height = 1872
+            chatPanel.x = 618
+            view.pageBorderRect = row.border
+            view.mapping = row.tag
+            const book = "658393d0-ac71-4e4d-9d34-b4e147ac1654"
+            const sheet = "3135be93-d88b-4abd-84c4-8f5fdbe9d04e"
+            view.document = {id: "{" + book + "}", visibleName: "Example", pageCount: 8,
+                             idForPage: i => i === 2 ? sheet.toUpperCase() : null}
+            context.prepare(false, receive)
+            compare(fields.documents, undefined, "No grant must mean no local read hint")
+            const ordinary = fields.context
+            context.prepare(false, receive, {library: false, images: false})
+            compare(fields.context, ordinary)
+            compare(fields.documents.id, book)
+            compare(fields.documents.pageId, sheet)
+            const r = fields.documents.region
+            if (row.region)
+                compare([r.left, r.top, r.right, r.bottom], row.region)
+            else
+                compare(r, undefined)
+        }
+        function test_invalidIdentifiers() {
+            for (const id of ["not-an-id", "/not/a/document", "00000000-0000-0000-0000-000000000000",
+                              "{3135be93-d88b-4abd-84c4-8f5fdbe9d04e"]) {
+                view.document = {id, visibleName: "Example"}
+                context.prepare(false, receive, {library: false, images: false})
+                compare(fields.documents, undefined)
+                context.prepare(false, receive, {library: true, images: false})
+                compare(fields.documents, {id: "", library: true, images: false})
+            }
         }
         function test_cornerBounds() {
             view.mapping = "skew"
@@ -232,7 +286,7 @@ Item {
             }
         }
         function test_changedWhileGrabbing_data() {
-            return ["page", "document", "geometry", "pan", "flip", "renderer"].map(tag => ({tag: tag}))
+            return ["page", "document", "geometry", "pan", "flip", "border", "renderer"].map(tag => ({tag: tag}))
         }
         function test_changedWhileGrabbing(row) {
             context.prepare(true, receive)
@@ -241,6 +295,7 @@ Item {
             if (row.tag === "geometry") chatPanel.x -= 20
             if (row.tag === "pan") view.scroll.x += 5
             if (row.tag === "flip") view.mapping = "flip"
+            if (row.tag === "border") view.pageBorderRect = Qt.rect(10, 20, 500, 640)
             if (row.tag === "renderer") context.allowQtGrab = false
             tryCompare(test, "calls", 1)
             compare(fields, null)

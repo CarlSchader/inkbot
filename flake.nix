@@ -68,6 +68,8 @@
             chmod u+w inkbot-bundle
             cp ${aarch64}/bin/inkbot inkbot-bundle/inkbot-arm64
             cp ${armv7}/bin/inkbot inkbot-bundle/inkbot-armv7
+            cp ${aarch64}/bin/inkbot-pdf inkbot-bundle/inkbot-pdf-arm64
+            cp ${armv7}/bin/inkbot-pdf inkbot-bundle/inkbot-pdf-armv7
             find inkbot-bundle -type f -print0 | LC_ALL=C sort -z |
               tar --null --files-from=- --format=ustar --mtime=@1 --owner=0 --group=0 \
                 --numeric-owner --mode='u+rwX,go+rX,go-w' -cf - |
@@ -93,6 +95,7 @@
             // {
               packages = with pkgs; [
                 go
+                zig
                 gnumake
                 gnutar
                 gzip

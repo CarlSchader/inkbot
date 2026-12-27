@@ -9,6 +9,13 @@ let
   native = buildPackages.buildPackages;
   inherit (native) go;
   target = if tabletTarget == null then stdenvNoCC.hostPlatform.go else tabletTarget;
+  tablet =
+    target.GOOS == "linux"
+    && builtins.elem target.GOARCH [
+      "arm"
+      "arm64"
+    ];
+  helperArch = if target.GOARCH == "arm" then "armv7" else "arm64";
 
   # Nixpkgs patches Go's stdlib to look up zoneinfo, MIME and network data in
   # the store. Use the matching upstream sources, filling in the compiler,
@@ -20,6 +27,7 @@ let
   '';
   ui = [
     ../ui/ChatOverlay.qml
+    ../ui/DocumentAccess.qml
     ../ui/InkPad.qml
     ../ui/KeyButton.qml
     ../ui/PageContext.qml
@@ -30,13 +38,15 @@ let
 in
 stdenvNoCC.mkDerivation {
   pname = "inkbot" + lib.optionalString (tabletTarget != null) "-${target.GOARCH}";
-  version = "0.3.0";
+  version = "0.4.0";
   src = lib.fileset.toSource {
     root = ../.;
     fileset = lib.fileset.unions (
       ui
       ++ [
         ../go.mod
+        ../cmd/inkbot-pdf/build.sh
+        ../cmd/inkbot-pdf/main.c
         (lib.fileset.fileFilter (file: file.hasExt "go") ../cmd/inkbot)
         ../LICENSE
         ../README.md
@@ -46,7 +56,7 @@ stdenvNoCC.mkDerivation {
       ]
     );
   };
-  nativeBuildInputs = [ go ];
+  nativeBuildInputs = [ go ] ++ lib.optional tablet native.zig;
   env = target // {
     GOROOT = goRoot;
     CGO_ENABLED = "0";
@@ -57,6 +67,10 @@ stdenvNoCC.mkDerivation {
     runHook preBuild
     export GOCACHE="$TMPDIR/go-cache" GOPATH="$TMPDIR/go"
     go build -buildvcs=false -trimpath -ldflags='-s -w' -o inkbot ./cmd/inkbot
+    ${lib.optionalString tablet ''
+      export ZIG_GLOBAL_CACHE_DIR="$TMPDIR/zig-global" ZIG_LOCAL_CACHE_DIR="$TMPDIR/zig-local"
+      sh cmd/inkbot-pdf/build.sh ${helperArch} inkbot-pdf
+    ''}
     runHook postBuild
   '';
   doCheck = tabletTarget == null && stdenvNoCC.buildPlatform.canExecute stdenvNoCC.hostPlatform;
@@ -70,6 +84,7 @@ stdenvNoCC.mkDerivation {
     runHook preInstall
     share="$out/share/inkbot"
     install -Dm755 inkbot "$out/bin/inkbot"
+    ${lib.optionalString tablet ''install -m755 inkbot-pdf "$out/bin/inkbot-pdf"''}
     install -Dm755 tablet/inkbot.sh "$share/inkbot.sh"
     install -m644 tablet/inkbot.qmd tablet/inkbot.service LICENSE README.md "$share/"
     install -d "$share/ui"

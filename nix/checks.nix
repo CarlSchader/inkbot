@@ -15,6 +15,7 @@ let
     fileset = pkgs.lib.fileset.unions [
       ../Makefile
       ../tests/integration.sh
+      ../tests/documents_test.go
       ../tests/tst_Chat.qml
       (pkgs.lib.fileset.fileFilter (file: file.hasExt "qml") ../ui/tests)
     ];
@@ -67,6 +68,11 @@ in
         cd inkbot-bundle
         cmp inkbot-arm64 ${aarch64}/bin/inkbot
         cmp inkbot-armv7 ${armv7}/bin/inkbot
+        cmp inkbot-pdf-arm64 ${aarch64}/bin/inkbot-pdf
+        cmp inkbot-pdf-armv7 ${armv7}/bin/inkbot-pdf
+        test -x inkbot-pdf-arm64 && test -x inkbot-pdf-armv7
+        file inkbot-pdf-arm64 | grep -F '/lib/ld-linux-aarch64.so.1'
+        file inkbot-pdf-armv7 | grep -F '/lib/ld-linux-armhf.so.3'
         file inkbot-arm64 | grep -E 'ELF 64-bit.*aarch64.*statically linked'
         file inkbot-armv7 | grep -E 'ELF 32-bit.*ARM, EABI5.*statically linked'
         test "$(head -n1 inkbot.sh)" = '#!/bin/sh'
@@ -79,6 +85,32 @@ in
           echo 'Unexpected Nix store path in tablet bundle' >&2
           exit 1
         fi
+        touch "$out"
+      '';
+}
+// pkgs.lib.optionalAttrs pkgs.stdenv.isLinux {
+  # Only this test uses a host PDFium binary, pinned through nixpkgs. It is
+  # not a runtime dependency of the app, dev shell or tablet archive.
+  pdf =
+    pkgs.runCommand "inkbot-pdf-tests"
+      (
+        env
+        // {
+          nativeBuildInputs = [
+            pkgs.go
+            pkgs.stdenv.cc
+          ];
+        }
+      )
+      ''
+        export HOME="$TMPDIR" GOCACHE="$TMPDIR/go-cache"
+        cp -R ${inkbot.src} source
+        chmod -R u+w source
+        cd source
+        $CC -std=c11 -O2 -Wall -Wextra -Werror \
+          -DPDFIUM_LIBRARY='"${pkgs.python3Packages.pypdfium2.PDFIUM_BINARY}"' \
+          cmd/inkbot-pdf/main.c -Wl,--no-as-needed -lgcc_s -ldl -lm -o inkbot-pdf
+        INKBOT_TEST_PDF_HELPER="$PWD/inkbot-pdf" go test -v -run '^Test(PDF|DocumentMappedPDF)' ./cmd/inkbot
         touch "$out"
       '';
 }

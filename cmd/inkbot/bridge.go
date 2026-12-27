@@ -2,13 +2,17 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"io"
 	"mime"
 	"net/http"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
+	"time"
 	"unicode/utf8"
 )
 
@@ -20,12 +24,13 @@ const (
 )
 
 type bridge struct {
-	demo    bool
-	api     claudeClient
-	plan    *chatGPTClient
-	session string // random instance ID, not an OAuth credential
-	busy    atomic.Bool
-	views   *viewServer
+	demo        bool
+	api         claudeClient
+	plan        *chatGPTClient
+	completions *completionsClient
+	session     string // random instance ID, not an OAuth credential
+	busy        atomic.Bool
+	views       *viewServer
 }
 
 func (b *bridge) provider() string {
@@ -35,14 +40,29 @@ func (b *bridge) provider() string {
 	if b.plan != nil {
 		return "chatgpt"
 	}
+	if b.completions != nil {
+		return b.completions.profile.Provider
+	}
 	return "anthropic"
 }
 
+func (b *bridge) libraryRoot() string {
+	if b.demo || (b.completions != nil && !b.completions.profile.Tools) {
+		return ""
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || !filepath.IsAbs(home) {
+		return ""
+	}
+	return filepath.Join(home, defaultLibraryRoot)
+}
+
 type chatRequest struct {
-	Session   string          `json:"session,omitempty"`
-	Messages  history         `json:"messages"`
-	Context   *pageContext    `json:"context"`
-	PageImage json.RawMessage `json:"pageImage"`
+	Session   string           `json:"session,omitempty"`
+	Messages  history          `json:"messages"`
+	Context   *pageContext     `json:"context"`
+	PageImage json.RawMessage  `json:"pageImage"`
+	Documents *documentRequest `json:"documents,omitempty"`
 }
 
 type message struct {
@@ -102,6 +122,9 @@ func (b *bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if b.views.available() {
 			health["rmShot"] = true
 		}
+		if root := b.libraryRoot(); root != "" && documentLibraryAvailable(root) {
+			health["documents"] = true
+		}
 		writeJSON(w, http.StatusOK, health)
 	case "/v1/view/reserve", "/v1/view/claim", "/v1/view/discard":
 		b.views.serve(w, r)
@@ -153,8 +176,9 @@ func (b *bridge) chat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Never send an old panel's history to a newly connected account.
-	// Legacy clients can still use the demo and Claude, but cannot use a plan.
-	if (chat.Session != "" && chat.Session != b.session) || (b.plan != nil && chat.Session == "") {
+	// Legacy clients can only use demo or Claude without document access.
+	needsSession := b.plan != nil || b.completions != nil || (chat.Documents != nil && !b.demo)
+	if (chat.Session != "" && chat.Session != b.session) || (needsSession && chat.Session == "") {
 		fail(w, http.StatusConflict, "InkBot changed. Reopen the panel and start a new chat.")
 		return
 	}
@@ -162,7 +186,20 @@ func (b *bridge) chat(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, err.Error())
 		return
 	}
-	references, err := chat.references()
+	// A single deadline covers the entire question, not each tool round.
+	ctx, cancel := context.WithTimeout(r.Context(), 95*time.Second)
+	defer cancel()
+	var docs *documentTools
+	if chat.Documents != nil {
+		if root := b.libraryRoot(); root != "" {
+			docs, err = newDocumentTools(ctx, root, chat.Documents, chat.Context)
+			if err != nil {
+				fail(w, http.StatusBadRequest, err.Error())
+				return
+			}
+		}
+	}
+	references, err := chat.references(docs.location())
 	if err != nil {
 		fail(w, http.StatusBadRequest, err.Error())
 		return
@@ -176,18 +213,25 @@ func (b *bridge) chat(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"reply": chat.demoReply()})
 		return
 	}
-	var reply string
-	var issue *problem
-	if b.plan != nil {
-		reply, issue = b.plan.reply(r.Context(), messages)
-	} else {
-		reply, issue = b.api.reply(r.Context(), messages)
+	var grant toolGrant
+	if docs != nil {
+		grant = toolGrant{library: chat.Documents.Library, images: chat.Documents.Images, invoke: docs.call}
 	}
+	step := b.api.step
+	if b.plan != nil {
+		step = b.plan.step
+	} else if b.completions != nil {
+		step = b.completions.step
+	}
+	reply, issue := runQuestion(ctx, messages, grant, step)
 	if issue != nil {
 		fail(w, issue.status, issue.message)
 		return
 	}
-	writeJSON(w, http.StatusOK, map[string]string{"reply": reply})
+	writeJSON(w, http.StatusOK, struct {
+		Reply   string   `json:"reply"`
+		Sources []string `json:"sources,omitempty"`
+	}{reply, docs.sources()})
 }
 
 func (c *chatRequest) demoReply() string {

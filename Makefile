@@ -1,12 +1,13 @@
 GO ?= go
+ZIG ?= zig
 QMLTESTRUNNER ?= qmltestrunner
 VBUILD ?= vbuild
 VBUILD_KEY_NAME ?= inkbot-dev
 VELLUM_EPOCH = $(or $(SOURCE_DATE_EPOCH),$(shell git log -1 --format=%ct -- packages/inkbot/VELBUILD 2>/dev/null),0)
 BUNDLE := dist/inkbot-bundle
-UI := ui/ChatOverlay.qml ui/InkPad.qml ui/KeyButton.qml ui/PageContext.qml ui/RmShot.qml ui/TextKeyboard.qml ui/Transcript.qml
+UI := ui/ChatOverlay.qml ui/DocumentAccess.qml ui/InkPad.qml ui/KeyButton.qml ui/PageContext.qml ui/RmShot.qml ui/TextKeyboard.qml ui/Transcript.qml
 TABLET := tablet/inkbot.sh tablet/inkbot.qmd tablet/inkbot.service
-FILES := inkbot-armv7 inkbot-arm64 LICENSE README.md $(UI) $(notdir $(TABLET))
+FILES := inkbot-armv7 inkbot-arm64 inkbot-pdf-armv7 inkbot-pdf-arm64 LICENSE README.md $(UI) $(notdir $(TABLET))
 
 .PHONY: package armv7 arm64 vellum vellum-aarch64 vellum-armv7 demo test integration clean
 
@@ -23,6 +24,7 @@ armv7 arm64:
 	mkdir -p $(BUNDLE)
 	CGO_ENABLED=0 GOOS=linux $(TARGET) \
 		$(GO) build -trimpath -ldflags='-s -w' -o $(BUNDLE)/inkbot-$@ ./cmd/inkbot
+	ZIG="$(ZIG)" sh cmd/inkbot-pdf/build.sh $@ $(BUNDLE)/inkbot-pdf-$@
 
 # vbuild shares signing keys and abuild.conf. Keep both targets in one serial
 # recipe even under make -j; never mount the checkout in the build container.
@@ -52,6 +54,10 @@ test:
 integration:
 	QT_QPA_PLATFORM=offscreen QT_QUICK_BACKEND=software $(QMLTESTRUNNER) -input ui/tests
 	GO="$(GO)" QMLTESTRUNNER="$(QMLTESTRUNNER)" ./tests/integration.sh
+ifeq ($(shell uname -s),Linux)
+	PATH="$$(dirname "$$(command -v "$(GO)")"):$$PATH" CGO_ENABLED=0 GOTOOLCHAIN=local GOPROXY=off \
+		$(GO) test -tags=integration -count=1 ./tests
+endif
 
 clean:
 	rm -rf $(BUNDLE) dist/inkbot.tar.gz

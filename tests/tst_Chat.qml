@@ -12,7 +12,7 @@ Item {
             id: scene
             anchors.fill: parent
             color: "white"
-            property var document: ({id: "one", visibleName: "Sketches", pageCount: 8})
+            property var document: ({id: "811b44d5-08e3-4643-91e7-0996f62a0dee", visibleName: "Sketches", pageCount: 8})
             property int page: 2
             function viewToScene(p) { return Qt.point(p.x / 2 + 45, p.y / 2 + 85) }
 
@@ -188,6 +188,7 @@ Item {
             compare(chat.mode, "read")
             compare(chat.provider, "demo")
             verify(control("providerStatus").text.includes("Offline demo"))
+            verify(!findChild(chat, "documentAccess").visible, "Demo cannot grant saved file access")
             const transcript = control("transcript")
             tryVerify(() => transcript.contentHeight > 0)
             const messages = chat.messages
@@ -222,7 +223,7 @@ Item {
             compare(view.selected, false, "Closing should disarm capture")
             tap("attachView")
             compare(view.selected, true)
-            scene.document = {id: "two", visibleName: "Journal", pageCount: 6}
+            scene.document = {id: "0a773171-91d9-46a6-ba51-2a542cf5d2d7", visibleName: "Journal", pageCount: 6}
             tryVerify(() => label.text.includes("Journal"))
             compare(view.selected, false, "Document switch should disarm capture")
 
@@ -260,7 +261,7 @@ Item {
             console.info("INKBOT_TEST_START_DEMO")
             tryVerify(() => {
                 const state = health()
-                return state && state.ok && state.demo === true && state.provider === "demo"
+                return state && state.ok && state.demo === true && state.provider === "demo" && !state.documents
                         && /^[0-9a-f]{32}$/.test(state.session)
             }, 5000, "Waiting for local -demo bridge")
 

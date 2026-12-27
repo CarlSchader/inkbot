@@ -30,6 +30,7 @@ Item {
     // Local cancellation/reset key only. Do not include it in the request.
     readonly property string documentKey: !document ? "" : document.id ? String(document.id)
                                                                        : "document-" + documentSerial
+    readonly property string documentId: document ? uuid(document.id) : ""
     readonly property bool canCapture: !!(current && current.capture)
     readonly property var info: current ? current.context : ({})
     readonly property string titleText: info.title || ""
@@ -56,6 +57,52 @@ Item {
 
     function finitePoint(p) {
         return p && Number.isFinite(p.x) && Number.isFinite(p.y)
+    }
+
+    // Only local bridge hints use these identifiers. Do not put them in
+    // title/viewport metadata, UI labels, or subsequent turns.
+    function uuid(value) {
+        let id = value ? String(value).toLowerCase() : ""
+        if (id.startsWith("{") && id.endsWith("}"))
+            id = id.slice(1, -1)
+        return id.length === 36 && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id)
+                && id !== "00000000-0000-0000-0000-000000000000" ? id : ""
+    }
+
+    function documentRequest(job, access) {
+        if (!access || (!documentId && !access.library))
+            return null
+        const request = {id: documentId, library: access.library === true, images: access.images === true}
+        if (documentId && job.context.page) {
+            try {
+                if (typeof job.doc.idForPage === "function") {
+                    const id = uuid(job.doc.idForPage(job.context.page - 1))
+                    if (id)
+                        request.pageId = id
+                }
+            } catch (e) { /* Some firmware has only the one-based page number. */ }
+            if (job.rect && job.rect.region)
+                request.region = job.rect.region
+        }
+        return request
+    }
+
+    // pageBorderRect and the exposed rectangle are both in VIEW pixels,
+    // not scene coordinates. Unknown or rotated mappings need page fallback.
+    function pageRegion(bounds, rect) {
+        if (!bounds || ![bounds.x, bounds.y, bounds.width, bounds.height].every(Number.isFinite)
+                || bounds.width <= 0 || bounds.height <= 0)
+            return null
+        const c = rect.corners
+        if (!c || c[0] >= c[2] || c[1] >= c[7] || Math.abs(c[0] - c[6]) > 0.001
+                || Math.abs(c[1] - c[3]) > 0.001 || Math.abs(c[2] - c[4]) > 0.001
+                || Math.abs(c[5] - c[7]) > 0.001)
+            return null
+        const left = Math.max(0, (rect.left - bounds.x) / bounds.width)
+        const top = Math.max(0, (rect.top - bounds.y) / bounds.height)
+        const right = Math.min(1, (rect.right - bounds.x) / bounds.width)
+        const bottom = Math.min(1, (rect.bottom - bounds.y) / bounds.height)
+        return left < right && top < bottom ? {left, top, right, bottom} : null
     }
 
     function title(name) {
@@ -138,8 +185,10 @@ Item {
         try {
             rect = view ? exposure(view) : null
             const box = viewport(view, rect)
-            if (box)
+            if (box) {
                 info.viewport = box
+                rect.region = pageRegion(view.pageBorderRect, rect)
+            }
         } catch (e) {
             // Firmware without a usable coordinate mapping: keep known metadata.
         }
@@ -209,10 +258,16 @@ Item {
         return false
     }
 
-    function prepare(includeImage, callback) {
+    function prepare(includeImage, callback, access = null) {
         const job = snapshot()
+        const documents = documentRequest(job, access)
+        function complete(fields, error) {
+            if (fields && documents)
+                fields.documents = documents
+            callback(fields, error)
+        }
         if (!includeImage) {
-            callback(Object.keys(job.context).length ? {context: job.context} : {}, "")
+            complete(Object.keys(job.context).length ? {context: job.context} : {}, "")
             return
         }
         if (!rendererSupported) {
@@ -223,7 +278,7 @@ Item {
             callback(null, "Cannot capture this view. Retry or turn off Attach view.")
             return
         }
-        job.callback = callback
+        job.callback = complete
         pending = job
         deadline.restart()
         if (job.bounds) {

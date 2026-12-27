@@ -86,6 +86,8 @@ in
           test -x "$app/inkbotctl"
           test -x "$app/launch"
           test -f "$app/ui/ChatOverlay.qml"
+          test -f "$app/ui/DocumentAccess.qml"
+          grep -Fxq 'Environment=HOME=/home/root' "$app/inkbot-hm.service"
           grep -Fxq "ExecStart=$(readlink -f "$app/launch")" "$app/inkbot-hm.service"
         done
         grep -Fq '${keyPath}' "$live/home-files/inkbot/launch"

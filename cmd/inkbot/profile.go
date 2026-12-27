@@ -1,0 +1,277 @@
+package main
+
+import (
+	"bytes"
+	"encoding/json"
+	"errors"
+	"io"
+	"net/netip"
+	"net/url"
+	"os"
+	"path/filepath"
+	"regexp"
+	"strconv"
+	"strings"
+	"syscall"
+)
+
+// A profile is selected at process startup, never by a chat request or tool.
+// The only settings with a configurable destination belong to custom.
+type providerProfile struct {
+	Provider, Model string
+	APIKey          string `json:"-"`
+	Endpoint        string `json:"-"`
+	Tools           bool
+}
+
+type providerSettings struct {
+	Model     string `json:"model"`
+	APIKey    string `json:"api_key,omitempty"`
+	BaseURL   string `json:"base_url,omitempty"`
+	AllowHTTP bool   `json:"allow_http,omitempty"`
+	Tools     bool   `json:"tools"`
+}
+
+const maxProfileBytes = 16 << 10
+
+var (
+	errProfileName    = errors.New("select openai, openrouter or custom")
+	errProfileMissing = errors.New("profile not found; run inkbot.sh configure for this provider first")
+	errProfileStorage = errors.New("cannot use ~/.config/inkbot-providers; check ownership, permissions (directory 700, profile 600), links and free space")
+	errProfileJSON    = errors.New("invalid provider settings; check JSON field names, types and duplicates")
+	errProfileModel   = errors.New("enter a model ID of up to 256 characters without spaces")
+	errProfileURL     = errors.New("enter a valid API base URL without credentials, query, fragment or /chat/completions suffix")
+	errProfileHTTP    = errors.New("HTTP requires a private, loopback or Tailscale IP literal and explicit allow_http consent")
+	modelID           = regexp.MustCompile(`^[a-zA-Z0-9_@./:+~-]{1,256}$`)
+	hostLabel         = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$`)
+	baseSegment       = regexp.MustCompile(`^[a-zA-Z0-9_.~-]+$`)
+	tailnetIPv4       = netip.MustParsePrefix("100.64.0.0/10")
+)
+
+func validProfileName(name string) bool {
+	return name == "openai" || name == "openrouter" || name == "custom"
+}
+
+func (s providerSettings) profile(name string) (providerProfile, error) {
+	var endpoint string
+	switch name {
+	case "openai":
+		endpoint = "https://api.openai.com/v1/chat/completions"
+	case "openrouter":
+		endpoint = "https://openrouter.ai/api/v1/chat/completions"
+	case "custom":
+		var err error
+		endpoint, err = customEndpoint(s.BaseURL, s.AllowHTTP)
+		if err != nil {
+			return providerProfile{}, err
+		}
+	default:
+		return providerProfile{}, errProfileName
+	}
+	if name != "custom" && (s.BaseURL != "" || s.AllowHTTP) {
+		return providerProfile{}, errors.New("only custom accepts a base URL or HTTP setting")
+	}
+	if !modelID.MatchString(s.Model) {
+		return providerProfile{}, errProfileModel
+	}
+	if s.APIKey == "" && name != "custom" {
+		return providerProfile{}, errors.New("this provider requires its own API key; run inkbot.sh configure for this profile")
+	}
+	if len(s.APIKey) > 4096 || strings.IndexFunc(s.APIKey, func(r rune) bool { return r < '!' || r > '~' }) >= 0 {
+		return providerProfile{}, errors.New("invalid API key format; use one token without spaces or line breaks")
+	}
+	return providerProfile{Provider: name, Model: s.Model, APIKey: s.APIKey, Endpoint: endpoint, Tools: s.Tools}, nil
+}
+
+func customEndpoint(base string, allowHTTP bool) (string, error) {
+	if len(base) > 2048 || strings.ContainsAny(base, "?#%\\") {
+		return "", errProfileURL
+	}
+	u, err := url.Parse(base)
+	if err != nil || u.User != nil || u.Hostname() == "" || strings.HasSuffix(u.Host, ":") {
+		return "", errProfileURL
+	}
+	if port := u.Port(); port != "" {
+		if n, err := strconv.ParseUint(port, 10, 16); err != nil || n == 0 {
+			return "", errProfileURL
+		}
+	}
+	host := u.Hostname()
+	ip, _ := netip.ParseAddr(host)
+	if ip.Is6() != strings.HasPrefix(u.Host, "[") || len(host) > 253 {
+		return "", errProfileURL
+	}
+	if !ip.IsValid() {
+		for _, label := range strings.Split(host, ".") {
+			if !hostLabel.MatchString(label) {
+				return "", errProfileURL
+			}
+		}
+	}
+	switch u.Scheme {
+	case "http":
+		// No DNS lookups to classify a host: connect to the same numeric
+		// address we validated. IPv6 unique-local includes Tailscale IPv6.
+		ip = ip.Unmap()
+		if !allowHTTP || !(ip.IsPrivate() || ip.IsLoopback() || tailnetIPv4.Contains(ip)) {
+			return "", errProfileHTTP
+		}
+	case "https":
+		if allowHTTP {
+			return "", errors.New("remove allow_http for an HTTPS server")
+		}
+	default:
+		return "", errProfileURL
+	}
+	u.Path = strings.TrimSuffix(u.Path, "/")
+	if strings.HasSuffix(u.Path, "/chat/completions") {
+		return "", errProfileURL
+	}
+	if u.Path != "" {
+		for _, segment := range strings.Split(u.Path[1:], "/") {
+			if !baseSegment.MatchString(segment) || segment == "." || segment == ".." {
+				return "", errProfileURL
+			}
+		}
+	}
+	u.Path += "/chat/completions"
+	return u.String(), nil
+}
+
+// The file format is a single flat object. Reject duplicate keys (particularly
+// tools/allow_http), nulls and unknown options. Never propagate decoder errors:
+// they can quote a secret copied into the wrong place.
+func decodeProfile(data []byte) (providerSettings, error) {
+	s := providerSettings{Tools: true}
+	d := json.NewDecoder(bytes.NewReader(data))
+	if t, err := d.Token(); err != nil || t != json.Delim('{') {
+		return providerSettings{}, errProfileJSON
+	}
+	seen := make(map[string]bool)
+	for d.More() {
+		key, err := d.Token()
+		field, ok := key.(string)
+		if err != nil || !ok || seen[field] {
+			return providerSettings{}, errProfileJSON
+		}
+		seen[field] = true
+		value, err := d.Token()
+		switch field {
+		case "model":
+			s.Model, ok = value.(string)
+		case "api_key":
+			s.APIKey, ok = value.(string)
+		case "base_url":
+			s.BaseURL, ok = value.(string)
+		case "allow_http":
+			s.AllowHTTP, ok = value.(bool)
+		case "tools":
+			s.Tools, ok = value.(bool)
+		default:
+			ok = false
+		}
+		if err != nil || !ok {
+			return providerSettings{}, errProfileJSON
+		}
+	}
+	if t, err := d.Token(); err != nil || t != json.Delim('}') || len(bytes.TrimSpace(data[d.InputOffset():])) != 0 {
+		return providerSettings{}, errProfileJSON
+	}
+	return s, nil
+}
+
+// Trusted HOME is fixed by the tablet service. Check each parent before
+// descending; don't follow links, use a shared writable directory or adopt a
+// foreign profile. Only an explicit configuration command creates directories.
+func providerProfilePath(name string, create bool) (string, error) {
+	if !validProfileName(name) {
+		return "", errProfileName
+	}
+	home, err := os.UserHomeDir()
+	if err != nil || !filepath.IsAbs(home) {
+		return "", errProfileStorage
+	}
+	home = filepath.Clean(home)
+	config := filepath.Join(home, ".config")
+	private := filepath.Join(config, "inkbot-providers")
+	for _, dir := range []string{home, config, private} {
+		if create && dir != home {
+			if err := os.Mkdir(dir, 0700); err != nil && !os.IsExist(err) {
+				return "", errProfileStorage
+			}
+		}
+		st, err := os.Lstat(dir)
+		if !create && os.IsNotExist(err) {
+			return "", errProfileMissing
+		}
+		if err != nil || !st.IsDir() || st.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) ||
+			st.Mode().Perm()&0022 != 0 || (dir == private && st.Mode() != os.ModeDir|0700) {
+			return "", errProfileStorage
+		}
+	}
+	return filepath.Join(private, name+".json"), nil
+}
+
+func privateProfileFile(st os.FileInfo) bool {
+	stat := st.Sys().(*syscall.Stat_t)
+	return st.Mode() == 0600 && stat.Uid == uint32(os.Geteuid()) && stat.Nlink == 1
+}
+
+func loadProviderProfile(name string) (providerProfile, error) {
+	path, err := providerProfilePath(name, false)
+	if err != nil {
+		return providerProfile{}, err
+	}
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return providerProfile{}, errProfileMissing
+		}
+		return providerProfile{}, errProfileStorage
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || !privateProfileFile(st) || st.Size() > maxProfileBytes {
+		return providerProfile{}, errProfileStorage
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxProfileBytes+1))
+	if err != nil || len(data) > maxProfileBytes {
+		return providerProfile{}, errProfileStorage
+	}
+	settings, err := decodeProfile(data)
+	if err != nil {
+		return providerProfile{}, err
+	}
+	return settings.profile(name)
+}
+
+func saveProviderProfile(name string, settings providerSettings) error {
+	if _, err := settings.profile(name); err != nil {
+		return err
+	}
+	path, err := providerProfilePath(name, true)
+	if err != nil {
+		return err
+	}
+	if st, err := os.Lstat(path); !os.IsNotExist(err) && (err != nil || !privateProfileFile(st)) {
+		return errProfileStorage
+	}
+	data, err := json.MarshalIndent(settings, "", "  ")
+	if err != nil || len(data)+1 > maxProfileBytes {
+		return errProfileStorage
+	}
+	// Keep the previous settings intact on cancellation, invalid input or
+	// failed writes. Never write through the old file, even for a rotation.
+	f, err := os.CreateTemp(filepath.Dir(path), ".pending-*")
+	if err != nil {
+		return errProfileStorage
+	}
+	defer os.Remove(f.Name())
+	if _, err = f.Write(append(data, '\n')); err == nil {
+		err = f.Sync()
+	}
+	if closeErr := f.Close(); err != nil || closeErr != nil || os.Rename(f.Name(), path) != nil {
+		return errProfileStorage
+	}
+	return nil
+}

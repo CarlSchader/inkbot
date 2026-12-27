@@ -82,11 +82,13 @@ Item {
                     required property var modelData
                     readonly property bool mine: modelData.role === "user"
                     readonly property bool hasInk: !!modelData.ink
+                    readonly property bool hasSources: !mine && !!modelData.sources && modelData.sources.length > 0
                     readonly property real padding: thread.inset * 1.3
                     x: mine ? stack.width - width : 0
                     width: Math.min(stack.width * 0.93,
                                     Math.max(thread.em * 5.5, body.implicitWidth + padding * 2,
-                                             speaker.implicitWidth + padding * 2, hasInk ? stack.width * 0.78 : 0))
+                                             speaker.implicitWidth + padding * 2,
+                                             hasSources ? stack.width : hasInk ? stack.width * 0.78 : 0))
                     height: contents.height + padding * 1.6
                     color: mine ? "#e4e4e4" : "white"
                     radius: thread.em * 0.6
@@ -118,6 +120,17 @@ Item {
                             wrapMode: Text.Wrap
                             font.pixelSize: thread.em
                             lineHeight: 1.08
+                        }
+                        Text {
+                            objectName: bubble.hasSources ? "sourceLabels" : ""
+                            visible: bubble.hasSources
+                            width: parent.width
+                            topPadding: thread.inset
+                            text: bubble.hasSources ? "Sources\n" + bubble.modelData.sources.join("\n") : ""
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
+                            font.pixelSize: Math.round(thread.em * 0.78)
+                            color: "#444444"
                         }
                         Loader {
                             active: bubble.hasInk

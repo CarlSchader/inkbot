@@ -42,13 +42,27 @@ func (p *pageContext) valid() bool {
 }
 
 // Keep document titles and page pixels in user blocks, never in system instructions.
-func (c *chatRequest) references() ([]block, error) {
+func (c *chatRequest) references(location string) ([]block, error) {
 	var refs []block
-	if p := c.Context; p != nil {
-		if !p.valid() {
-			return nil, errors.New("Invalid notebook location. Check the page and try again.")
+	if c.Context != nil || location != "" {
+		// Never serialize the document request, its IDs, or the filesystem root.
+		var p pageContext
+		if c.Context != nil {
+			p = *c.Context
+			if !p.valid() {
+				return nil, errors.New("Invalid notebook location. Check the page and try again.")
+			}
+			title := strings.ToLower(strings.TrimSpace(p.Title))
+			if location != "" || strings.HasPrefix(title, "/") || strings.HasPrefix(title, "file:") {
+				p.Title = ""
+			} else {
+				p.Title = documentUUID.ReplaceAllString(p.Title, "[id]")
+			}
 		}
-		metadata, err := json.Marshal(p)
+		metadata, err := json.Marshal(struct {
+			Path string `json:"path,omitempty"`
+			pageContext
+		}{location, p})
 		if err != nil {
 			return nil, errors.New("Invalid notebook location.")
 		}

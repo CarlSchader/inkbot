@@ -11,14 +11,14 @@ nix run . -- -demo                      # terminal 1: local bridge, no key
 nix develop -c qml ui/Preview.qml       # terminal 2: simulated notebook
 ```
 
-Tap **InkBot** and send a message. Close the preview and stop the bridge with Ctrl+C before testing. `nix develop` opens an interactive shell with Go, Make, Qt 6 and the QML import paths set, so `make test` and `make integration` work there too.
+Tap **InkBot** and send a message. Close the preview and stop the bridge with Ctrl+C before testing. `nix develop` opens an interactive shell with Go, Zig 0.16, Make, Qt 6 and the QML import paths set. `make test`, `make integration` and `make package` all work there.
 
 ```sh
 nix build .                             # native bridge: result/bin/inkbot
 nix flake check -L                      # build and test, no tablet or API key
 ```
 
-The native package is also `.#inkbot`. Checks exercise Go, the offscreen Qt UI with the demo bridge, the tablet bundle and, on Linux, Home Manager. They do not exercise a physical Marker, the firmware renderer or live provider requests.
+The native package is also `.#inkbot`. Checks exercise Go, the offscreen Qt UI with the demo bridge, and the tablet bundle. On Linux they also build Home Manager fixtures, run a synthetic document conversation through a local mock provider, and test PDF text and cropped rendering against the locked nixpkgs PDFium build. That test library is not shipped. No check uses personal notes, a real Marker or live provider requests.
 
 ## Build for the tablet
 
@@ -29,7 +29,9 @@ nix build .#bundle  -o result-bundle    # both architectures in one archive
 tar -tzf result-bundle/inkbot.tar.gz
 ```
 
-The first two outputs contain a static Linux bridge in `bin/inkbot` and the tablet files under `share/inkbot/`. They are build outputs, not installers. For manual installation, only `.#bundle` is needed. It produces a reproducible `inkbot.tar.gz` with the same file layout as `make package` and no Nix runtime dependency. It is not a Vellum APK.
+Both ARM outputs contain the static Linux bridge `bin/inkbot`, a small `bin/inkbot-pdf` helper built with Zig for the tablet's glibc, and the tablet files under `share/inkbot/`. Keep the executables together. The helper opens the stock `/usr/lib/libpdfium.so` at runtime for requested PDF reads. A missing or incompatible library disables PDF reads, not chat. InkBot does not bundle the firmware library.
+
+These are build outputs, not installers. For manual installation, only `.#bundle` is needed. It produces a reproducible `inkbot.tar.gz` with the same file layout as `make package` and no Nix runtime dependency. It is not a Vellum APK.
 
 Read the [backup, Developer Mode and firmware prerequisites](../README.md#before-installing-on-a-tablet) first. Follow the [manual archive instructions](../README.md#b-manual-archive), substituting `result-bundle/inkbot.tar.gz` for `dist/inkbot.tar.gz` in the `scp` command. No `make package` step is needed.
 
@@ -103,7 +105,7 @@ apiKeyFile = "/run/secrets/anthropic";
 
 Only the **quoted absolute filename** goes into Nix. Keep the key outside the flake and Nix store. Never use a Nix path literal, interpolation, `builtins.readFile`, `home.file` or a command-line key. A file under `/run` must be provisioned again after reboot. The launcher reads it at runtime, not during evaluation, build or activation. Root can inspect the running process environment.
 
-`anthropic` is the only provider in the **Home Manager module**. The browser-based [ChatGPT plan setup](../README.md#use-your-chatgpt-plan) is for manual or Vellum installations, not this module. `claude-sonnet-4-6` is the default; use an accessible vision-capable Claude model. Switch again, start the bridge, verify `"demo":false` and then start XOVI as above. An invalid key file blocks startup rather than selecting demo mode. Health reports the mode, not whether Anthropic accepts the key. To return to demo, set `apiKeyFile = null;` and repeat the switch and start sequence.
+`anthropic` is the only provider in the **Home Manager module**. The browser-based [ChatGPT plan setup](../README.md#use-your-chatgpt-plan) and saved [provider profiles](../docs/providers.md) are for manual or Vellum installations, not this module. `claude-sonnet-4-6` is the default; use an accessible vision-capable Claude model. Switch again, start the bridge, verify `"demo":false` and then start XOVI as above. An invalid key file blocks startup rather than selecting demo mode. Health reports the mode, not whether Anthropic accepts the key. To return to demo, set `apiKeyFile = null;` and repeat the switch and start sequence.
 
 ### Update or remove
 

@@ -59,7 +59,7 @@ func fakeResponses(t *testing.T, status int, data io.Reader, messages []apiMessa
 			return &http.Response{StatusCode: status, Header: h, Body: body}, nil
 		}),
 	}
-	text, p := chatGPTReply(context.Background(), client, "private-test-token", "account-model", messages)
+	text, p := chatGPTReply(context.Background(), client, "private-test-token", "account-model", &modelTurn{messages: messages})
 	if calls != 1 || !body.closed {
 		t.Fatal("expected one request and a closed response body")
 	}
@@ -136,7 +136,7 @@ func TestResponsesRejectInvalidInputLocally(t *testing.T) {
 		{"private", "model", []apiMessage{{Role: "user", Content: []block{{Type: "image"}}}}},
 		{"private", "model", []apiMessage{{Role: "user", Content: []block{{Type: "tool"}}}}},
 	} {
-		text, p := chatGPTReply(context.Background(), client, tc.token, tc.model, tc.messages)
+		text, p := chatGPTReply(context.Background(), client, tc.token, tc.model, &modelTurn{messages: tc.messages})
 		if text != "" || p == nil || strings.Contains(p.message, "private") {
 			t.Fatal("expected local validation error")
 		}
@@ -255,7 +255,7 @@ func TestResponsesNetworkErrors(t *testing.T) {
 		return nil, fmt.Errorf("private transport details: %w", context.DeadlineExceeded)
 	})}
 	messages := []apiMessage{{Role: "user", Content: []block{{Type: "text", Text: "private"}}}}
-	text, p := chatGPTReply(context.Background(), client, "private", "model", messages)
+	text, p := chatGPTReply(context.Background(), client, "private", "model", &modelTurn{messages: messages})
 	if text != "" || p == nil || p.status != 504 || strings.Contains(p.message, "private") {
 		t.Fatal("expected sanitized timeout")
 	}
