@@ -6,6 +6,12 @@ import (
 	"strings"
 )
 
+// Keep the local-storage disclosure consistent across both browser flows and
+// the terminal, including the demo choice that skips provider setup entirely.
+const localChatNotice = `On supported tablets, InkBot saves recent chat text, pen prompts and replies
+locally by default, even in demo. Use History to turn off saving and delete
+the chat for the current document and profile.`
+
 const setupMenu = `
 InkBot · Choose one connection
   1  ChatGPT plan   Uses your plan allowance or permitted credits. Browser sign-in.
@@ -14,6 +20,8 @@ InkBot · Choose one connection
   4  OpenRouter     API billing; may route data to other providers.
   5  Custom server  Use only a trusted OpenAI-compatible server. HTTP is not encrypted.
   6  Offline demo   No account, no model requests.
+
+` + localChatNotice + `
 
 Live questions can send recent chat, ink and notebook location. Document tools
 can share saved text on demand. Broader search and saved images need separate

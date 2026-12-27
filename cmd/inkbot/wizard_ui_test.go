@@ -29,6 +29,25 @@ func wizardMarkup(t *testing.T, v wizardView) string {
 	return s
 }
 
+func TestWizardHistoryNotice(t *testing.T) {
+	// Demo activates on the first choice, saved profiles skip new settings,
+	// and dedicated ChatGPT sign-in bypasses the wizard altogether.
+	login := httptest.NewRecorder()
+	renderLogin(login, loginView{Models: []planModel{{Slug: "test"}}})
+	for _, tc := range []struct{ page, action string }{
+		{setupMenu, "Choose 1"},
+		{wizardMarkup(t, wizardView{Step: "pick"}), `value="demo"`},
+		{wizardMarkup(t, wizardView{Step: "settings", Mode: "live", Saved: map[string]bool{"live": true}}), `action="/reuse"`},
+		{wizardMarkup(t, wizardView{Step: "models", Mode: "chatgpt"}), ">Use ChatGPT plan</button>"},
+		{login.Body.String(), ">Use ChatGPT plan</button>"},
+	} {
+		before, _, found := strings.Cut(tc.page, tc.action)
+		if !found || !strings.Contains(before, localChatNotice) {
+			t.Errorf("local saving not explained before %s", tc.action)
+		}
+	}
+}
+
 func TestWizardUIForms(t *testing.T) {
 	for _, tc := range []struct {
 		step, mode string

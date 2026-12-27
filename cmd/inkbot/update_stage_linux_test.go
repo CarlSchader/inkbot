@@ -154,7 +154,7 @@ func updateTar(t *testing.T, files map[string][]byte, fault string) []byte {
 }
 
 func updateSource(data []byte) (releaseInfo, func(context.Context, releaseInfo, io.Writer) error) {
-	r := releaseInfo{Version: "0.6.1", SHA256: fmt.Sprintf("%x", sha256.Sum256(data)), Bytes: int64(len(data))}
+	r := releaseInfo{Version: fixtureVersion, SHA256: fmt.Sprintf("%x", sha256.Sum256(data)), Bytes: int64(len(data))}
 	return r, func(_ context.Context, _ releaseInfo, w io.Writer) error { _, err := w.Write(data); return err }
 }
 

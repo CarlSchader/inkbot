@@ -255,7 +255,7 @@ func TestUpdateGuards(t *testing.T) {
 			case "foreign":
 				f.put(updateApp+"/unexpected", []byte("x"), 0600)
 			case "version":
-				f.put(updateApp+"/"+updateMarker, []byte("0.6.1 "+f.old.Digest+"\n"), 0600)
+				f.put(updateApp+"/"+updateMarker, []byte(fixtureVersion+" "+f.old.Digest+"\n"), 0600)
 			case "link":
 				updateMust(t, os.Remove(app+"/mode.env"))
 				f.link(updateApp+"/mode.env", "/other")
@@ -367,15 +367,15 @@ func TestUpdateHealthGuard(t *testing.T) {
 	if w.Code != 200 || !validUpdateHealth(w.Body.Bytes(), appVersion, "demo") {
 		t.Fatal("expected demo health")
 	}
-	if validUpdateHealth(w.Body.Bytes(), "0.6.1", "demo") || validUpdateHealth(w.Body.Bytes(), appVersion, "chatgpt") {
+	if validUpdateHealth(w.Body.Bytes(), fixtureVersion, "demo") || validUpdateHealth(w.Body.Bytes(), appVersion, "chatgpt") {
 		t.Fatal("wrong version or provider accepted")
 	}
-	live := `{"ok":true,"updates":true,"version":"0.6.1","demo":false,"provider":"custom","streaming":true}`
-	if !validUpdateHealth([]byte(live), "0.6.1", "custom") {
+	live := `{"ok":true,"updates":true,"version":"` + fixtureVersion + `","demo":false,"provider":"custom","streaming":true}`
+	if !validUpdateHealth([]byte(live), fixtureVersion, "custom") {
 		t.Fatal("expected custom health")
 	}
 	for _, bad := range []string{strings.Replace(live, "false", "true", 1), strings.ReplaceAll(live, "true", "false"), strings.Replace(live, "custom", "openai", 1), strings.Replace(live, "updates", "unexpected", 1), live + "{}", live + strings.Repeat(" ", 4096)} {
-		if validUpdateHealth([]byte(bad), "0.6.1", "custom") {
+		if validUpdateHealth([]byte(bad), fixtureVersion, "custom") {
 			t.Fatal("unsafe health")
 		}
 	}

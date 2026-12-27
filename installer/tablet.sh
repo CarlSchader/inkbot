@@ -15,6 +15,7 @@ qrr=$xovi/exthome/qt-resource-rebuilder
 unit=/run/systemd/system/inkbot.service
 drop=/etc/systemd/system/xochitl.service.d
 service=inkbot-setup.service
+app_version=0.7.0
 legacy_components='ChatOverlay DocumentAccess InkPad KeyButton PageContext RmShot TextKeyboard Transcript'
 components="$legacy_components Updates"
 
@@ -51,6 +52,7 @@ case "$(uname -m):$(cat /sys/devices/soc0/machine)" in
         current=@ARMV7_SHA256@
         old04=655d7d3388a7f08206e489e552576e92854c789bb8d317c6b29ebd764cd84960
         old05=d56839bf67c941c4960bab29ca98dc82fe9e8793eb16c2cd72bf708cabf21a27
+        old06=b5d6177167494f939f0e2b68aa99a15d3f54a1f5b435658c8fa94483020bd35c
         release=9aa00537ad41e9be0c3151992bfc25106465318cf5bb4c41cf59b3ddd4866377
         runtime=858758121b2dcb1e5d1690a82264bcdbbaffaa3afd14c81147bff023d986b5fd ;;
     aarch64:*Ferrari*|aarch64:*Chiappa*|aarch64:*Tatsu*)
@@ -58,6 +60,7 @@ case "$(uname -m):$(cat /sys/devices/soc0/machine)" in
         current=@ARM64_SHA256@
         old04=793f4d6b00063c4273c44ab8aab4d81872b0b658250c1ea1ab4ad687eba71721
         old05=1c5020247000d2ec6f65785d1217bac800ece57dc9c9712400aba881c01f0608
+        old06=5db791742436c5ab95e92189581ffe37a95041e693668bbac298f214c330898a
         release=32d64d1262ddc984e3235c7d0340a398fe6d5b3efa6a979865f5977b32630d27
         runtime=7bd9e13c3c6bdf635e7aa1940e55a9cea3e6b7bd8b15b662c430eb93961127d0 ;;
     *) fail 'Unsupported tablet model or architecture.' ;;
@@ -100,19 +103,24 @@ check_app() {
         fail 'Unexpected app layout or firmware change. Follow the manual upgrade guide.'
     digest=$(app_digest "$app" "$layout" | sha)
     case $digest in
-        "$current")
+        "$current"|"$old06")
             [ "$layout" = "$components" ] || fail 'Incomplete release.'
-            installed=manual
+            # Identify releases by the independently pinned payload, never
+            # by the marker alone. A manual copy can be missing its marker.
+            if [ "$digest" = "$current" ]; then installed=$app_version; else installed=0.6.0; fi
             if exists "$marker"; then
-                app_file "$marker" 600 && printf '0.6.0 %s\n' "$current" | cmp -s - "$marker" || fail 'Invalid update registration.'
-                installed=0.6.0
+                app_file "$marker" 600 && printf '%s %s\n' "$installed" "$digest" | cmp -s - "$marker" || fail 'Invalid update registration.'
+            elif [ "$installed" = "$app_version" ]; then
+                installed=manual
             fi ;;
         "$old04"|"$old05")
             [ "$layout" = "$legacy_components" ] && ! exists "$marker" || fail 'Unexpected legacy layout.'
-            if [ "$digest" = "$old04" ]; then installed=0.4.0; else installed=0.5.0; fi
-            ! exists "$HOME/.inkbot-previous-$installed" || fail "Existing $installed backup; refusing to overwrite." ;;
+            if [ "$digest" = "$old04" ]; then installed=0.4.0; else installed=0.5.0; fi ;;
         *) fail 'Modified or different app release. Use its matching setup script or original installation method.' ;;
     esac
+    if [ "$installed" != "$app_version" ] && [ "$installed" != manual ] && exists "$HOME/.inkbot-previous-$installed"; then
+        fail "Existing $installed backup; refusing to overwrite."
+    fi
     # Only generated non-secret selectors may be carried across an upgrade.
     for mode in demo chatgpt openai openrouter custom; do
         flag=$app/$mode.env
@@ -243,7 +251,7 @@ stage_dir() {
     case $work in "$HOME"/.inkbot-setup.????????) ;; *) fail 'Invalid staging path.' ;; esac
     case ${work##*.} in *[!a-zA-Z0-9]*) fail 'Invalid staging path.' ;; esac
     dir "$work" && [ "$(stat -c %a "$work")" = 700 ] && file "$work/.owner" &&
-        [ "$(cat "$work/.owner")" = inkbot-0.6.0 ] || fail 'Not a private InkBot staging directory.'
+        [ "$(cat "$work/.owner")" = "inkbot-$app_version" ] || fail 'Not a private InkBot staging directory.'
 }
 cleanup() {
     idle
@@ -277,15 +285,15 @@ recover() {
 # archive. Publish the complete marker without overwriting an existing file.
 enroll() {
     [ "$installed" = manual ] && [ "$framework" = ready ] && ! exists "$marker" || fail 'Not an unregistered official release.'
-    (set -C; printf '0.6.0 %s\n' "$current" > "$work/.inkbot-install")
+    (set -C; printf '%s %s\n' "$app_version" "$current" > "$work/.inkbot-install")
     ln "$work/.inkbot-install" "$marker"
     rm "$work/.inkbot-install"
     check_app
-    [ "$installed" = 0.6.0 ] || fail 'Update registration failed.'
+    [ "$installed" = "$app_version" ] || fail 'Update registration failed.'
 }
 install() {
     probe
-    case $installed in absent|0.4.0|0.5.0) ;; *) fail 'Not eligible for installation.' ;; esac
+    case $installed in absent|0.4.0|0.5.0|0.6.0) ;; *) fail 'Not eligible for installation.' ;; esac
     [ "$installed $framework $ui" = "$*" ] || fail 'Installation changed. Run setup again.'
     file "$work/inkbot.tar.gz" && [ "$(sha < "$work/inkbot.tar.gz")" = @APP_SHA256@ ] || fail 'Invalid InkBot archive.'
     ! exists "$work/inkbot-bundle" && ! exists "$work/candidate" || fail 'Already extracted.'
@@ -350,7 +358,7 @@ install() {
 }
 require_app() {
     probe
-    [ "$installed" = 0.6.0 ] && [ "$framework" = ready ] || fail 'Run the installer first.'
+    [ "$installed" = "$app_version" ] && [ "$framework" = ready ] || fail 'Run the installer first.'
 }
 undo_activation() {
     trap - EXIT INT TERM HUP
@@ -401,7 +409,7 @@ case ${1-} in
     stage)
         [ "$#" = 1 ]; idle; probe
         work=$(mktemp -d "$HOME/.inkbot-setup.XXXXXXXX")
-        printf 'inkbot-0.6.0\n' > "$work/.owner"
+        printf 'inkbot-%s\n' "$app_version" > "$work/.owner"
         printf '%s\n' "$work"; exit ;;
     clean) [ "$#" = 2 ]; cleanup "$2"; exit ;;
 esac

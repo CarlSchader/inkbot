@@ -33,6 +33,7 @@ type bridge struct {
 	handles     chatHandles
 	views       *viewServer
 	updates     *updateManager
+	history     *historyStore
 }
 
 func (b *bridge) provider() string {
@@ -134,6 +135,9 @@ func (b *bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if v := r.Header.Values("X-InkBot-Updates"); len(v) == 1 && v[0] == "1" {
 			health["version"], health["updates"] = appVersion, b.updates != nil
 		}
+		if v := r.Header.Values("X-InkBot-History"); len(v) == 1 && v[0] == "1" && b.history != nil {
+			health["history"] = true
+		}
 		if b.views.available() {
 			health["rmShot"] = true
 		}
@@ -143,6 +147,8 @@ func (b *bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, health)
 	case "/v1/view/reserve", "/v1/view/claim", "/v1/view/discard":
 		b.views.serve(w, r)
+	case "/v1/history":
+		b.serveHistory(w, r)
 	case "/v1/update":
 		b.update(w, r)
 	case "/v1/chat/cancel":
@@ -303,6 +309,12 @@ func validate(messages []message) error {
 	if len(messages) > maxMessages || len(messages)%2 != 1 {
 		return errors.New("Send up to five conversation pairs and one new message.")
 	}
+	return validateContent(messages)
+}
+
+// Also validate completed, locally stored pairs with the same role, text and
+// ink restrictions. The provider's five-pair request limit is independent.
+func validateContent(messages []message) error {
 	for i, m := range messages {
 		if i%2 == 1 {
 			if m.Role != "assistant" || m.Ink != nil || strings.TrimSpace(m.Text) == "" || len(m.Text) > maxReplyBytes {

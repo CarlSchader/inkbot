@@ -1,6 +1,6 @@
 # InkBot for reMarkable
 
-Type or handwrite a question about a notebook, PDF or EPUB and read the AI’s reply beside the page.
+Type or handwrite a question about a notebook, PDF or EPUB. Read the AI’s reply, including Markdown and math, beside the page.
 
 <p align="center">
   <a href="https://github.com/CarlSchader/inkbot/blob/main/docs/images/chat.png"><img src="docs/images/chat.png" width="380" alt="InkBot answers a question about a seedling experiment and cites the open garden journal."></a>
@@ -8,10 +8,12 @@ Type or handwrite a question about a notebook, PDF or EPUB and read the AI’s r
 </p>
 <p align="center"><em>Desktop previews with sample notes and replies. <a href="https://github.com/CarlSchader/inkbot/blob/main/docs/manual.md#optional-paper-pro-page-images">Attach view</a> requires separate setup on supported tablets.</em></p>
 
+**Chat history is on by default** on supported tablets, including demo. InkBot saves recent text, pen prompts and replies locally per document and profile, without encryption. Choose **History → Turn off & delete** to opt out for that chat. Live questions include up to five recent exchanges, even with saving off. [How history works][history]
+
 ## Quick install from macOS or Linux
 
-No Vellum or build tools needed. Setup offers XOVI if missing.
-Upgrade from 0.4.0 or 0.5.0 here once to enable [in-app updates][updates].
+Already using standalone 0.6.0? [Update from the panel][updates] if eligible.
+For a new install or an upgrade from 0.4.0 or 0.5.0, use the steps below. No Vellum or build tools needed. Setup offers XOVI if missing.
 
 1. **Back up first.** Enabling Developer Mode on a Paper Pro, Move or Pure **factory-resets it and erases local data**.
    You need [root SSH](https://remarkable.guide/guide/access/ssh.html) and [stock firmware 3.24–3.30][compatibility].
@@ -22,7 +24,7 @@ Upgrade from 0.4.0 or 0.5.0 here once to enable [in-app updates][updates].
 
    ```sh
    curl -qfsSL --proto '=https' --proto-redir '=https' \
-     https://github.com/CarlSchader/inkbot/releases/download/v0.6.0/inkbot-setup \
+     https://github.com/CarlSchader/inkbot/releases/download/v0.7.0/inkbot-setup \
      -o inkbot-setup && bash inkbot-setup
    ```
 
@@ -33,23 +35,24 @@ Upgrade from 0.4.0 or 0.5.0 here once to enable [in-app updates][updates].
 ## Ask about a page
 
 With a live provider, try “How can I make this a fair test?” Tap **Type** or **Ink**, then **Send**.
-Keep writing on the page while the reply streams, or tap **Stop**.
+Keep writing on the page while the reply streams, or tap **Stop**. Drag the sidebar’s left edge to resize it; double-tap the divider to reset.
 
 **Document access → Saved text** defaults on when available. The model can request excerpts from
 the open document. **Search library** and **Saved images** need separate permission for each question.
-Start a **New chat** before switching documents. [What gets shared?][privacy]
+Switching documents switches chats and discards unsent drafts. [What gets shared?][privacy]
 
 With the installer matching your InkBot version:
 
 - `bash inkbot-setup --login` — change provider or account. New ChatGPT sign-ins require a browser.
 - `bash inkbot-setup --resume` — after reboot, restart with your previous choice.
 
-[Setup and upgrades][setup] · [Troubleshooting][help] · [Uninstall][remove] · [Desktop preview][preview]
+[Setup and upgrades][setup] · [Troubleshooting][help] · [Uninstall][remove] · [Desktop preview][preview] · [Roadmap](ROADMAP.md)
 
 [compatibility]: https://github.com/CarlSchader/inkbot/blob/main/docs/manual.md#before-installing-on-a-tablet
 [alternatives]: https://github.com/CarlSchader/inkbot/blob/main/docs/manual.md#install-on-the-tablet
 [verify]: https://github.com/CarlSchader/inkbot/blob/main/docs/setup.md#verify-the-download
 [provider]: https://github.com/CarlSchader/inkbot/blob/main/docs/providers.md
+[history]: https://github.com/CarlSchader/inkbot/blob/main/docs/manual.md#local-chat-history
 [privacy]: https://github.com/CarlSchader/inkbot/blob/main/docs/manual.md#using-the-panel-and-what-leaves-the-tablet
 [updates]: https://github.com/CarlSchader/inkbot/blob/main/docs/setup.md#in-app-updates
 [setup]: https://github.com/CarlSchader/inkbot/blob/main/docs/setup.md

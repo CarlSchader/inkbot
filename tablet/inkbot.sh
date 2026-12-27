@@ -230,15 +230,31 @@ stop_bridge() {
     done
 }
 
-# Remove only known, singly linked private files. Never follow a symlink,
-# remove arbitrary contents or descend through a writable shared parent.
+# Never descend through a symlink or writable shared parent during purge.
+private_parents() {
+    for parent do
+        [ ! -L "$parent" ] && [ -d "$parent" ] || return 1
+        case "$(stat -c '%u:%a' "$parent")" in 0:7[0145][0145]) ;; *) return 1 ;; esac
+    done
+}
+
+# The Go helper validates every record before deleting any history. Invoke
+# only on explicit Vellum purge, after stopping the package's own bridge.
+purge_history() {
+    dir=$HOME/.config/inkbot-history
+    if [ ! -L "$HOME/.config" ] && ! exists "$dir"; then return 0; fi
+    private_parents "$HOME" "$HOME/.config" "$HOME/.vellum" "$HOME/.vellum/share" "$base" || return 1
+    [ ! -L "$dir" ] && [ -d "$dir" ] && [ "$(stat -c '%u:%a' "$dir")" = 0:700 ] || return 1
+    if exists "$unit" || ! regular "$base/inkbot"; then return 1; fi
+    case "$(stat -c '%u:%a:%h' "$base/inkbot")" in 0:700:1|0:755:1) ;; *) return 1 ;; esac
+    "$base/inkbot" history-purge >/dev/null 2>&1
+}
+
+# Remove only known, singly linked private files.
 purge_profiles() {
     dir=$HOME/.config/$1
     shift
-    for parent in "$HOME" "$HOME/.config"; do
-        [ ! -L "$parent" ] && [ -d "$parent" ] || return 0
-        case "$(stat -c '%u:%a' "$parent")" in 0:7[0145][0145]) ;; *) return 0 ;; esac
-    done
+    private_parents "$HOME" "$HOME/.config" || return 0
     if [ ! -L "$dir" ] && [ -d "$dir" ] && [ "$(stat -c '%u:%a' "$dir")" = 0:700 ]; then
         for name do
             if regular "$dir/$name" && [ "$(stat -c '%u:%a:%h' "$dir/$name")" = 0:600:1 ]; then
@@ -267,6 +283,11 @@ case "$1" in
                 if [ ! -L "$HOME/.config" ] && regular "$config"; then rm "$config"; fi
                 purge_profiles inkbot-chatgpt config.json
                 purge_profiles inkbot-providers openai.json openrouter.json custom.json
+                if ! purge_history; then
+                    echo 'InkBot: Could not safely clear all chats. Check /home/root/.config/inkbot-history before removing anything.' >&2
+                fi
+            elif [ ! -L "$HOME/.config" ] && [ ! -L "$HOME/.config/inkbot-history" ] && [ -d "$HOME/.config/inkbot-history" ]; then
+                echo 'InkBot: Kept saved chats in /home/root/.config/inkbot-history.'
             fi
             rm "$app"
         fi
@@ -382,7 +403,7 @@ case "$1" in
         [ ! -L "$app/ui" ] || die 'unexpected UI symlink'
         if exists "$marker"; then
             if ! regular "$marker" || [ "$(stat -c '%u:%h:%a:%s' "$marker")" != 0:1:600:71 ] ||
-                ! grep -Eq '^0\.6\.0 [0-9a-f]{64}$' "$marker"; then
+                ! IFS= read -r registration < "$marker" || ! printf '%s\n' "$registration" | grep -Eq '^0\.7\.0 [0-9a-f]{64}$'; then
                 die 'unexpected update marker; inspect it before uninstalling'
             fi
         fi
@@ -391,7 +412,7 @@ case "$1" in
         for name in $ui_files; do rm -f "$app/ui/$name.qml"; done
         rm -f "$app/inkbot" "$app/inkbot-pdf" "$service" "$pin" "$app/inkbot.sh" "$app/demo.env" "$app/LICENSE" "$marker"
         rmdir "$app/ui" "$app"
-        echo 'Removed InkBot. Saved provider profiles, Claude key and ChatGPT authorization were kept.'
+        echo 'Removed InkBot. Kept saved chats in /home/root/.config/inkbot-history, provider profiles, Claude key and ChatGPT authorization.'
         ;;
     *) usage ;;
 esac

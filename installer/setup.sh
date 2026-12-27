@@ -6,7 +6,7 @@ umask 077
 export LC_ALL=C
 shopt -u nocasematch
 
-version=0.6.0
+version=0.7.0
 app_sha=@APP_SHA256@
 helper_sha=@HELPER_SHA256@
 
@@ -188,7 +188,7 @@ fi
 ssh "${common[@]}" "${master[@]}" "$host" || die 'Could not open SSH. Check USB, the host key and any other sign-in using port 47832.'
 connected=yes
 probe=$(bootstrap probe) || die 'Tablet preflight failed. Resolve the reported problem before retrying.'
-probe_re='^(armv7|arm64) (absent|0\.4\.0|0\.5\.0|0\.6\.0|manual) (absent|ready) (active|stock)$'
+probe_re='^(armv7|arm64) (absent|0\.4\.0|0\.5\.0|0\.6\.0|0\.7\.0|manual) (absent|ready) (active|stock)$'
 [[ $probe =~ $probe_re ]] || die 'Unrecognized tablet preflight reply. No install attempted.'
 IFS=' ' read -r arch app xovi ui <<< "$probe"
 say "Tablet: $arch · InkBot: $app · XOVI: $xovi · UI: $ui"
@@ -199,6 +199,10 @@ if [[ $xovi == absent && ( $app != absent || $ui != stock ) ]]; then
     die 'Inconsistent XOVI state; inspect the existing installation manually.'
 fi
 
+if [[ $app != "$version" ]]; then
+    say 'InkBot saves completed chat text, pen prompts and replies on the tablet by default, including in demo.'
+    say 'Use History to turn saving off and delete the chat for this document and provider.'
+fi
 if [[ $app == manual ]]; then
     say "The existing manual installation matches the official InkBot $version release. No files need replacing."
     say 'Live chat can check GitHub daily; you can turn this off in Updates. Downloads and installs need approval.'
