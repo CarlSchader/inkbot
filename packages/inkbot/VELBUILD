@@ -1,0 +1,86 @@
+maintainer="Carl Schader <19509471+CarlSchader@users.noreply.github.com>"
+pkgname=inkbot
+pkgver=0.1.0
+pkgrel=0
+upstream_author="CarlSchader"
+category="ui"
+pkgdesc="AI chat for reMarkable notebooks, PDFs and EPUBs with Claude, pen input and optional page images"
+url="https://github.com/$upstream_author/$pkgname"
+arch="aarch64 armv7"
+license="MIT"
+depends="xovi qt-resource-rebuilder>=19 qt-resource-rebuilder<20 remarkable-os>=3.24 remarkable-os<3.31 !rm-agent !inkcolumn"
+_commit="7f9b1c5158829a789ba60cc4a9cbab817ccad331"
+readmeurl="https://raw.githubusercontent.com/$upstream_author/$pkgname/$_commit/README.md"
+source="$pkgname-$_commit.tar.gz::$url/archive/$_commit.tar.gz"
+builddir="$srcdir/$pkgname-$_commit"
+
+# Official golang:1.26.10-alpine3.24 multi-platform image.
+image="docker.io/library/golang@sha256:87c65a688975c0b1d4585d204874c45ca78354670e3a5f11368c5a492303d696"
+
+build() {
+	case "$CARCH" in
+	aarch64) export GOARCH=arm64 ;;
+	armv7) export GOARCH=arm GOARM=7 ;;
+	*) echo "Unsupported architecture: $CARCH" >&2; exit 1 ;;
+	esac
+	cd "$builddir" || exit 1
+	CGO_ENABLED=0 GOOS=linux GOTOOLCHAIN=local GOPROXY=off go build \
+		-buildvcs=false -trimpath -ldflags='-s -w' -o inkbot ./cmd/inkbot
+}
+
+package() {
+	local app="$pkgdir/home/root/.vellum/share/inkbot"
+	install -Dm755 inkbot "$app"/inkbot
+	install -m755 tablet/inkbot.sh "$app"/inkbot.sh
+	install -m644 tablet/inkbot.service "$app"/inkbot.service
+	install -m644 tablet/inkbot.qmd "$app"/inkbot.qmd.in
+	install -m644 LICENSE "$app"/LICENSE
+	printf 'INKBOT_FLAGS=-demo\n' > "$app"/demo.env
+	chmod 644 "$app"/demo.env
+	for component in ChatOverlay InkPad KeyButton PageContext TextKeyboard Transcript; do
+		install -Dm644 "ui/$component.qml" "$app/ui/$component.qml"
+	done
+}
+
+# apk can still unpack after a failed script. Keep all real files in the
+# Vellum tree; vellum-link checks ownership again before exposing the app.
+preinstall() {
+	qrr=/home/root/xovi/exthome/qt-resource-rebuilder
+	set -- /home/root/inkbot "$qrr/inkbot.qmd"
+	for old in rm-agent inkcolumn; do
+		set -- "$@" "/home/root/$old" "/home/root/.vellum/share/$old" \
+			"$qrr/$old.qmd" "/run/systemd/system/$old.service"
+	done
+	for path in "$@"; do
+		if [ -e "$path" ] || [ -L "$path" ]; then
+			echo "InkBot: existing $path; remove the previous installation first" >&2
+			exit 1
+		fi
+	done
+}
+
+postinstall() {
+	/home/root/.vellum/share/inkbot/inkbot.sh vellum-link || exit 1
+	echo 'InkBot is inactive. Check XOVI and rebuild its hashtable before first use.'
+	echo 'To try offline: /home/root/inkbot/inkbot.sh start demo'
+}
+
+preupgrade() {
+	/home/root/.vellum/share/inkbot/inkbot.sh vellum-cleanup
+}
+
+postupgrade() {
+	postinstall
+}
+
+predeinstall() {
+	if [ "${VELLUM_PURGE:-0}" = 1 ]; then
+		/home/root/.vellum/share/inkbot/inkbot.sh vellum-cleanup purge
+	else
+		/home/root/.vellum/share/inkbot/inkbot.sh vellum-cleanup
+	fi
+}
+
+sha512sums="
+c228042b9d02247d2ed154d52d1c4893ce03227ade1f06ac884e69e13a2c603ad96c697b08987ca897b0319401e2760ac199810669875ea820aeb56b0d2b5ea5  inkbot-7f9b1c5158829a789ba60cc4a9cbab817ccad331.tar.gz
+"

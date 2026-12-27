@@ -1,6 +1,6 @@
-# Packaging rm-agent for Vellum
+# Packaging InkBot for Vellum
 
-`rm-agent/VELBUILD` is a standalone recipe for **0.1.0-r0**. It is not a catalog listing. See the [tablet guide](../README.md) for precautions, supported firmware, migration, activation and removal. The APK is for Vellum on reMarkable, **not Android**.
+`inkbot/VELBUILD` is a standalone recipe for **0.1.0-r0**. It is not a catalog listing. See the [tablet guide](../README.md) for precautions, supported firmware, migration, activation and removal. The APK is for Vellum on reMarkable, **not Android**.
 
 ## Build locally
 
@@ -21,32 +21,32 @@ The recipe fetches the **pinned public commit**, not your working tree, checks i
 
 Outputs:
 
-- `dist/aarch64/rm-agent-0.1.0-r0.apk` and `dist/armv7/rm-agent-0.1.0-r0.apk`
-- `dist/rm-agent-dev.rsa.pub` — **public** signing key. Override the basename at build time, e.g. `make vellum VBUILD_KEY_NAME=rm-agent-lab`. An isolated test build may use a name such as `rm-agent-local-<12 hex digits>.rsa.pub`. The filename must match the APK signature: **do not rename it**.
+- `dist/aarch64/inkbot-0.1.0-r0.apk` and `dist/armv7/inkbot-0.1.0-r0.apk`
+- `dist/inkbot-dev.rsa.pub` — **public** signing key. Override the basename at build time, e.g. `make vellum VBUILD_KEY_NAME=inkbot-lab`. An isolated test build may use a name such as `inkbot-local-<12 hex digits>.rsa.pub`. The filename must match the APK signature: **do not rename it**.
 
 vbuild creates or reuses the corresponding private key under `~/.config/vbuild/` and updates `abuild.conf`. Keep the private key there; never transfer, publish or commit it. Don't start another vbuild job using the same configuration during a build.
 
 ## Sideload a signed test build
 
-Only trust a key from your own build or a signer you verified independently. A trusted key can authorize **any** package, including root scripts. Use the tablet guide to back up first, return to stock, remove any manual rm-agent install, and prepare Vellum, XOVI and qt-resource-rebuilder v19. Keep SSH recovery access. These steps do not start Claude, XOVI or the bridge.
+Only trust a key from your own build or a signer you verified independently. A trusted key can authorize **any** package, including root scripts. Use the tablet guide to back up first, return to stock, remove any manual InkBot install, and prepare Vellum, XOVI and qt-resource-rebuilder v19. **Migrating from `rm-agent` or `inkcolumn`?** Remove it first; the package declares conflicts, not replacements. InkBot will not import or remove either old key. Keep SSH recovery access. These steps do not start Claude, XOVI or the bridge.
 
 On your computer, pick the tablet architecture and the **matching public key**. Check the SSH host key. Stop on any error, including a pre-existing staging directory:
 
 ```sh
 arch=aarch64                # or armv7
-apk=rm-agent-0.1.0-r0.apk
-pub=rm-agent-dev.rsa.pub    # use your actual signer filename here and below
+apk=inkbot-0.1.0-r0.apk
+pub=inkbot-dev.rsa.pub      # use your actual signer filename here and below
 sha256sum "dist/$arch/$apk" "dist/$pub"
-ssh root@10.11.99.1 'umask 077; mkdir /home/root/rm-agent-stage' &&
-  scp "dist/$arch/$apk" "dist/$pub" root@10.11.99.1:/home/root/rm-agent-stage/
+ssh root@10.11.99.1 'umask 077; mkdir /home/root/inkbot-stage' &&
+  scp "dist/$arch/$apk" "dist/$pub" root@10.11.99.1:/home/root/inkbot-stage/
 ```
 
 In a tablet SSH shell:
 
 ```sh
-cd /home/root/rm-agent-stage
-apk=rm-agent-0.1.0-r0.apk
-pub=rm-agent-dev.rsa.pub
+cd /home/root/inkbot-stage
+apk=inkbot-0.1.0-r0.apk
+pub=inkbot-dev.rsa.pub
 sha256sum "$apk" "$pub"
 ```
 
@@ -73,35 +73,35 @@ If interrupted, check the trust directory before removing the staging files. Nev
 ```sh
 (
   set -eu
-  cd /home/root/rm-agent-stage
+  cd /home/root/inkbot-stage
   trusted=/home/root/.vellum/etc/apk/keys/$pub
   test ! -e "$trusted" && test ! -L "$trusted" || exit 1
   rm "$apk" "$pub"
 )
-cd /home/root && rmdir rm-agent-stage
+cd /home/root && rmdir inkbot-stage
 ```
 
-Follow the [tablet guide](../README.md) to check the hashtable and explicitly select `start demo`. Use `vellum del rm-agent` to retain the API key, or `vellum purge rm-agent` while still installed to remove it.
+Follow the [tablet guide](../README.md) to check the hashtable and explicitly select `start demo`. Use `vellum del inkbot` to retain the API key, or `vellum purge inkbot` while still installed to remove it.
 
 ## Verify or update the recipe
 
-After building **both** targets, optionally run `./tests/check-vellum.sh dist/rm-agent-dev.rsa.pub` with your actual signing **public** key. The check uses the local builder container, not a connected tablet. `make clean` removes the manual outputs and rm-agent APKs, not public keys or vbuild’s signing configuration.
+After building **both** targets, optionally run `./tests/check-vellum.sh dist/inkbot-dev.rsa.pub` with your actual signing **public** key. The check uses the local builder container, not a connected tablet. `make clean` removes the manual outputs and InkBot APKs, not public keys or vbuild’s signing configuration.
 
-The APK owns real files in `/home/root/.vellum/share/rm-agent` and vbuild's license metadata. The helper links `/home/root/rm-agent` only if safe: a failing pre-install script alone cannot reliably prevent unpacking. No packaged key, generated QMD, active mode or boot unit is allowed. Check both architectures, a manual-install collision, offline activation, upgrade, deletion and purge before release.
+The APK owns real files in `/home/root/.vellum/share/inkbot` and vbuild's license metadata. The helper links `/home/root/inkbot` only if safe: a failing pre-install script alone cannot reliably prevent unpacking. No packaged key, generated QMD, active mode or boot unit is allowed. Check both architectures, a manual-install collision, offline activation, upgrade, deletion and purge before release.
 
-For an upstream-style lint and build, use a **disposable** [Vellum checkout](https://github.com/vellum-dev/vellum) with no existing `packages/rm-agent/` and a clean build account. These commands use the registry's own scripts, which generate a separate development signing key in that checkout and copy it to vbuild's configuration:
+For an upstream-style lint and build, use a **disposable** [Vellum checkout](https://github.com/vellum-dev/vellum) with no existing `packages/inkbot/` and a clean build account. These commands use the registry's own scripts, which generate a separate development signing key in that checkout and copy it to vbuild's configuration:
 
 ```sh
 registry=$(mktemp -d)
 git clone https://github.com/vellum-dev/vellum.git "$registry"
 git -C "$registry" checkout --detach e84555b26a4721d2e3b3d9e3ffc44c31cdbc463a
-cp -R packages/rm-agent "$registry/packages/"
+cp -R packages/inkbot "$registry/packages/"
 cd "$registry"
-./scripts/lint-packages.sh rm-agent --apkbuild-lint
-./scripts/build-package.sh rm-agent aarch64
-./scripts/build-package.sh rm-agent armv7
+./scripts/lint-packages.sh inkbot --apkbuild-lint
+./scripts/build-package.sh inkbot aarch64
+./scripts/build-package.sh inkbot armv7
 ```
 
-For a new app version, publish the reviewed app source first. Pin its full commit in `_commit`, update the archive checksum and filename using `./scripts/update-checksums.sh rm-agent`, verify the fetched archive matches the reviewed source, then repeat lint and both builds. Bump `pkgver` and reset `pkgrel` for app changes; bump only `pkgrel` for recipe-only changes.
+For a new app version, publish the reviewed app source first. Pin its full commit in `_commit`, update the archive checksum and filename using `./scripts/update-checksums.sh inkbot`, verify the fetched archive matches the reviewed source, then repeat lint and both builds. Bump `pkgver` and reset `pkgrel` for app changes; bump only `pkgrel` for recipe-only changes.
 
-For catalog consideration, a human maintainer must review the recipe and the [current contribution rules](https://github.com/vellum-dev/vellum#contributing). Only `packages/rm-agent/` belongs in the registry contribution, not binaries, keys or this guide. A person must author the commits and open and write any PR, issue, description and follow-up themselves. Do not use agent submissions or bot co-authorship. reManager reads Vellum's published metadata; the recipe cannot register custom maintenance commands.
+For catalog consideration, a human maintainer must review the recipe and the [current contribution rules](https://github.com/vellum-dev/vellum#contributing). Only `packages/inkbot/` belongs in the registry contribution, not binaries, keys or this guide. A person must author the commits and open and write any PR, issue, description and follow-up themselves. Do not use agent submissions or bot co-authorship. reManager reads Vellum's published metadata; the recipe cannot register custom maintenance commands.
