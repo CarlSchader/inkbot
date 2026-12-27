@@ -250,6 +250,15 @@ purge_history() {
     "$base/inkbot" history-purge >/dev/null 2>&1
 }
 
+# Match the bridge's exact boolean record, with or without a final LF.
+web_setting() {
+    for value in true false; do
+        if printf '{"enabled":%s}\n' "$value" | cmp -s - "$1" ||
+           printf '{"enabled":%s}' "$value" | cmp -s - "$1"; then return 0; fi
+    done
+    return 1
+}
+
 # Remove only known, singly linked private files.
 purge_profiles() {
     dir=$HOME/.config/$1
@@ -258,6 +267,7 @@ purge_profiles() {
     if [ ! -L "$dir" ] && [ -d "$dir" ] && [ "$(stat -c '%u:%a' "$dir")" = 0:700 ]; then
         for name do
             if regular "$dir/$name" && [ "$(stat -c '%u:%a:%h' "$dir/$name")" = 0:600:1 ]; then
+                if [ "$dir" = "$HOME/.config/inkbot-web" ] && ! web_setting "$dir/$name"; then continue; fi
                 rm "$dir/$name"
             fi
         done
@@ -283,6 +293,7 @@ case "$1" in
                 if [ ! -L "$HOME/.config" ] && regular "$config"; then rm "$config"; fi
                 purge_profiles inkbot-chatgpt config.json
                 purge_profiles inkbot-providers openai.json openrouter.json custom.json
+                if ! exists "$unit"; then purge_profiles inkbot-web settings.json; fi
                 if ! purge_history; then
                     echo 'InkBot: Could not safely clear all chats. Check /home/root/.config/inkbot-history before removing anything.' >&2
                 fi
@@ -403,7 +414,7 @@ case "$1" in
         [ ! -L "$app/ui" ] || die 'unexpected UI symlink'
         if exists "$marker"; then
             if ! regular "$marker" || [ "$(stat -c '%u:%h:%a:%s' "$marker")" != 0:1:600:71 ] ||
-                ! IFS= read -r registration < "$marker" || ! printf '%s\n' "$registration" | grep -Eq '^0\.7\.1 [0-9a-f]{64}$'; then
+                ! IFS= read -r registration < "$marker" || ! printf '%s\n' "$registration" | grep -Eq '^0\.8\.0 [0-9a-f]{64}$'; then
                 die 'unexpected update marker; inspect it before uninstalling'
             fi
         fi
@@ -412,7 +423,7 @@ case "$1" in
         for name in $ui_files; do rm -f "$app/ui/$name.qml"; done
         rm -f "$app/inkbot" "$app/inkbot-pdf" "$service" "$pin" "$app/inkbot.sh" "$app/demo.env" "$app/LICENSE" "$marker"
         rmdir "$app/ui" "$app"
-        echo 'Removed InkBot. Kept saved chats in /home/root/.config/inkbot-history, provider profiles, Claude key and ChatGPT authorization.'
+        echo 'Removed InkBot. Kept saved chats in /home/root/.config/inkbot-history, the Web setting, provider profiles, Claude key and ChatGPT authorization.'
         ;;
     *) usage ;;
 esac
