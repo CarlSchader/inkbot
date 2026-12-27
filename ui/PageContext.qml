@@ -13,7 +13,9 @@ Item {
     // exception or callback. Never probe it on a tablet, even in software mode.
     property bool allowQtGrab: false
     readonly property bool nativeCapture: allowQtGrab && supportsLayers(GraphicsInfo.api)
-    readonly property bool rendererSupported: nativeCapture || shot.available
+    // An installed broker alone is not enough: rm-shot is usable only at
+    // the exact calibrated panel position. A resized panel stays ineligible.
+    readonly property bool rendererSupported: nativeCapture || !!(shot.available && current && current.bounds)
     RmShot {
         id: shot
         page: parent
@@ -52,7 +54,11 @@ Item {
         running: page.active
         interval: 600
         repeat: true
-        onTriggered: ++page.tick
+        onTriggered: page.refresh()
+    }
+    // mapToItem() need not notify when just the divider moves.
+    function refresh() {
+        ++tick
     }
 
     function finitePoint(p) {

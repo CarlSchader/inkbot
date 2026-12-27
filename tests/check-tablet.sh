@@ -16,6 +16,8 @@ package=$home/.vellum/share/inkbot
 unit=$work/system/inkbot.service
 profile=$home/.config/inkbot-chatgpt
 providers=$home/.config/inkbot-providers
+history=$home/.config/inkbot-history
+thread=$history/$(printf '%064d' 1).json
 mkdir -p "$bundle" "$work/system" "$home/xovi/exthome/qt-resource-rebuilder" "$profile" "$providers" "$home/.vellum/share"
 cp LICENSE tablet/inkbot.qmd tablet/inkbot.service "$bundle/"
 ln -s "$PWD/ui" "$bundle/ui"
@@ -75,6 +77,10 @@ case "$1" in
     chatgpt-status) [ -f "$work/consent" ] || exit 3; printf 'configured\n' ;;
     chatgpt-logout) rm -f "$work/consent" ;;
     claude-status) printf 'ANTHROPIC_API_KEY=fixture\n' | cmp -s - "$HOME/.config/inkbot.env" ;;
+    history-purge)
+        [ "$0" = "$HOME/.vellum/share/inkbot/inkbot" ] || exit 1
+        [ ! -L "$work/system/inkbot.service" ] && [ ! -f "$work/history-refuse" ] || exit 1
+        rm "$HOME/.config/inkbot-history/$(printf '%064d' 1).json" ;;
     *) exit 1 ;;
 esac
 MOCK
@@ -95,7 +101,7 @@ for f in "$app" "$app/ui" "$helper" "$app/inkbot" "$app/inkbot-pdf"; do [ "$(sta
 for f in "$app/ui/Updates.qml" "$app/inkbot.service" "$app/LICENSE" "$app/demo.env" "$app/inkbot.qmd"; do
     [ "$(stat -c %a "$f")" = 600 ]
 done
-printf '0.6.0 %064d\n' 1 > "$marker"
+printf '0.7.0 %064d\n' 1 > "$marker"
 : > "$work/updating"
 for op in stop uninstall setup resume; do reject "$helper" "$op"; done
 reject "$helper" start demo
@@ -252,7 +258,9 @@ rm "$work/fail-start"
 calls claude-status setup claude-status restart claude-status restart chatgpt-logout chatgpt-status chatgpt-status restart stop
 absent "$unit"; absent "$app/mode.env"; absent "$app/chatgpt.env"
 
-# A colliding Vellum package must not purge the manual install's profile.
+# A colliding Vellum package must not purge a manual profile or chat.
+mkdir -m700 "$history"
+printf 'synthetic thread\n' > "$thread"
 : > "$profile/config.json"
 : > "$providers/custom.json"
 "$bundle/inkbot.sh" stage arm64 "$package"
@@ -267,8 +275,12 @@ mv "$marker" "$work/marker"
 ln -s "$work/marker" "$marker"; reject "$helper" uninstall; rm "$marker"
 ln "$work/marker" "$marker"; reject "$helper" uninstall; rm "$marker"
 echo unknown > "$marker"; reject "$helper" uninstall; rm "$marker"
+printf '0.6.0 %064d\n' 1 > "$marker"; reject "$helper" uninstall
+printf '\n0.7.0 %064d' 1 > "$marker"; reject "$helper" uninstall; rm "$marker"
 mv "$work/marker" "$marker"
-"$helper" uninstall >/dev/null
+"$helper" uninstall > "$work/removed"
+grep -Fq 'Kept saved chats' "$work/removed"
+grep -Fxq 'synthetic thread' "$thread"
 absent "$marker"
 absent "$app"
 [ -f "$profile/config.json" ]; [ -f "$key" ]; [ -f "$providers/custom.json" ]
@@ -280,7 +292,10 @@ printf 'chatgpt\n' > "$work/answer"
 [ "$(readlink "$app/mode.env")" = "$package/custom.env" ]
 [ "$("$helper" resume)" = custom ]
 absent "$package/.inkbot-install"
-"$managed" vellum-cleanup
+"$managed" vellum-cleanup > "$work/removed"
+grep -Fq 'Kept saved chats' "$work/removed"
+grep -Fxq 'synthetic thread' "$thread"
+mv "$history" "$work/kept-history"
 calls setup chatgpt-status restart check-custom restart check-custom restart stop
 absent "$app"; absent "$package/chatgpt.env"; absent "$package/custom.env"
 [ -f "$profile/config.json" ]; [ -f "$providers/custom.json" ]
@@ -322,6 +337,28 @@ purge
 for name in openai openrouter custom; do absent "$providers/$name.json"; done
 [ -f "$providers/other.json" ]
 calls
+
+# Vellum purge can delegate only to its own checked binary, with no active
+# unit, and must preserve data if the store or helper cannot be verified.
+refuse_history() {
+    purge 2> "$work/warning"
+    grep -Fq 'Could not safely clear all chats' "$work/warning"
+    grep -Fxq 'synthetic thread' "$thread"
+}
+ln -s "$work/kept-history" "$history"; refuse_history; rm "$history"
+mv "$work/kept-history" "$history"
+chmod 755 "$history"; refuse_history; chmod 700 "$history"
+chmod 777 "$package/inkbot"; refuse_history; chmod 700 "$package/inkbot"
+ln "$package/inkbot" "$work/linked"; refuse_history; rm "$work/linked"
+ln -s "$work/foreign" "$unit"; refuse_history; rm "$unit"
+calls
+: > "$work/history-refuse"; refuse_history; rm "$work/history-refuse"
+calls history-purge
+"$managed" vellum-link
+"$helper" start demo >/dev/null
+"$managed" vellum-cleanup purge
+calls restart stop history-purge
+absent "$thread"
 echo 'Tablet mode and lifecycle checks passed'
 
 if [ -n "${INKBOT_TEST_CLI:-}" ]; then

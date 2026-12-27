@@ -31,6 +31,10 @@ Item {
     property bool reviewDraft: false
     property bool showUsage: false
     property bool documentsAvailable: false
+    property bool historySupported: false
+    property string conversationKey: ""
+    property bool initialized: false
+    readonly property var history: access.history
     readonly property bool checking: healthRequest !== null
     readonly property bool changed: bridgeState === "changed"
     readonly property var providers: ({
@@ -42,16 +46,17 @@ Item {
         demo: {name: "Offline demo", status: "Offline demo · No live AI"}
     })
     readonly property string assistant: provider ? providers[provider].name : "InkBot"
-    readonly property bool busy: preparing || request !== null || cancelRequest !== null || updates.installing
+    readonly property bool busy: preparing || request !== null || cancelRequest !== null || updates.installing || history.pending
     readonly property bool reviewingView: opened && preparing && !!pageContext.viewPreview
-    readonly property bool composing: !reviewingView && !access.editing && !updates.editing
+    readonly property bool composing: !reviewingView && !access.editing && !updates.editing && !history.editing
     // Reserve at most two drafts. If a failed turn is already parked, the
     // next submission can still be stopped without overwriting either draft.
     readonly property bool canEdit: !preparing && !changed && !(request && otherDraft)
     readonly property bool hasText: draft.trim().length > 0
     readonly property bool hasInk: ink.pointCount > 0
     readonly property bool tooLong: utf8Length(draft) > 4096
-    readonly property bool canSend: opened && composing && !busy && !checking && !changed && !ink.writing && !tooLong && (hasText || hasInk)
+    readonly property bool canSend: opened && composing && !busy && !checking && !changed && !ink.writing
+                                    && !chatPanel.resizing && !tooLong && (hasText || hasInk)
     // Reserve room for provider, permissions and a multi-line error in landscape.
     readonly property int em: Math.max(11, Math.round(Math.min(chatPanel.width / 25.5, height / 36)))
     readonly property int gap: Math.round(em * 0.55)
@@ -66,29 +71,93 @@ Item {
         return bytes
     }
 
-    function newChat() {
-        if (busy || ink.writing || updates.editing)
-            return
-        updates.reset()
+    function clearConversation() {
         confirmClear = false
         pageContext.cancel()
         messages = []
         otherDraft = null
-        streamingAvailable = false
-        errorText = ""
+        if (!changed)
+            errorText = ""
         attachView = false
         keyboard.reset()
         ink.clear()
         mode = "type"
+        access.resetGrants()
+        reviewDraft = false
+        showUsage = false
+    }
+
+    function showHistory(clear) {
+        if (busy || checking || changed || !composing || ink.writing || !history.available)
+            return
+        confirmClear = false
+        disarmView()
+        history.show(clear)
+    }
+
+    function newChat() {
+        if (busy || ink.writing || !composing)
+            return
+        if (history.available && !changed) {
+            showHistory(true)
+            return
+        }
+        // Reconnecting a stale conversation never deletes another account's
+        // history. The fresh bridge must first authenticate its own scope.
+        updates.reset()
+        history.reset()
+        historySupported = false
+        streamingAvailable = false
         provider = ""
         session = ""
         documentsAvailable = false
-        access.resetGrants()
         bridgeState = "offline"
-        reviewDraft = false
-        showUsage = false
+        clearConversation()
         if (opened)
             checkHealth()
+    }
+
+    function documentId() {
+        return pageContext.document ? pageContext.uuid(pageContext.document.id) : ""
+    }
+
+    function currentKey() {
+        // Even two unsaved documents with the same placeholder ID must not
+        // share a draft. A real UUID, by contrast, survives page changes.
+        return documentId() || (pageContext.documentSerial + ":" + pageContext.documentKey)
+    }
+
+    Component.onCompleted: {
+        conversationKey = currentKey()
+        initialized = true
+    }
+
+    function documentChanged() {
+        const key = currentKey()
+        if (!initialized || key === conversationKey)
+            return
+        conversationKey = key
+        // Do this synchronously even when the tab is hidden. Neither a late
+        // model answer nor a previous visit's local write may reach this view.
+        history.reset()
+        disarmView()
+        if (request) {
+            const xhr = request
+            const handle = turn.cancel
+            ++attempt
+            clearTurn()
+            xhr.abort()
+            if (handle)
+                cancelGeneration(handle, true)
+        }
+        if (cancelRequest) {
+            cancelTimeout.stop()
+            cancelRequest.onreadystatechange = function() {}
+            cancelRequest = null
+        }
+        clearConversation()
+        if (opened && historySupported && !checking && bridgeState === "ready" && !updates.installing)
+            history.activate(session, documentId(), true)
     }
 
     function createRequest() {
@@ -121,6 +190,7 @@ Item {
         }
         try {
             xhr.open("GET", "http://127.0.0.1:47831/health")
+            xhr.setRequestHeader("X-InkBot-History", "1")
             if (preparing)
                 xhr.setRequestHeader("X-InkBot-Cancel", "1")
             else
@@ -170,6 +240,21 @@ Item {
         documentsAvailable = !info.demo && info.documents === true
         if (!preparing)
             updates.identify(info, opening)
+        if (!request && !cancelRequest && !updates.installing) {
+            historySupported = info.history === true
+            if (!historySupported)
+                history.reset()
+            else if (!preparing || wasOffline || !history.available || (!history.revision && !history.error)) {
+                const id = documentId()
+                if (id && preparing) {
+                    // A recovered bridge may restore context the author of
+                    // an offline draft has not seen. Require a fresh Send.
+                    preparing = false
+                    reviewDraft = true
+                }
+                history.activate(session, id, true)
+            }
+        }
         if (preparing && !wasOffline && hadDocuments !== documentsAvailable && access.textEnabled) {
             fail("Document access changed. Review the settings before retrying.")
             return
@@ -187,6 +272,8 @@ Item {
 
     function bridgeChanged() {
         updates.reset()
+        history.reset()
+        historySupported = false
         bridgeState = "changed"
         documentsAvailable = false
         confirmClear = false
@@ -383,7 +470,7 @@ Item {
         turn = {
             draft: saveDraft(), user: user, usingDocuments: !!body.documents,
             cancel: body.requestId ? {session: body.session, requestId: body.requestId} : null,
-            display: messages.slice(-8).concat([user, {role: "assistant", pending: true}]),
+            display: messages.slice(2 - history.limit).concat([user, {role: "assistant", pending: true}]),
             streaming: streamingAvailable, cursor: 0, result: null
         }
         request = xhr
@@ -486,8 +573,10 @@ Item {
                 .filter(label => typeof label === "string" && label.trim())
                 .map(label => Array.from(label).slice(0, 180).join("").replace(/\s+/g, " "))
         }
-        messages = messages.concat([turn.user, reply]).slice(-10)
+        const user = turn.user
+        messages = messages.concat([user, reply]).slice(-history.limit)
         clearTurn()
+        history.append(user, reply)
     }
 
     onOpenedChanged: {
@@ -498,15 +587,21 @@ Item {
         } else {
             focus = false
             cancelHealth()
+            history.hide()
             disarmView()
         }
     }
     onVisibleChanged: if (!visible) opened = false
-    onDraftChanged: if (!busy) errorText = ""
+    onDraftChanged: if (!busy && !changed) errorText = ""
     Keys.onPressed: function(event) {
         if (!opened)
             return
         event.accepted = true
+        if (history.editing) {
+            if (event.key === Qt.Key_Escape && !event.isAutoRepeat)
+                history.back()
+            return
+        }
         if (updates.editing) {
             if (event.key === Qt.Key_Escape && !event.isAutoRepeat)
                 updates.back()
@@ -582,7 +677,8 @@ Item {
         allowQtGrab: !!chat.parent && chat.parent.rmAllowQtGrab === true
         panel: chatPanel
         active: chat.opened
-        onDocumentKeyChanged: chat.disarmView()
+        onDocumentKeyChanged: chat.documentChanged()
+        onDocumentSerialChanged: chat.documentChanged()
         onPageTextChanged: {
             if (access.expanded && chat.preparing)
                 chat.fail("Page changed. Check document access before retrying.")
@@ -610,12 +706,36 @@ Item {
         visible: chat.opened
         anchors.right: parent.right
         height: parent.height
-        width: Math.round(Math.min(parent.width * 0.77, parent.height * 1.04,
-                                    Math.max(352, parent.width * (parent.width > parent.height ? 0.46 :
-                                                                  parent.width < 1050 ? 0.66 : 0.56))))
+        // Store the chosen ratio, not a clamped pixel count. A temporary
+        // rotation or a shorter window must not overwrite the user's choice.
+        property real widthRatio: 0
+        readonly property int maximumWidth: Math.round(Math.min(chat.width * 0.77, chat.height * 1.04))
+        readonly property int defaultWidth: Math.min(maximumWidth, Math.round(Math.max(352,
+            chat.width * (chat.width > chat.height ? 0.46 : chat.width < 1050 ? 0.66 : 0.56))))
+        readonly property int minimumWidth: Math.min(defaultWidth, Math.max(320,
+            Math.round(Math.min(chat.width, chat.height) * 0.4)))
+        readonly property bool resizing: resizeHandle.pressed
+        width: widthRatio ? boundedWidth(chat.width * widthRatio) : defaultWidth
         color: "white"
-        readonly property real margin: Math.round(chat.em * 0.7)
+        // Keep the compact vertical padding on height-limited layouts.
+        readonly property int margin: height < chat.em * 38 ? Math.round(chat.em * 0.7) : chat.em
         readonly property real innerWidth: width - margin * 2
+
+        function boundedWidth(value) {
+            return Math.max(minimumWidth, Math.min(maximumWidth, Math.round(value)))
+        }
+
+        function geometryChanged() {
+            if (!chat.opened)
+                return
+            resizeHandle.cancelGesture()
+            if (chat.attachView || chat.preparing || access.expanded)
+                chat.disarmView()
+            pageContext.refresh()
+        }
+        onWidthChanged: geometryChanged()
+        onHeightChanged: geometryChanged()
+        onXChanged: geometryChanged()
 
         // Only the column consumes events. The exposed notebook remains live.
         MouseArea {
@@ -639,6 +759,90 @@ Item {
             color: "black"
         }
 
+        // Stay entirely inside the panel; MouseArea also receives Marker
+        // events on xochitl. Keep the grab across the notebook until lift.
+        MouseArea {
+            id: resizeHandle
+            objectName: "resizeHandle"
+            width: chatPanel.margin
+            height: chatPanel.height
+            visible: chat.composing && chatPanel.maximumWidth > chatPanel.minimumWidth
+            enabled: visible && !chat.preparing && !ink.writing
+            preventStealing: true
+            cursorShape: Qt.SplitHCursor
+            property real origin: 0
+            property bool tracking: false
+            property bool moving: false
+            property int targetWidth: 0
+
+            function cancelGesture() {
+                moving = false
+                tracking = false
+            }
+            function measure(x) {
+                if (!tracking || (!moving && Math.abs(x - origin) < Math.max(4, chat.em / 5)))
+                    return
+                targetWidth = chatPanel.boundedWidth(chatPanel.width + origin - x)
+                moving = true
+            }
+            onPressed: function(mouse) {
+                origin = mouse.x
+                tracking = true
+            }
+            onPositionChanged: function(mouse) { measure(mouse.x) }
+            onReleased: function(mouse) {
+                measure(mouse.x)
+                if (moving && chat.width > 0 && targetWidth !== chatPanel.width)
+                    chatPanel.widthRatio = targetWidth / chat.width
+                cancelGesture()
+            }
+            onCanceled: cancelGesture()
+            onEnabledChanged: if (!enabled) cancelGesture()
+            onDoubleClicked: {
+                cancelGesture()
+                chatPanel.widthRatio = 0
+            }
+
+            Rectangle {
+                anchors.verticalCenter: parent.verticalCenter
+                width: Math.round(parent.width * 0.75)
+                height: 4 * chat.em
+                radius: Math.round(width / 3)
+                color: "black"
+                Row {
+                    anchors.centerIn: parent
+                    spacing: Math.max(2, Math.round(chat.em * 0.12))
+                    Repeater {
+                        model: 2
+                        Rectangle {
+                            width: Math.max(1, Math.round(chat.em * 0.07))
+                            height: 2 * chat.em
+                            color: "white"
+                        }
+                    }
+                }
+            }
+        }
+        // A slim, batched guide avoids reflowing the transcript, keyboard
+        // and ink canvases at pen sample rate. Commit the width only on lift.
+        Rectangle {
+            id: resizeGuide
+            objectName: "resizeGuide"
+            z: 1
+            visible: resizeHandle.moving
+            height: chatPanel.height
+            width: Math.max(4, Math.round(chat.em * 0.2))
+            color: "black"
+            border.color: "white"
+            Timer {
+                running: resizeHandle.moving
+                interval: 65
+                triggeredOnStart: true
+                repeat: true
+                onTriggered: resizeGuide.x = chatPanel.width - resizeHandle.targetWidth
+            }
+        }
+
         Updates {
             id: updates
             anchors.fill: parent
@@ -655,10 +859,24 @@ Item {
             id: access
             anchors.fill: parent
             anchors.margins: chatPanel.margin
-            visible: editing
+            visible: editing || history.editing
             em: chat.em
             assistant: chat.assistant
             hasDocument: !!pageContext.documentId
+            hasMessages: chat.messages.length > 0
+            makeRequest: () => chat.createRequest()
+            onStaleSession: chat.bridgeChanged()
+            onHistoryLoaded: function(rows) {
+                chat.messages = rows
+                if (rows.length && !chat.draft && !chat.hasInk && !ink.writing)
+                    chat.mode = "read"
+            }
+            onHistoryErased: function(clearDraft) {
+                if (clearDraft)
+                    chat.clearConversation()
+                else
+                    chat.messages = []
+            }
         }
 
         // Keep the notebook live, but replace the entire composer while the
@@ -773,7 +991,7 @@ Item {
                 selected: chat.confirmClear
                 text: chat.confirmClear ? "Clear?" : "New chat"
                 onClicked: {
-                    if (chat.confirmClear)
+                    if (chat.confirmClear || (chat.history.available && !chat.changed))
                         chat.newChat()
                     else
                         chat.confirmClear = true
@@ -866,6 +1084,7 @@ Item {
             Text {
                 objectName: "providerStatus"
                 width: parent.width - (usageButton.visible ? usageButton.width + chat.gap : 0)
+                       - (historyButton.visible ? historyButton.width + chat.gap : 0)
                 height: usageButton.height
                 verticalAlignment: Text.AlignVCenter
                 font.pixelSize: Math.round(chat.em * 0.92)
@@ -879,11 +1098,25 @@ Item {
                       chat.providers[chat.provider].status
             }
             KeyButton {
+                id: historyButton
+                objectName: "historyButton"
+                visible: chat.historySupported && !chat.changed
+                anchors.right: usageButton.visible ? usageButton.left : parent.right
+                anchors.rightMargin: usageButton.visible ? chat.gap : 0
+                width: Math.round(chat.em * (usageButton.visible ? 6 : 6.8))
+                height: usageButton.height
+                enabled: chat.history.available && !chat.busy && !chat.checking && !ink.writing
+                selected: !!chat.history.error
+                text: !chat.history.available ? "Not saved" : chat.history.pending ? "History…" :
+                      chat.history.error ? "History !" : chat.history.remember ? "History: On" : "History: Off"
+                onClicked: chat.showHistory(false)
+            }
+            KeyButton {
                 id: usageButton
                 objectName: "manageUsage"
                 visible: chat.provider === "chatgpt" && !chat.changed
                 anchors.right: parent.right
-                width: Math.round(chat.em * 7.5)
+                width: Math.round(chat.em * (historyButton.visible ? 6.8 : 7.5))
                 height: Math.round(chat.em * 1.8)
                 text: "Manage usage"
                 selected: chat.showUsage
@@ -974,6 +1207,7 @@ Item {
                 text: chat.changed ? chat.errorText :
                       chat.tooLong ? "Shorten your message to 4,096 UTF-8 bytes." :
                       chat.preparing ? (chat.checking ? "Checking InkBot…" : "Preparing message…") :
+                      chat.history.pending ? (chat.history.action === "load" ? "Loading local history…" : "Saving local history…") :
                       chat.cancelRequest ? "Stopping…" :
                       chat.readingDocuments ? "Reading documents…" :
                       chat.partial ? chat.assistant + " is replying…" :
@@ -982,6 +1216,7 @@ Item {
                           (chat.attachView ? "Review your draft and attachment" : "Review your draft") +
                           " before sending to " + chat.assistant + "." :
                       chat.errorText ? chat.errorText + (chat.attachView ? "\nRetry captures the current view once." : "") :
+                      chat.history.error ? "History unavailable. Chat stays in memory. Tap History for options." :
                       ink.full ? "Ink pad full. Undo a stroke or send what’s here." :
                       chat.otherDraft ? "Another draft saved." : ""
             }
@@ -1107,7 +1342,7 @@ Item {
                     anchors.bottom: parent.bottom
                     anchors.horizontalCenter: parent.horizontalCenter
                     width: Math.min(parent.width, chat.em * 24)
-                    onPointCountChanged: if (!chat.busy) chat.errorText = ""
+                    onPointCountChanged: if (!chat.busy && !chat.changed) chat.errorText = ""
                 }
             }
         }

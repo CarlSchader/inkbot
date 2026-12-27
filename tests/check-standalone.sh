@@ -11,6 +11,7 @@ home=$lab/home
 app=$home/inkbot
 backup=$home/.inkbot-previous-0.4.0
 backup05=$home/.inkbot-previous-0.5.0
+backup06=$home/.inkbot-previous-0.6.0
 marker=$app/.inkbot-install
 xovi=$home/xovi
 qrr=$xovi/exthome/qt-resource-rebuilder
@@ -160,12 +161,13 @@ for arch in arm64 armv7; do echo new > "$bundle/inkbot-$arch"; echo pdf > "$bund
 digest() { (cd "$bundle" && hashes inkbot-arm64 inkbot-pdf-arm64 inkbot.sh inkbot.service LICENSE inkbot.qmd ui/*.qml); }
 new=$(digest)
 tar -czf "$lab/app.tar.gz" -C "$lab" inkbot-bundle
+echo old06 > "$bundle/inkbot-arm64"; old06=$(digest)
 rm "$bundle/ui/Updates.qml"
 echo old04 > "$bundle/inkbot-arm64"; old04=$(digest)
 echo old05 > "$bundle/inkbot-arm64"; old05=$(digest)
 mock installer/tablet.sh | sed -e "s/@APP_SHA256@/$(sha < "$lab/app.tar.gz")/" \
     -e "s/@ARM64_SHA256@/$new/" -e "s/@ARMV7_SHA256@/$new/" \
-    -e "s/old04=.*/old04=$old04/" -e "s/old05=.*/old05=$old05/" \
+    -e "s/old04=.*/old04=$old04/" -e "s/old05=.*/old05=$old05/" -e "s/old06=.*/old06=$old06/" \
     -e "s/release=.*/release=$(sha < "$lab/xovi.tar.gz")/" -e "s/runtime=[0-9a-f]*/runtime=$runtime/" \
     -e "s/709b65cd[0-9a-f]*/$(echo runtime | sha)/" > "$lab/tablet.sh"
 
@@ -201,16 +203,16 @@ stage; : > "$lab/fail"; reject action install absent absent stock; clean; rm "$l
 stage; action install absent absent stock
 registered() {
     [ -f "$marker" ] && [ ! -L "$marker" ] && [ "$(stat -c '%a:%h' "$marker")" = 600:1 ] &&
-        printf '0.6.0 %s\n' "$new" | cmp -s - "$marker"
+        printf '0.7.0 %s\n' "$new" | cmp -s - "$marker"
 }
 registered
-[ "$(remote probe)" = 'arm64 0.6.0 ready stock' ]
+[ "$(remote probe)" = 'arm64 0.7.0 ready stock' ]
 : > "$lab/updating"; reject remote probe; reject action setup; rm "$lab/updating"
 chmod 644 "$marker"; reject remote probe; chmod 600 "$marker"
 ln "$marker" "$lab/second"; reject remote probe; rm "$lab/second"
 mv "$marker" "$lab/good-marker"
 ln -s "$lab/good-marker" "$marker"; reject remote probe; rm "$marker"
-printf '0.6.0 %s\n' "$old05" > "$marker"; reject remote probe; rm "$marker"
+printf '0.7.0 %s\n' "$old05" > "$marker"; reject remote probe; rm "$marker"
 # Only an exact unmarked manual payload can be enrolled. Never silently
 # upgrade on login, or accept modified bytes/modes as an official release.
 [ "$(remote probe)" = 'arm64 manual ready stock' ]
@@ -241,7 +243,7 @@ echo '{"demo":true,"ok":true,"provider":"demo","session":"abc123"}' > "$lab/resp
 : > "$lab/no-runtime"; reject action activate; rm "$lab/no-runtime"; [ ! -e "$lab/drop" ]
 : > "$lab/crash"; reject action activate; rm "$lab/crash"; [ ! -e "$lab/drop" ]
 action activate
-[ "$(remote probe)" = 'arm64 0.6.0 ready active' ]
+[ "$(remote probe)" = 'arm64 0.7.0 ready active' ]
 reject action activate
 [ "$(action resume)" = demo ]
 [ "$(action setup)" = demo ]
@@ -256,7 +258,7 @@ clean
 # the working app + bridge, a successful retry keeps a separate old copy.
 echo old04 > "$app/inkbot"
 rm "$app/ui/Updates.qml"
-reject remote probe  # Legacy payloads must not carry a 0.6.0 marker.
+reject remote probe  # Legacy payloads must not carry a registration marker.
 rm "$marker"
 stat -c %y "$app/inkbot.service" > "$lab/unit-mtime"
 [ "$(remote probe)" = 'arm64 0.4.0 ready active' ]
@@ -265,7 +267,7 @@ stage; : > "$lab/rollback"; reject action install 0.4.0 ready active; rm "$lab/r
 [ "$(remote probe)" = 'arm64 0.4.0 ready stock' ]
 [ -f "$lab/running" ] && [ ! -e "$backup" ]; clean
 stage; action install 0.4.0 ready stock
-[ "$(remote probe)" = 'arm64 0.6.0 ready stock' ]
+[ "$(remote probe)" = 'arm64 0.7.0 ready stock' ]
 registered
 [ "$(cat "$backup/inkbot")" = old04 ] && [ ! -e "$backup/.inkbot-install" ]
 [ "$(readlink "$app/mode.env")" = "$app/demo.env" ]
@@ -279,14 +281,37 @@ stage; action install 0.5.0 ready stock; clean
 registered
 [ "$(cat "$backup/inkbot")" = old04 ] && [ "$(cat "$backup05/inkbot")" = old05 ]
 [ "$(readlink "$app/mode.env")" = "$app/chatgpt.env" ]
-[ "$(remote probe)" = 'arm64 0.6.0 ready stock' ]
+[ "$(remote probe)" = 'arm64 0.7.0 ready stock' ]
 printf '%s\n' rebuild stock-recovery rebuild stock-recovery setup 'setup --cli' activate activate stock activate resume setup stock bridge-stop bridge-start bridge-stop resume bridge-stop | diff -u - "$lab/events"
+# A registered 0.6.0 has the same UI layout as 0.7.0. Require both the
+# pinned digest and a matching marker. Preserve the old marker in its backup.
+echo old06 > "$app/inkbot"; reject remote probe
+printf '0.7.0 %s\n' "$old06" > "$marker"; reject remote probe
+printf '0.6.0 %s\n' "$old06" > "$marker"
+[ "$(remote probe)" = 'arm64 0.6.0 ready stock' ]
+mkdir "$backup06"; reject remote probe; rmdir "$backup06"
+stage; reject action setup; reject action resume; reject action register
+: > "$lab/updating"; reject action install 0.6.0 ready stock; rm "$lab/updating"
+: > "$lab/rollback"; reject action install 0.6.0 ready stock; rm "$lab/rollback"; clean
+[ ! -e "$backup06" ]; printf '0.6.0 %s\n' "$old06" | cmp -s - "$marker"
+stage; action install 0.6.0 ready stock; clean; registered
+printf '0.6.0 %s\n' "$old06" | cmp -s - "$backup06/.inkbot-install"
+[ "$(cat "$backup/inkbot")" = old04 ] && [ "$(cat "$backup05/inkbot")" = old05 ]
+[ "$(readlink "$app/mode.env")" = "$app/chatgpt.env" ]
+[ "$(remote probe)" = 'arm64 0.7.0 ready stock' ]
 # Also install on ARMv7 with an existing clean XOVI table and no UI restart.
 [ ! -e "$lab/running" ]
+mv "$backup06" "$lab/archived06"
 mv "$app" "$lab/archived"; rm "$qrr/inkbot.qmd" "$lab/system/inkbot.service"
 echo armv7l > "$lab/arch"; echo 'reMarkable 2.0' > "$lab/model"; : > "$lab/events"
 stage; action install absent ready stock; clean
 registered
+[ "$(remote probe)" = 'armv7 0.7.0 ready stock' ]
+# An unmarked 0.6.0 is upgradeable if and only if the actual bytes match.
+rm "$marker"; echo unofficial > "$app/inkbot"; reject remote probe
+echo old06 > "$app/inkbot"
 [ "$(remote probe)" = 'armv7 0.6.0 ready stock' ]
+stage; action install 0.6.0 ready stock; clean; registered
+[ "$(cat "$backup06/inkbot")" = old06 ] && [ ! -e "$backup06/.inkbot-install" ]
 [ ! -s "$lab/events" ]
 echo 'Standalone tablet probe, consent boundaries, archive checks, recovery, upgrade, health and cleanup passed.'

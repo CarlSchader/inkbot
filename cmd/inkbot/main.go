@@ -25,6 +25,11 @@ func main() {
 	}
 	if len(os.Args) == 2 {
 		switch os.Args[1] {
+		case "history-purge":
+			if !runHistoryPurge() {
+				log.Fatal("Could not safely remove local InkBot history. Check its directory and permissions.")
+			}
+			return
 		case "update-job":
 			if runUpdateJob() != nil {
 				log.Fatal("InkBot update did not complete.")
@@ -64,6 +69,7 @@ func main() {
 		return // offline profile command
 	}
 	handler.updates = localUpdateManager()
+	handler.history = localHistory(handler)
 	server := http.Server{
 		Addr:              listenAddr,
 		Handler:           handler,
@@ -75,6 +81,7 @@ func main() {
 	}
 	log.Printf("InkBot listening on %s (demo=%t, provider=%s)", listenAddr, *demo, handler.provider())
 	err = serve(&server)
+	handler.history.close()
 	handler.updates.close()
 	handler.views.close()
 	if err != nil {
