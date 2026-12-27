@@ -26,14 +26,17 @@ for name in ChatOverlay InkPad KeyButton PageContext TextKeyboard Transcript; do
 done
 printf 'INKBOT_FLAGS=-demo\n' > "$work/$app/demo.env"
 cp LICENSE "$work/$lic/"
-commit=$(awk -F'"' '/^_commit=/{print $2}' packages/inkbot/VELBUILD)
+recipe=packages/inkbot/VELBUILD
+commit=$(awk -F'"' '/^_commit=/{print $2}' "$recipe")
+version=$(awk -F= '/^pkgver=/{v=$2} /^pkgrel=/{r=$2} END{print v "-r" r}' "$recipe")
 printf 'https://github.com/CarlSchader/inkbot/archive/%s.tar.gz\n' "$commit" > "$work/$lic/SOURCES"
 
 for arch in aarch64 armv7; do
-    cp "dist/$arch/inkbot-0.1.0-r0.apk" "$work/package.apk"
+    cp "dist/$arch/inkbot-$version.apk" "$work/package.apk"
     "$engine" run --rm --pull=never --network=none -i -v "$work:/check:ro" \
-        ghcr.io/eeems/vbuild-builder:main sh -eu -s "$arch" <<'CHECK'
+        ghcr.io/eeems/vbuild-builder:main sh -eu -s "$arch" "$version" <<'CHECK'
 arch=$1
+version=$2
 apk verify --no-network --keys-dir /check/keys /check/package.apk
 mkdir /payload
 cd /payload
@@ -51,7 +54,7 @@ find . -mindepth 1 | cut -c3- | sort > /actual
 diff -u /expected /actual
 [ -z "$(find . ! -type d ! -type f -print)" ]
 for f in $(cd /check && find home -type f); do cmp "$f" "/check/$f"; done
-for field in 'pkgname = inkbot' 'pkgver = 0.1.0-r0' 'license = MIT' "arch = $arch"; do
+for field in 'pkgname = inkbot' "pkgver = $version" 'license = MIT' "arch = $arch"; do
     grep -Fqx "$field" .PKGINFO
 done
 if grep -q '^replaces =' .PKGINFO; then echo 'Must not replace an existing app' >&2; exit 1; fi
@@ -92,6 +95,7 @@ for legacy in rm-agent inkcolumn; do
         ln -s /unrelated "$old"
         reject sh .pre-install
         reject sh .post-install
+        reject "$base/inkbot.sh" preflight --layout-only
         absent "$app"
         [ "$(readlink "$old")" = /unrelated ]
         rm "$old"
@@ -105,6 +109,8 @@ sh .post-install
 absent "$key"
 echo fixture > "$key"
 reject "$app/inkbot.sh" uninstall
+"$app/inkbot.sh" preflight --layout-only
+reject "$app/inkbot.sh" preflight  # no tablet or hashtable in this container
 absent "$patch"; absent "$base/mode.env"; absent "$base/inkbot.qmd"
 absent /run/systemd/system/inkbot.service
 ln -s "$base/demo.env" "$base/mode.env"

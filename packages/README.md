@@ -1,6 +1,6 @@
 # Packaging InkBot for Vellum
 
-`inkbot/VELBUILD` is a standalone recipe for **0.1.0-r0**. It is not a catalog listing. See the [tablet guide](../README.md) for precautions, supported firmware, migration, activation and removal. The APK is for Vellum on reMarkable, **not Android**.
+`inkbot/VELBUILD` is a standalone recipe for **0.1.0-r1**. It is not a catalog listing. See the [tablet guide](../README.md) for precautions, supported firmware, migration, activation and removal. The APK is for Vellum on reMarkable, **not Android**.
 
 ## Build locally
 
@@ -21,7 +21,7 @@ The recipe fetches the **pinned public commit**, not your working tree, checks i
 
 Outputs:
 
-- `dist/aarch64/inkbot-0.1.0-r0.apk` and `dist/armv7/inkbot-0.1.0-r0.apk`
+- `dist/aarch64/inkbot-0.1.0-r1.apk` and `dist/armv7/inkbot-0.1.0-r1.apk`
 - `dist/inkbot-dev.rsa.pub` — **public** signing key. Override the basename at build time, e.g. `make vellum VBUILD_KEY_NAME=inkbot-lab`. An isolated test build may use a name such as `inkbot-local-<12 hex digits>.rsa.pub`. The filename must match the APK signature: **do not rename it**.
 
 vbuild creates or reuses the corresponding private key under `~/.config/vbuild/` and updates `abuild.conf`. Keep the private key there; never transfer, publish or commit it. Don't start another vbuild job using the same configuration during a build.
@@ -34,7 +34,7 @@ On your computer, pick the tablet architecture and the **matching public key**. 
 
 ```sh
 arch=aarch64                # or armv7
-apk=inkbot-0.1.0-r0.apk
+apk=inkbot-0.1.0-r1.apk
 pub=inkbot-dev.rsa.pub      # use your actual signer filename here and below
 sha256sum "dist/$arch/$apk" "dist/$pub"
 ssh root@10.11.99.1 'umask 077; mkdir /home/root/inkbot-stage' &&
@@ -45,7 +45,7 @@ In a tablet SSH shell:
 
 ```sh
 cd /home/root/inkbot-stage
-apk=inkbot-0.1.0-r0.apk
+apk=inkbot-0.1.0-r1.apk
 pub=inkbot-dev.rsa.pub
 sha256sum "$apk" "$pub"
 ```

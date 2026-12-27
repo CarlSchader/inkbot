@@ -1,7 +1,7 @@
 maintainer="Carl Schader <19509471+CarlSchader@users.noreply.github.com>"
 pkgname=inkbot
 pkgver=0.1.0
-pkgrel=0
+pkgrel=1
 upstream_author="CarlSchader"
 category="ui"
 pkgdesc="AI chat for reMarkable notebooks, PDFs and EPUBs with Claude, pen input and optional page images"
@@ -9,7 +9,7 @@ url="https://github.com/$upstream_author/$pkgname"
 arch="aarch64 armv7"
 license="MIT"
 depends="xovi qt-resource-rebuilder>=19 qt-resource-rebuilder<20 remarkable-os>=3.24 remarkable-os<3.31 !rm-agent !inkcolumn"
-_commit="7f9b1c5158829a789ba60cc4a9cbab817ccad331"
+_commit="418982954b287284e3d13c12589f5dbf69f0b370"
 readmeurl="https://raw.githubusercontent.com/$upstream_author/$pkgname/$_commit/README.md"
 source="$pkgname-$_commit.tar.gz::$url/archive/$_commit.tar.gz"
 builddir="$srcdir/$pkgname-$_commit"
@@ -82,5 +82,5 @@ predeinstall() {
 }
 
 sha512sums="
-c228042b9d02247d2ed154d52d1c4893ce03227ade1f06ac884e69e13a2c603ad96c697b08987ca897b0319401e2760ac199810669875ea820aeb56b0d2b5ea5  inkbot-7f9b1c5158829a789ba60cc4a9cbab817ccad331.tar.gz
+dca7c03bd0955eaf0edc35d10fcb0b0db8ecdd675eb99c30f29cc2f6183a53849a16b7bf6f72e6a6c71ebee5760670a82767532c6df7c8f56b8b33cf9245e556  inkbot-418982954b287284e3d13c12589f5dbf69f0b370.tar.gz
 "
