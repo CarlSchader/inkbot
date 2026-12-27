@@ -1,0 +1,80 @@
+maintainer="Carl Schader <19509471+CarlSchader@users.noreply.github.com>"
+pkgname=rm-agent
+pkgver=0.1.0
+pkgrel=0
+upstream_author="CarlSchader"
+category="ui"
+pkgdesc="Claude chat panel for notebooks, PDFs and EPUBs with pen input and optional page images"
+url="https://github.com/$upstream_author/$pkgname"
+arch="aarch64 armv7"
+license="MIT"
+depends="xovi qt-resource-rebuilder>=19 qt-resource-rebuilder<20 remarkable-os>=3.24 remarkable-os<3.31"
+_commit="7d0caf8aed0413e40f892583ff8011cd00cb8580"
+readmeurl="https://raw.githubusercontent.com/$upstream_author/$pkgname/$_commit/README.md"
+source="$pkgname-$_commit.tar.gz::$url/archive/$_commit.tar.gz"
+builddir="$srcdir/$pkgname-$_commit"
+
+# Official golang:1.26.10-alpine3.24 multi-platform image.
+image="docker.io/library/golang@sha256:87c65a688975c0b1d4585d204874c45ca78354670e3a5f11368c5a492303d696"
+
+build() {
+	case "$CARCH" in
+	aarch64) export GOARCH=arm64 ;;
+	armv7) export GOARCH=arm GOARM=7 ;;
+	*) echo "Unsupported architecture: $CARCH" >&2; exit 1 ;;
+	esac
+	cd "$builddir" || exit 1
+	CGO_ENABLED=0 GOOS=linux GOTOOLCHAIN=local GOPROXY=off go build \
+		-buildvcs=false -trimpath -ldflags='-s -w' -o rm-agent ./cmd/rm-agent
+}
+
+package() {
+	local app="$pkgdir/home/root/.vellum/share/rm-agent"
+	install -Dm755 rm-agent "$app"/rm-agent
+	install -m755 tablet/rm-agent.sh "$app"/rm-agent.sh
+	install -m644 tablet/rm-agent.service "$app"/rm-agent.service
+	install -m644 tablet/rm-agent.qmd "$app"/rm-agent.qmd.in
+	install -m644 LICENSE "$app"/LICENSE
+	printf 'RM_AGENT_FLAGS=-demo\n' > "$app"/demo.env
+	chmod 644 "$app"/demo.env
+	for component in ChatOverlay InkPad KeyButton PageContext TextKeyboard Transcript; do
+		install -Dm644 "ui/$component.qml" "$app/ui/$component.qml"
+	done
+}
+
+# apk can still unpack after a failed script. Keep all real files in the
+# Vellum tree; vellum-link checks ownership again before exposing the app.
+preinstall() {
+	for path in /home/root/rm-agent /home/root/xovi/exthome/qt-resource-rebuilder/rm-agent.qmd; do
+		if [ -e "$path" ] || [ -L "$path" ]; then
+			echo "rm-agent: existing $path; remove the manual installation first" >&2
+			exit 1
+		fi
+	done
+}
+
+postinstall() {
+	/home/root/.vellum/share/rm-agent/rm-agent.sh vellum-link || exit 1
+	echo 'rm-agent is inactive. Check XOVI and rebuild its hashtable before first use.'
+	echo 'To try offline: /home/root/rm-agent/rm-agent.sh start demo'
+}
+
+preupgrade() {
+	/home/root/.vellum/share/rm-agent/rm-agent.sh vellum-cleanup
+}
+
+postupgrade() {
+	postinstall
+}
+
+predeinstall() {
+	if [ "${VELLUM_PURGE:-0}" = 1 ]; then
+		/home/root/.vellum/share/rm-agent/rm-agent.sh vellum-cleanup purge
+	else
+		/home/root/.vellum/share/rm-agent/rm-agent.sh vellum-cleanup
+	fi
+}
+
+sha512sums="
+6c40ebc83d0d6037dcb442b49c6b1fb5c5ec0f27e89ec35c71ef37b95ae659f28b019b2a83f31188c07ae80f8562866951d77ee94668e64369369260ad09fcd3  rm-agent-7d0caf8aed0413e40f892583ff8011cd00cb8580.tar.gz
+"

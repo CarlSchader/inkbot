@@ -1,0 +1,107 @@
+# Packaging rm-agent for Vellum
+
+`rm-agent/VELBUILD` is a standalone recipe for **0.1.0-r0**. It is not a catalog listing. See the [tablet guide](../README.md) for precautions, supported firmware, migration, activation and removal. The APK is for Vellum on reMarkable, **not Android**.
+
+## Build locally
+
+Use a trusted Linux build environment with Git, Make, Bash, OpenSSL and a working Docker or Podman API. Prefer a dedicated account and rootless container engine: vbuild mounts the container socket and its signing configuration into the builder. Do not run unreviewed recipes. Use [Eeems/vbuild 0.0.39](https://github.com/Eeems/vbuild/releases/tag/0.0.39), matching [Vellum's CI](https://github.com/vellum-dev/vellum/blob/e84555b26a4721d2e3b3d9e3ffc44c31cdbc463a/.github/actions/install-vbuild/action.yaml). The x86-64 glibc binary has SHA-256 `9ae1879d2d3f7aeaa315e7cc068445faeacbc881be847d99ae3e43458b16093f`.
+
+For Podman, expose its **local user socket only**, then set `VBUILD_DRIVER=podman` and `CONTAINER_HOST=unix://$XDG_RUNTIME_DIR/podman/podman.sock` in the build environment. On NixOS, vbuild may need `SSL_CERT_FILE=/etc/ssl/certs/ca-certificates.crt`. Check that `vbuild`, `openssl` and your container client are on `PATH`.
+
+From this repository's root:
+
+```sh
+make test                    # local source; needs Go 1.22+
+make vellum                  # both targets, serially
+# Or: make vellum-aarch64    # Paper Pro / Move / Pure
+# Or: make vellum-armv7      # reMarkable 1 / 2
+```
+
+The recipe fetches the **pinned public commit**, not your working tree, checks its SHA-512, and builds with the pinned official Go image. The Go build itself has module downloads and cgo disabled. vbuild still needs network access for the source, metadata and builder images. The outer builder is selected by vbuild; do not assume independently signed APKs are byte-for-byte identical.
+
+Outputs:
+
+- `dist/aarch64/rm-agent-0.1.0-r0.apk` and `dist/armv7/rm-agent-0.1.0-r0.apk`
+- `dist/rm-agent-dev.rsa.pub` — **public** signing key. Override the basename at build time, e.g. `make vellum VBUILD_KEY_NAME=rm-agent-lab`. An isolated test build may use a name such as `rm-agent-local-<12 hex digits>.rsa.pub`. The filename must match the APK signature: **do not rename it**.
+
+vbuild creates or reuses the corresponding private key under `~/.config/vbuild/` and updates `abuild.conf`. Keep the private key there; never transfer, publish or commit it. Don't start another vbuild job using the same configuration during a build.
+
+## Sideload a signed test build
+
+Only trust a key from your own build or a signer you verified independently. A trusted key can authorize **any** package, including root scripts. Use the tablet guide to back up first, return to stock, remove any manual rm-agent install, and prepare Vellum, XOVI and qt-resource-rebuilder v19. Keep SSH recovery access. These steps do not start Claude, XOVI or the bridge.
+
+On your computer, pick the tablet architecture and the **matching public key**. Check the SSH host key. Stop on any error, including a pre-existing staging directory:
+
+```sh
+arch=aarch64                # or armv7
+apk=rm-agent-0.1.0-r0.apk
+pub=rm-agent-dev.rsa.pub    # use your actual signer filename here and below
+sha256sum "dist/$arch/$apk" "dist/$pub"
+ssh root@10.11.99.1 'umask 077; mkdir /home/root/rm-agent-stage' &&
+  scp "dist/$arch/$apk" "dist/$pub" root@10.11.99.1:/home/root/rm-agent-stage/
+```
+
+In a tablet SSH shell:
+
+```sh
+cd /home/root/rm-agent-stage
+apk=rm-agent-0.1.0-r0.apk
+pub=rm-agent-dev.rsa.pub
+sha256sum "$apk" "$pub"
+```
+
+**Compare both complete digests with the trusted computer's output before continuing.** Then run this block in the same shell. It refuses to replace an existing key, hard-links the verified public key for this install only, and removes only that same link on exit. Do not bypass signature verification.
+
+```sh
+(
+  set -eu
+  test -f "$pub" && test ! -L "$pub" || exit 1
+  trusted=/home/root/.vellum/etc/apk/keys/$pub
+  if [ -e "$trusted" ] || [ -L "$trusted" ]; then
+    echo 'Key name already exists; stop and check ownership.' >&2
+    exit 1
+  fi
+  ln "$pub" "$trusted"
+  trap 'if [ ! -L "$trusted" ] && [ "$pub" -ef "$trusted" ]; then rm "$trusted"; fi' EXIT
+  trap 'exit 1' HUP INT TERM
+  vellum add "./$apk"
+)
+```
+
+If interrupted, check the trust directory before removing the staging files. Never delete a pre-existing or different key. After a successful install, confirm the temporary key is gone and remove the staging directory in the same shell:
+
+```sh
+(
+  set -eu
+  cd /home/root/rm-agent-stage
+  trusted=/home/root/.vellum/etc/apk/keys/$pub
+  test ! -e "$trusted" && test ! -L "$trusted" || exit 1
+  rm "$apk" "$pub"
+)
+cd /home/root && rmdir rm-agent-stage
+```
+
+Follow the [tablet guide](../README.md) to check the hashtable and explicitly select `start demo`. Use `vellum del rm-agent` to retain the API key, or `vellum purge rm-agent` while still installed to remove it.
+
+## Verify or update the recipe
+
+After building **both** targets, optionally run `./tests/check-vellum.sh dist/rm-agent-dev.rsa.pub` with your actual signing **public** key. The check uses the local builder container, not a connected tablet. `make clean` removes the manual outputs and rm-agent APKs, not public keys or vbuild’s signing configuration.
+
+The APK owns real files in `/home/root/.vellum/share/rm-agent` and vbuild's license metadata. The helper links `/home/root/rm-agent` only if safe: a failing pre-install script alone cannot reliably prevent unpacking. No packaged key, generated QMD, active mode or boot unit is allowed. Check both architectures, a manual-install collision, offline activation, upgrade, deletion and purge before release.
+
+For an upstream-style lint and build, use a **disposable** [Vellum checkout](https://github.com/vellum-dev/vellum) with no existing `packages/rm-agent/` and a clean build account. These commands use the registry's own scripts, which generate a separate development signing key in that checkout and copy it to vbuild's configuration:
+
+```sh
+registry=$(mktemp -d)
+git clone https://github.com/vellum-dev/vellum.git "$registry"
+git -C "$registry" checkout --detach e84555b26a4721d2e3b3d9e3ffc44c31cdbc463a
+cp -R packages/rm-agent "$registry/packages/"
+cd "$registry"
+./scripts/lint-packages.sh rm-agent --apkbuild-lint
+./scripts/build-package.sh rm-agent aarch64
+./scripts/build-package.sh rm-agent armv7
+```
+
+For a new app version, publish the reviewed app source first. Pin its full commit in `_commit`, update the archive checksum and filename using `./scripts/update-checksums.sh rm-agent`, verify the fetched archive matches the reviewed source, then repeat lint and both builds. Bump `pkgver` and reset `pkgrel` for app changes; bump only `pkgrel` for recipe-only changes.
+
+For catalog consideration, a human maintainer must review the recipe and the [current contribution rules](https://github.com/vellum-dev/vellum#contributing). Only `packages/rm-agent/` belongs in the registry contribution, not binaries, keys or this guide. A person must author the commits and open and write any PR, issue, description and follow-up themselves. Do not use agent submissions or bot co-authorship. reManager reads Vellum's published metadata; the recipe cannot register custom maintenance commands.
