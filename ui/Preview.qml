@@ -1,4 +1,4 @@
-// Desktop only: qml ui/Preview.qml with inkcolumn -demo running locally.
+// Desktop only: qml ui/Preview.qml with inkbot -demo running locally.
 import QtQuick 2.15
 import QtQuick.Window 2.15
 
@@ -6,7 +6,7 @@ Window {
     visible: true
     width: 1000
     height: 760
-    title: "InkColumn · Preview"
+    title: "InkBot · Preview"
     color: "white"
 
     Item {

@@ -81,10 +81,10 @@ Item {
             compare(chat.opened, false)
             mouseClick(page, 10, 10)
             compare(pageEvents, 1, "Launcher must leave the page interactive")
-            compare(control("chatTab").text, "InkColumn")
+            compare(control("chatTab").text, "InkBot")
             tap("chatTab")
             tryCompare(chat, "opened", true)
-            compare(control("chatTitle").text, "InkColumn")
+            compare(control("chatTitle").text, "InkBot")
             compare(pageEvents, 1, "Launcher tap leaked onto page")
         }
 
@@ -242,11 +242,11 @@ Item {
 
             tap("send")
             tryVerify(() => !chat.busy && chat.errorText.length > 0)
-            verify(control("chatError").text.includes("InkColumn"))
+            verify(control("chatError").text.includes("InkBot"))
             compare(chat.messages.length, 0)
             compare(chat.draft, "Q 1")
             compare(pad.strokes.length, 1)
-            console.info("INKCOLUMN_TEST_START_DEMO")
+            console.info("INKBOT_TEST_START_DEMO")
             tryVerify(() => {
                 const state = health()
                 return state && state.ok && state.demo === true

@@ -1,6 +1,6 @@
-# InkColumn — AI chat for reMarkable
+# InkBot — AI chat for reMarkable
 
-Open **InkColumn** on the right side of a notebook, PDF or EPUB to chat with Claude. The page on the left stays live: write, pan, zoom or turn the page without closing the chat. Type a question, write in the ink pad, or combine both. **Attach view** adds the exposed part of the current page to one question.
+Open **InkBot** on the right side of a notebook, PDF or EPUB to chat with Claude. The page on the left stays live: write, pan, zoom or turn the page without closing the chat. Type a question, write in the ink pad, or combine both. **Attach view** adds the exposed part of the current page to one question.
 
 This is an **experimental, unofficial** extension, not an app from reMarkable or Anthropic. It uses [XOVI and qt-resource-rebuilder](https://github.com/asivery/rm-xovi-extensions) to add a Qt Quick panel to the existing document view. A small Go service on the tablet talks to the Claude Messages API. No companion computer is needed while chatting. **Not tested on physical tablets.** Try the offline demo first.
 
@@ -13,7 +13,7 @@ make demo                # terminal 1: offline bridge, no key or Claude requests
 qml ui/Preview.qml       # terminal 2: a simulated notebook
 ```
 
-Tap **InkColumn**, then **Type** or **Ink**, and **Send**. The demo reports what it received; it doesn't generate answers. Tap the exposed sample page to change pages. Close the preview and stop the bridge with Ctrl+C when finished.
+Tap **InkBot**, then **Type** or **Ink**, and **Send**. The demo reports what it received; it doesn't generate answers. Tap the exposed sample page to change pages. Close the preview and stop the bridge with Ctrl+C when finished.
 
 On Nix, open a shell with `nix shell nixpkgs#go nixpkgs#gnumake nixpkgs#qt6.qtdeclarative`. If Qt cannot find its QML imports, set `export QML_IMPORT_PATH="$(dirname "$(dirname "$(command -v qml)")")/lib/qt-6/qml"` in that shell.
 
@@ -32,24 +32,29 @@ On Nix, open a shell with `nix shell nixpkgs#go nixpkgs#gnumake nixpkgs#qt6.qtde
 
 ## Install on the tablet
 
-Choose **one** method. If you already installed InkColumn, [remove the old installation](#stop-roll-back-or-uninstall) before switching methods. The InkColumn API key can stay in place.
+Choose **one** method. If you already installed InkBot, [remove the old installation](#stop-roll-back-or-uninstall) before switching methods. The InkBot API key can stay in place.
 
-### Migrating from rm-agent
+### Migrating from rm-agent or InkColumn
 
-Uninstall the old app **before** installing InkColumn. Both use the same port and document hook. Save and close your work, run `/home/root/xovi/stock`, then `/home/root/rm-agent/rm-agent.sh stop`. Remove the old app with `vellum del rm-agent` for Vellum, or `/home/root/rm-agent/rm-agent.sh uninstall` for a manual installation. Don't rename installed directories or force-overwrite leftover links.
+Uninstall the old app **before** installing InkBot. All three use the same port and document hook. Save and close your work, run `/home/root/xovi/stock`, then follow the row for the app you installed. Use **only one** of the last two columns, depending on how you installed it.
 
-InkColumn never imports, modifies or removes `/home/root/.config/rm-agent.env`. This old key file alone won't block installation. Use the [live setup](#switch-to-live-claude) to enter an API key separately for InkColumn. Remove the old key file yourself when no longer needed.
+| Old app | Stop the bridge | Vellum removal | Manual removal |
+| --- | --- | --- | --- |
+| rm-agent | `/home/root/rm-agent/rm-agent.sh stop` | `vellum del rm-agent` | `/home/root/rm-agent/rm-agent.sh uninstall` |
+| InkColumn | `/home/root/inkcolumn/inkcolumn.sh stop` | `vellum del inkcolumn` | `/home/root/inkcolumn/inkcolumn.sh uninstall` |
+
+Don't rename directories or overwrite leftover links. InkBot ignores both `rm-agent.env` and `inkcolumn.env` in `/home/root/.config/`. These files alone won't block installation. Use the [live setup](#switch-to-live-claude) to enter a key separately for InkBot. Remove old key files yourself when no longer needed.
 
 ### A. Vellum or reManager (locally signed package)
 
-**Not yet in the [Vellum catalog](https://vellum.delivery).** Until it is listed, `vellum add inkcolumn` and reManager's Discover search are **not** installation options. A Vellum APK here is a Linux package for the tablet, not an Android app.
+**Not yet in the [Vellum catalog](https://vellum.delivery).** Until it is listed, `vellum add inkbot` and reManager's Discover search are **not** installation options. A Vellum APK here is a Linux package for the tablet, not an Android app.
 
-1. Set up [Vellum](https://github.com/vellum-dev/vellum-cli#installation) over SSH or using [reManager](https://remanager.io). In the tablet shell or reManager Terminal, run `vellum update` and `vellum add xovi qt-resource-rebuilder`. Installing them explicitly helps keep them when removing InkColumn. Don't install Vellum's XOVI over a manual XOVI setup.
-2. On your computer, follow the [signed build and sideload guide](https://github.com/CarlSchader/inkcolumn/blob/main/packages/README.md). Use **only** the APK matching your tablet from `dist/armv7/` or `dist/aarch64/`. Transfer it and its verified **public** signing key over USB SSH or reManager's file browser. Never transfer a private key or disable signature verification.
-3. Run the guide's tablet install step **once**. It uses `vellum add` on the staged APK and removes the temporary trust key. Vellum installs under `/home/root/.vellum/share/inkcolumn` and links `/home/root/inkcolumn` to it. No bridge or mod is activated on install.
+1. Set up [Vellum](https://github.com/vellum-dev/vellum-cli#installation) over SSH or using [reManager](https://remanager.io). In the tablet shell or reManager Terminal, run `vellum update` and `vellum add xovi qt-resource-rebuilder`. Installing them explicitly helps keep them when removing InkBot. Don't install Vellum's XOVI over a manual XOVI setup.
+2. On your computer, follow the [signed build and sideload guide](https://github.com/CarlSchader/inkbot/blob/main/packages/README.md). Use **only** the APK matching your tablet from `dist/armv7/` or `dist/aarch64/`. Transfer it and its verified **public** signing key over USB SSH or reManager's file browser. Never transfer a private key or disable signature verification.
+3. Run the guide's tablet install step **once**. It uses `vellum add` on the staged APK and removes the temporary trust key. Vellum installs under `/home/root/.vellum/share/inkbot` and links `/home/root/inkbot` to it. No bridge or mod is activated on install.
 4. **Save and close documents.** Run `/home/root/xovi/rebuild_hashtable` interactively if installing/updating XOVI or qt-resource-rebuilder or changing firmware. In reManager use **Rebuild hashtable**. Wait for completion, then [start the demo](#start-the-offline-demo).
 
-reManager uses Vellum's catalog. If InkColumn is listed in future, install it via Discover or `vellum add inkcolumn` instead of sideloading. Use **Terminal** for the explicit demo/live commands; there is no custom InkColumn button in reManager.
+reManager uses Vellum's catalog. If InkBot is listed in future, install it via Discover or `vellum add inkbot` instead of sideloading. Use **Terminal** for the explicit demo/live commands; there is no custom InkBot button in reManager.
 
 ### B. Manual archive
 
@@ -57,33 +62,33 @@ Install [XOVI with qt-resource-rebuilder](https://github.com/asivery/rm-xovi-ext
 
 ```sh
 make package
-scp dist/inkcolumn.tar.gz root@10.11.99.1:/home/root/
+scp dist/inkbot.tar.gz root@10.11.99.1:/home/root/
 ssh root@10.11.99.1
 ```
 
-The archive contains both static Linux binaries, tablet UI, QMD, service and installer. If `scp` reports no SFTP subsystem, use `scp -O` with the same paths. For a local dry run instead of copying anything, run `dist/inkcolumn-bundle/inkcolumn.sh stage arm64 /tmp/inkcolumn-stage` with a **new** destination directory (or use `armv7`).
+The archive contains both static Linux binaries, tablet UI, QMD, service and installer. If `scp` reports no SFTP subsystem, use `scp -O` with the same paths. For a local dry run instead of copying anything, run `dist/inkbot-bundle/inkbot.sh stage arm64 /tmp/inkbot-stage` with a **new** destination directory (or use `armv7`).
 
 In the **tablet's SSH shell**, with documents saved and closed:
 
 ```sh
 cd /home/root
-tar -xzf inkcolumn.tar.gz
-./inkcolumn-bundle/inkcolumn.sh install
+tar -xzf inkbot.tar.gz
+./inkbot-bundle/inkbot.sh install
 ```
 
-The manual installer creates `/home/root/inkcolumn/` and the firmware-pinned QMD link. It refuses to overwrite an existing installation. Remove the archive and `inkcolumn-bundle/` once installation succeeds.
+The manual installer creates `/home/root/inkbot/` and the firmware-pinned QMD link. It refuses to overwrite an existing installation. Remove the archive and `inkbot-bundle/` once installation succeeds.
 
 ## Start the offline demo
 
 For **either installation**, run this on the tablet, not your computer:
 
 ```sh
-/home/root/inkcolumn/inkcolumn.sh start demo
+/home/root/inkbot/inkbot.sh start demo
 ```
 
 Check `curl -fsS http://127.0.0.1:47831/health` (or `wget -qO- http://127.0.0.1:47831/health`). Once it returns `"ok":true` and `"demo":true`, save and close documents, then run `/home/root/xovi/start` or use **Start with mods** in reManager. This restarts the tablet UI.
 
-Starting checks the tablet, OS and XOVI hashtable. On a Vellum install, the first explicit `start demo` or `start live` also pins the QMD to this exact OS build and links it into `/home/root/xovi/exthome/qt-resource-rebuilder/`. The bridge uses a **runtime-only** systemd link in `/run/systemd/system/`. InkColumn doesn't remount the system, enable boot services or restart the UI automatically.
+Starting checks the tablet, OS and XOVI hashtable. On a Vellum install, the first explicit `start demo` or `start live` also pins the QMD to this exact OS build and links it into `/home/root/xovi/exthome/qt-resource-rebuilder/`. The bridge uses a **runtime-only** systemd link in `/run/systemd/system/`. InkBot doesn't remount the system, enable boot services or restart the UI automatically.
 
 Test on a disposable notebook first. Check the right-edge launcher, Marker and finger input, page turns, orientation, and that strokes inside the ink pad do not also mark the page. Try one message with and one without **Attach view**. Tablet-specific pen routing, palm rejection, e-ink refresh and page capture cannot be verified in a desktop preview.
 
@@ -91,7 +96,7 @@ Test on a disposable notebook first. Check the right-edge launcher, Marker and f
 
 You need Wi-Fi, a correct tablet clock, trusted TLS certificates and a funded **Anthropic API** account with access to a vision-capable model. A Claude chat subscription is not an API key. API calls, including images and resent history, may incur charges.
 
-**Clear any demo conversation first** with **New chat → Clear?**. In a private Bash session on the tablet, create a root-only environment file. This replaces any previous InkColumn key file. Paste the key only at the hidden prompt; never put it in QML, the archive, a command argument or a shell history entry.
+**Clear any demo conversation first** with **New chat → Clear?**. In a private Bash session on the tablet, create a root-only environment file. This replaces any previous InkBot key file. Paste the key only at the hidden prompt; never put it in QML, the archive, a command argument or a shell history entry.
 
 ```bash
 (
@@ -102,17 +107,17 @@ You need Wi-Fi, a correct tablet clock, trusted TLS certificates and a funded **
   IFS= read -rs -p 'Anthropic API key: ' key </dev/tty
   printf '\n'
   test -n "$key"
-  tmp=$(mktemp .inkcolumn.XXXXXX)
+  tmp=$(mktemp .inkbot.XXXXXX)
   printf 'ANTHROPIC_API_KEY=%s\n' "$key" > "$tmp"
-  mv "$tmp" inkcolumn.env
+  mv "$tmp" inkbot.env
 )
 ```
 
-Optional: add a line `ANTHROPIC_MODEL=your-model-id` to `/home/root/.config/inkcolumn.env` before starting live mode. The default is `claude-sonnet-4-6`. Keep the file owned by root, mode `600`.
+Optional: add a line `ANTHROPIC_MODEL=your-model-id` to `/home/root/.config/inkbot.env` before starting live mode. The default is `claude-sonnet-4-6`. Keep the file owned by root, mode `600`.
 
-Run `/home/root/inkcolumn/inkcolumn.sh start live` and verify `/health` now returns `"demo":false`. Re-run `start live` after configuration changes. Switching modes restarts only the bridge; don't restart XOVI just to change modes.
+Run `/home/root/inkbot/inkbot.sh start live` and verify `/health` now returns `"demo":false`. Re-run `start live` after configuration changes. Switching modes restarts only the bridge; don't restart XOVI just to change modes.
 
-**After a reboot**, unlock the tablet, reconnect over USB, run `/home/root/inkcolumn/inkcolumn.sh start demo` or `start live`, verify `/health`, then run `/home/root/xovi/start` again. The bridge and XOVI intentionally do not auto-start.
+**After a reboot**, unlock the tablet, reconnect over USB, run `/home/root/inkbot/inkbot.sh start demo` or `start live`, verify `/health`, then run `/home/root/xovi/start` again. The bridge and XOVI intentionally do not auto-start.
 
 ## Using the panel and what leaves the tablet
 
@@ -130,24 +135,24 @@ Save your work first. Run on the tablet:
 
 ```sh
 /home/root/xovi/stock                     # restore the stock UI; disables all XOVI mods
-/home/root/inkcolumn/inkcolumn.sh stop    # stop the bridge and remove its runtime link
+/home/root/inkbot/inkbot.sh stop          # stop the bridge and remove its runtime link
 ```
 
-reManager's **Start without mods** is equivalent to `xovi/stock`. Stopping the bridge alone doesn't unload the QMD. To remove InkColumn or migrate to the other method:
+reManager's **Start without mods** is equivalent to `xovi/stock`. Stopping the bridge alone doesn't unload the QMD. To remove InkBot or migrate to the other method:
 
-- **Vellum / reManager:** `vellum del inkcolumn` removes the package and its generated links, keeping the key. To delete the key too, use `vellum purge inkcolumn` **instead**. Review dependent package removals first: uninstalling XOVI can affect other mods. The manual uninstaller refuses a Vellum-managed app.
-- **Manual:** `/home/root/inkcolumn/inkcolumn.sh uninstall` removes app files and the QMD link. It keeps the key. If no longer needed, delete `/home/root/.config/inkcolumn.env` separately. Removing a local key doesn't revoke it with Anthropic.
-- **Collision on install:** Vellum may have unpacked private files even if a conflicting manual install blocked activation. If `vellum info -e inkcolumn` reports it installed, remove the failed package with `vellum del inkcolumn`, then remove the manual install and retry. Don't force-overwrite files or symlinks.
+- **Vellum / reManager:** `vellum del inkbot` removes the package and its generated links, keeping the key. To delete the key too, use `vellum purge inkbot` **instead**. Review dependent package removals first: uninstalling XOVI can affect other mods. The manual uninstaller refuses a Vellum-managed app.
+- **Manual:** `/home/root/inkbot/inkbot.sh uninstall` removes app files and the QMD link. It keeps the key. If no longer needed, delete `/home/root/.config/inkbot.env` separately. Removing a local key doesn't revoke it with Anthropic.
+- **Collision on install:** Vellum may have unpacked private files even if a conflicting manual install blocked activation. If `vellum info -e inkbot` reports it installed, remove the failed package with `vellum del inkbot`, then remove the manual install and retry. Don't force-overwrite files or symlinks.
 
-For an app upgrade, keep the last working package or archive. Upgrade with a newer signed APK or reinstall a fresh manual bundle. Vellum upgrades stop the bridge and remove the old generated QMD; explicitly start the demo again. **Before firmware updates**, return to stock and remove InkColumn. Recheck compatibility, follow Vellum's OS recovery prompts if applicable and rebuild the XOVI hashtable before reinstalling.
+For an app upgrade, keep the last working package or archive. Upgrade with a newer signed APK or reinstall a fresh manual bundle. Vellum upgrades stop the bridge and remove the old generated QMD; explicitly start the demo again. **Before firmware updates**, return to stock and remove InkBot. Recheck compatibility, follow Vellum's OS recovery prompts if applicable and rebuild the XOVI hashtable before reinstalling.
 
 ## Troubleshooting and development
 
-- **UI won't start:** use `/home/root/xovi/stock` over USB or reboot to return to stock with a standard tethered XOVI installation. Uninstall InkColumn before trying XOVI again. Don't repeatedly restart a crashing UI.
-- **No InkColumn tab:** open a document, not the file browser. Check the QMD link, `IMG_VERSION`, XOVI status and `journalctl -u xochitl -n 100 --no-pager` for Loader or missing-hash errors. Remove conflicting UI mods and rebuild the hashtable per upstream instructions.
-- **Can't reach the bridge:** check the exact loopback `/health` URL and `journalctl -u inkcolumn -n 40 --no-pager`. A successful health check confirms the local mode, not API credentials. For live errors check key permissions, API credits, model access, network, clock and CA certificates. Don't disable TLS verification or publish private logs.
+- **UI won't start:** use `/home/root/xovi/stock` over USB or reboot to return to stock with a standard tethered XOVI installation. Uninstall InkBot before trying XOVI again. Don't repeatedly restart a crashing UI.
+- **No InkBot tab:** open a document, not the file browser. Check the QMD link, `IMG_VERSION`, XOVI status and `journalctl -u xochitl -n 100 --no-pager` for Loader or missing-hash errors. Remove conflicting UI mods and rebuild the hashtable per upstream instructions.
+- **Can't reach the bridge:** check the exact loopback `/health` URL and `journalctl -u inkbot -n 40 --no-pager`. A successful health check confirms the local mode, not API credentials. For live errors check key permissions, API credits, model access, network, clock and CA certificates. Don't disable TLS verification or publish private logs.
 - **No page details, blank capture or pen bleed:** firmware may expose different page properties, draw outside the Qt scene graph, or route stylus input directly to the notebook. Disable **Attach view**, use typed text or finger input, and return to stock if normal writing is affected.
 
-From the source checkout, `make test` runs Go tests. `make integration` uses Qt 6 `qmltestrunner` and QtTest for offscreen UI and demo bridge tests; stop any existing bridge first. `make armv7` and `make arm64` build individual binaries under `dist/inkcolumn-bundle/` with `CGO_ENABLED=0`.
+From the source checkout, `make test` runs Go tests. `make integration` uses Qt 6 `qmltestrunner` and QtTest for offscreen UI and demo bridge tests; stop any existing bridge first. `make armv7` and `make arm64` build individual binaries under `dist/inkbot-bundle/` with `CGO_ENABLED=0`.
 
-InkColumn is [MIT licensed](LICENSE). The [QMD](tablet/inkcolumn.qmd) inserts a single local `Loader` into `DocumentView.qml`'s top-level `FocusScope#root`. It doesn't distribute stock QML. Selector references: [3.24](https://github.com/rmitchellscott/xovi-qmd-extensions/blob/main/3.24/createPagesRM2Size.qmd), [3.25–3.29](https://github.com/rmitchellscott/xovi-qmd-extensions/blob/main/3.29/stylusButtonEraser.qmd), [3.29 page tracking](https://github.com/alefaraci/xovi-qmd-extensions/blob/main/3.29/navHistory.qmd) and [coordinate conversion](https://github.com/alefaraci/xovi-qmd-extensions/blob/main/3.29/linkFromSelection.qmd), [3.30.0.120 Paper Pro](https://github.com/itsnymmeria/rmpp-technical-board-tool). Earlier firmware used a different root ID. The patch has been applied with [QMLDiff](https://github.com/asivery/qmldiff) to a synthetic document view, not to a device image.
+InkBot is [MIT licensed](LICENSE). The [QMD](tablet/inkbot.qmd) inserts a single local `Loader` into `DocumentView.qml`'s top-level `FocusScope#root`. It doesn't distribute stock QML. Selector references: [3.24](https://github.com/rmitchellscott/xovi-qmd-extensions/blob/main/3.24/createPagesRM2Size.qmd), [3.25–3.29](https://github.com/rmitchellscott/xovi-qmd-extensions/blob/main/3.29/stylusButtonEraser.qmd), [3.29 page tracking](https://github.com/alefaraci/xovi-qmd-extensions/blob/main/3.29/navHistory.qmd) and [coordinate conversion](https://github.com/alefaraci/xovi-qmd-extensions/blob/main/3.29/linkFromSelection.qmd), [3.30.0.120 Paper Pro](https://github.com/itsnymmeria/rmpp-technical-board-tool). Earlier firmware used a different root ID. The patch has been applied with [QMLDiff](https://github.com/asivery/qmldiff) to a synthetic document view, not to a device image.

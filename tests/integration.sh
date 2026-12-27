@@ -6,7 +6,7 @@ cd "$(dirname "$0")/.."
 unset ANTHROPIC_API_KEY ANTHROPIC_MODEL GOARCH GOOS GOARM
 unset http_proxy https_proxy all_proxy HTTP_PROXY HTTPS_PROXY ALL_PROXY
 
-work=$(mktemp -d "${TMPDIR:-/tmp}/inkcolumn-test.XXXXXX")
+work=$(mktemp -d "${TMPDIR:-/tmp}/inkbot-test.XXXXXX")
 runner=
 bridge=
 cleanup() {
@@ -19,7 +19,7 @@ cleanup() {
 trap cleanup EXIT
 trap 'exit 1' HUP INT TERM
 
-CGO_ENABLED=0 GOTOOLCHAIN=local GOPROXY=off "${GO:-go}" build -buildvcs=false -o "$work/inkcolumn" ./cmd/inkcolumn
+CGO_ENABLED=0 GOTOOLCHAIN=local GOPROXY=off "${GO:-go}" build -buildvcs=false -o "$work/inkbot" ./cmd/inkbot
 
 # The first Send intentionally fails. Start the real demo server only once
 # Qt has observed that failure, so Retry uses the same live UI and draft.
@@ -30,8 +30,8 @@ runner=$!
 while IFS= read -r line; do
     printf '%s\n' "$line"
     case "$line" in
-        *'INKCOLUMN_TEST_START_DEMO')
-            "$work/inkcolumn" -demo </dev/null &
+        *'INKBOT_TEST_START_DEMO')
+            "$work/inkbot" -demo </dev/null &
             bridge=$!
             ;;
     esac

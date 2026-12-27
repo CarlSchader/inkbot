@@ -1,0 +1,13 @@
+[Unit]
+Description=InkBot loopback chat bridge
+
+[Service]
+Type=simple
+Environment=INKBOT_FLAGS=
+EnvironmentFile=/home/root/inkbot/mode.env
+ExecStart=/home/root/inkbot/inkbot $INKBOT_FLAGS
+UMask=0077
+LimitCORE=0
+NoNewPrivileges=yes
+Restart=on-failure
+RestartSec=5s

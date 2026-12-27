@@ -3,17 +3,17 @@
 set -eu
 umask 077
 
-app=/home/root/inkcolumn
-package=/home/root/.vellum/share/inkcolumn
-config=/home/root/.config/inkcolumn.env
+app=/home/root/inkbot
+package=/home/root/.vellum/share/inkbot
+config=/home/root/.config/inkbot.env
 qrr=/home/root/xovi/exthome/qt-resource-rebuilder
-patch=$qrr/inkcolumn.qmd
-unit=/run/systemd/system/inkcolumn.service
+patch=$qrr/inkbot.qmd
+unit=/run/systemd/system/inkbot.service
 src=$(CDPATH='' cd "$(dirname "$0")" && pwd -P)
 ui_files='ChatOverlay InkPad KeyButton PageContext TextKeyboard Transcript'
 
-die() { echo "inkcolumn: $*" >&2; exit 1; }
-usage() { die 'usage: inkcolumn.sh install | start demo|live | stop | uninstall | stage armv7|arm64 NEW_DIR'; }
+die() { echo "inkbot: $*" >&2; exit 1; }
+usage() { die 'usage: inkbot.sh install | start demo|live | stop | uninstall | stage armv7|arm64 NEW_DIR'; }
 exists() { [ -e "$1" ] || [ -L "$1" ]; }
 regular() { [ -f "$1" ] && [ ! -L "$1" ]; }
 owned_link() { [ -L "$1" ] && [ "$(readlink "$1")" = "$2" ]; }
@@ -48,11 +48,11 @@ write_patch() {
 copy_bundle() {
     mkdir "$1/ui"
     for name in $ui_files; do cp "$src/ui/$name.qml" "$1/ui/"; done
-    cp "$src/inkcolumn-$2" "$1/inkcolumn"
-    cp "$src/inkcolumn.sh" "$src/inkcolumn.service" "$src/LICENSE" "$1/"
-    chmod 700 "$1/inkcolumn" "$1/inkcolumn.sh"
-    printf 'INKCOLUMN_FLAGS=-demo\n' > "$1/demo.env"
-    write_patch "$src/inkcolumn.qmd" "$3" > "$1/inkcolumn.qmd"
+    cp "$src/inkbot-$2" "$1/inkbot"
+    cp "$src/inkbot.sh" "$src/inkbot.service" "$src/LICENSE" "$1/"
+    chmod 700 "$1/inkbot" "$1/inkbot.sh"
+    printf 'INKBOT_FLAGS=-demo\n' > "$1/demo.env"
+    write_patch "$src/inkbot.qmd" "$3" > "$1/inkbot.qmd"
 }
 
 # A host-side dry run writes only to a new directory, never to system paths.
@@ -67,13 +67,16 @@ fi
 [ "$#" -gt 0 ] || usage
 [ "$(id -u)" = 0 ] || die 'run this on your reMarkable as root, not on your computer'
 
-# The previous name used the same loopback port and document hook. Leave
-# its files (including the separate API key) to the old uninstaller/user.
+# Earlier versions use the same port and document hook. Never import or
+# delete a previous installation or its API key.
+legacy_apps='rm-agent inkcolumn'
 case "$1" in
     install|vellum-link|start)
-        for old in /home/root/rm-agent /home/root/.vellum/share/rm-agent \
-                   "$qrr/rm-agent.qmd" /run/systemd/system/rm-agent.service; do
-            if exists "$old"; then die "found $old; uninstall rm-agent first"; fi
+        for old in $legacy_apps; do
+            for path in "/home/root/$old" "/home/root/.vellum/share/$old" \
+                        "$qrr/$old.qmd" "/run/systemd/system/$old.service"; do
+                if exists "$path"; then die "found $path; uninstall $old first"; fi
+            done
         done ;;
 esac
 if [ "$1" = install ]; then
@@ -87,15 +90,15 @@ if [ "$1" = install ]; then
     require_free "$package"
     require_free "$app"
     require_free "$patch"
-    tmp=$(mktemp -d /home/root/.inkcolumn.XXXXXX)
+    tmp=$(mktemp -d /home/root/.inkbot.XXXXXX)
     trap 'rm -rf "$tmp"' EXIT
     copy_bundle "$tmp" "$arch" "$version"
     mv "$tmp" "$app"
-    if ! ln -s "$app/inkcolumn.qmd" "$patch"; then
+    if ! ln -s "$app/inkbot.qmd" "$patch"; then
         mv "$app" "$tmp"
         die 'could not link the QMD; installation rolled back'
     fi
-    echo "Installed for $arch, OS $version. Next: $app/inkcolumn.sh start demo"
+    echo "Installed for $arch, OS $version. Next: $app/inkbot.sh start demo"
     exit 0
 fi
 
@@ -114,11 +117,11 @@ case "$1" in
             die 'Vellum alias is missing or belongs to another install'
         fi ;;
 esac
-pin=$base/inkcolumn.qmd
-template=$base/inkcolumn.qmd.in
+pin=$base/inkbot.qmd
+template=$base/inkbot.qmd.in
 mode=$base/mode.env
-service=$base/inkcolumn.service
-if [ -L "$base" ] || ! regular "$base/inkcolumn.sh"; then die 'not installed or unrecognized app path'; fi
+service=$base/inkbot.service
+if [ -L "$base" ] || ! regular "$base/inkbot.sh"; then die 'not installed or unrecognized app path'; fi
 if [ "$base" = "$package" ]; then
     regular "$template" || die 'missing Vellum QMD template; reinstall with Vellum'
 else
@@ -133,7 +136,7 @@ generated_patch() {
 
 stop_bridge() {
     if owned_link "$unit" "$service"; then
-        systemctl stop inkcolumn.service
+        systemctl stop inkbot.service
         rm "$unit"
         systemctl daemon-reload
     fi
@@ -163,9 +166,11 @@ case "$1" in
     start)
         [ "$#" -eq 2 ] || usage
         check_xovi
-        case "$(systemctl is-active rm-agent.service 2>/dev/null || :)" in
-            active|activating|reloading|deactivating) die 'stop the legacy rm-agent service before starting InkColumn' ;;
-        esac
+        for old in $legacy_apps; do
+            case "$(systemctl is-active "$old.service" 2>/dev/null || :)" in
+                active|activating|reloading|deactivating) die "stop the $old service before starting InkBot" ;;
+            esac
+        done
         case "$2" in
             demo) envfile=$base/demo.env ;;
             live)
@@ -178,7 +183,7 @@ case "$1" in
         if exists "$mode" && ! owned_mode; then die "conflicting $mode"; fi
         if ! owned_link "$unit" "$service"; then
             require_free "$unit"
-            if systemctl cat inkcolumn.service >/dev/null 2>&1; then die 'conflicting inkcolumn.service'; fi
+            if systemctl cat inkbot.service >/dev/null 2>&1; then die 'conflicting inkbot.service'; fi
         fi
         if ! owned_link "$patch" "$pin"; then
             [ "$base" = "$package" ] || die 'missing manual QMD link; reinstall'
@@ -190,13 +195,13 @@ case "$1" in
             [ "$(head -n 1 "$pin")" = "VERSION \"$version\"" ] || die 'firmware changed; rebuild the hashtable and reinstall'
         else
             # Only managed installations defer pinning until explicit activation.
-            tmp=$(mktemp "$base/.inkcolumn.XXXXXX")
+            tmp=$(mktemp "$base/.inkbot.XXXXXX")
             trap 'rm -f "$tmp"' EXIT
             write_patch "$template" "$version" > "$tmp"
         fi
         if ! owned_link "$unit" "$service"; then ln -s "$service" "$unit"; fi
         ln -sfn "$envfile" "$mode"
-        if ! systemctl daemon-reload || ! systemctl restart inkcolumn.service; then
+        if ! systemctl daemon-reload || ! systemctl restart inkbot.service; then
             stop_bridge
             die 'bridge did not start'
         fi
@@ -216,14 +221,14 @@ case "$1" in
         ;;
     uninstall)
         [ "$#" -eq 1 ] || usage
-        [ "$base" = "$app" ] || die 'managed by Vellum; use vellum del inkcolumn'
+        [ "$base" = "$app" ] || die 'managed by Vellum; use vellum del inkbot'
         [ ! -L "$app/ui" ] || die 'unexpected UI symlink'
         stop_bridge
         if owned_link "$patch" "$pin"; then rm "$patch"; fi
         for name in $ui_files; do rm -f "$app/ui/$name.qml"; done
-        rm -f "$app/inkcolumn" "$service" "$pin" "$app/inkcolumn.sh" "$app/demo.env" "$app/LICENSE"
+        rm -f "$app/inkbot" "$service" "$pin" "$app/inkbot.sh" "$app/demo.env" "$app/LICENSE"
         rmdir "$app/ui" "$app"
-        echo "Removed InkColumn. Any key in $config was kept; remove it separately."
+        echo "Removed InkBot. Any key in $config was kept; remove it separately."
         ;;
     *) usage ;;
 esac

@@ -121,8 +121,8 @@ Item {
             } catch (error) { /* A stopped bridge has no response body. */ }
             if (xhr.status !== 200 || !result || typeof result.reply !== "string" || !result.reply.trim()) {
                 errorText = result && typeof result.error === "string" ? result.error :
-                    xhr.status === 0 ? "Cannot reach the InkColumn bridge. Start it, then retry." :
-                                       "Invalid response from the InkColumn bridge. Please retry."
+                    xhr.status === 0 ? "Cannot reach the InkBot bridge. Start it, then retry." :
+                                       "Invalid response from the InkBot bridge. Please retry."
                 return
             }
             if (includeView)
@@ -194,9 +194,9 @@ Item {
         anchors.right: parent.right
         anchors.rightMargin: chat.gap
         y: Math.round(parent.height * 0.17)
-        width: Math.round(chat.em * 6.8)
+        width: Math.round(chat.em * 5.8)
         height: chat.buttonHeight
-        text: chat.busy ? "InkColumn…" : "InkColumn"
+        text: chat.busy ? "InkBot…" : "InkBot"
         selected: true
         onClicked: chat.opened = true
     }
@@ -249,7 +249,7 @@ Item {
                 anchors.rightMargin: chat.gap
                 height: chat.buttonHeight
                 verticalAlignment: Text.AlignVCenter
-                text: "InkColumn"
+                text: "InkBot"
                 font.pixelSize: Math.round(chat.em * 1.45)
                 font.weight: Font.DemiBold
                 fontSizeMode: Text.HorizontalFit

@@ -1,5 +1,5 @@
 /dist/
-/inkcolumn
+/inkbot
 .env
 .env.*
 *.env

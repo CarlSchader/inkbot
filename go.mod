@@ -1,3 +1,3 @@
-module inkcolumn
+module inkbot
 
 go 1.22
