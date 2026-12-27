@@ -515,6 +515,86 @@ Item {
             next.finish({reply: "Done"})
         }
 
+        function test_firstDeltaAfterDocumentRead() {
+            host.rmSceneView = notebook
+            streamHealth("chatgpt")
+            draftWithInk("")
+            const post = stream()
+            const bubble = control("liveReply")
+            post.chunk('{"reset":true}\n')
+            tryVerify(() => chat.readingDocuments)
+            // The last tool round may finish before the next polling tick.
+            post.chunk('{"delta":"First words"}\n{"delta":" from th')
+            compare(bubble.text, "First words")
+            verify(!chat.readingDocuments && chat.busy && !chat.messages.length)
+            post.responseText += 'e page"}\n'
+            post.finish({reply: "First words from the page", sources: ["Book · page 1"]})
+            compare(chat.messages.length, 2)
+            compare(chat.messages[1].text, "First words from the page")
+            compare(chat.messages[1].sources[0], "Book · page 1")
+        }
+
+        // All provider deltas and DONE can arrive before the first 100 ms tick.
+        function finishBurst(post, reply, mode) {
+            const wire = '{"delta":"Discard tool-round text"}\n{"reset":true}\n' +
+                         reply.split(" ").map(word => JSON.stringify({delta: word + " "}) + "\n").join("")
+            if (mode === "loading")
+                post.chunk(wire)
+            else
+                post.responseText = wire
+            post.finish({reply: reply, sources: ["Book · page 1"]})
+        }
+
+        function test_fastStream_data() {
+            return [{tag: "loading"}, {tag: "done"}]
+        }
+        function test_fastStream(row) {
+            host.rmSceneView = notebook
+            streamHealth("chatgpt")
+            draftWithInk("")
+            const post = stream()
+            const text = "The trail starts by the lake. ".repeat(8).trim()
+            finishBurst(post, text, row.tag)
+            verify(!chat.busy && !chat.request && !chat.turn && !chat.partial)
+            compare(chat.messages[1].text, text)
+            const bubble = control("liveReply")
+            const firstWords = bubble.text
+            verify(text.startsWith(firstWords) && firstWords.length > 0 && firstWords.length < text.length)
+            tryVerify(() => bubble.text.length > firstWords.length, 600)
+            verify(text.startsWith(bubble.text) && bubble.text.endsWith(" "))
+            tryVerify(() => !chat.tail, 1500)
+            compare(control("assistantMessage").text, text)
+            compare(control("sourceLabels").text, "Sources\nBook · page 1")
+        }
+
+        function test_closeDuringBurst() {
+            streamHealth("chatgpt")
+            chat.draft = "Question"
+            const text = "One more word. ".repeat(16).trim()
+            finishBurst(stream(), text, "done")
+            verify(!!chat.tail)
+            chat.opened = false
+            verify(!chat.tail)
+            compare(chat.messages[1].text, text)
+        }
+
+        function test_snapshotIsImmediate_data() {
+            return [{tag: "one"}, {tag: "snapshot"}, {tag: "different"}]
+        }
+        function test_snapshotIsImmediate(row) {
+            streamHealth("chatgpt")
+            chat.draft = "Question"
+            const post = stream()
+            const text = "One block. ".repeat(30).trim()
+            if (row.tag === "one")
+                post.responseText = JSON.stringify({delta: text}) + "\n"
+            if (row.tag === "different")
+                post.responseText = '{"delta":"Different words "}\n'.repeat(15)
+            post.finish({reply: text})
+            verify(!chat.tail)
+            compare(control("assistantMessage").text, text)
+        }
+
         function test_failedStream_data() {
             return [
                 {tag: "early-eof", tail: ""},
@@ -534,7 +614,7 @@ Item {
             post.chunk('{"delta":"draft answer"}\n')
             tryCompare(chat, "partial", "draft answer")
             post.reply(200, post.responseText + row.tail)
-            verify(!chat.busy && !chat.turn && !chat.partial && chat.hasInk && chat.canSend)
+            verify(!chat.busy && !chat.turn && !chat.partial && !chat.tail && chat.hasInk && chat.canSend)
             compare(chat.draft, "Keep")
             compare(chat.messages.length, 0)
             compare(chat.showUsage, row.tag === "usage")
