@@ -11,12 +11,12 @@ For Vellum or manual installations outside the standalone installer's checks, [o
 
 | Mode | Destination and account | Setup |
 | --- | --- | --- |
-| `demo` | Offline; no model calls | `inkbot.sh start demo` |
-| `chatgpt` | OpenAI, using an eligible ChatGPT plan | [Sign in through InkBot](../README.md#use-your-chatgpt-plan), then `start chatgpt` to reconnect |
-| `live` | Anthropic Claude API | [Set up the Claude key](../README.md#switch-to-live-claude), then `start live` |
-| `openai` | OpenAI API at `https://api.openai.com/v1` | `configure openai`, then `start openai` |
-| `openrouter` | OpenRouter at `https://openrouter.ai/api/v1` | `configure openrouter`, then `start openrouter` |
-| `custom` | An OpenAI-compatible server you explicitly trust | `configure custom`, then `start custom` |
+| `demo` | Offline; no model calls | `./inkbot.sh start demo` |
+| `chatgpt` | OpenAI, using an eligible ChatGPT plan | [Sign in through InkBot](manual.md#use-your-chatgpt-plan), then `./inkbot.sh start chatgpt` to reconnect |
+| `live` | Anthropic Claude API | [Set up the Claude key](manual.md#switch-to-live-claude), then `./inkbot.sh start live` |
+| `openai` | OpenAI API at `https://api.openai.com/v1` | `./inkbot.sh configure openai`, then `./inkbot.sh start openai` |
+| `openrouter` | OpenRouter at `https://openrouter.ai/api/v1` | `./inkbot.sh configure openrouter`, then `./inkbot.sh start openrouter` |
+| `custom` | An OpenAI-compatible server you explicitly trust | `./inkbot.sh configure custom`, then `./inkbot.sh start custom` |
 
 **OpenAI API billing is separate from your ChatGPT plan.** OpenRouter can route data to other model providers. Check the service's costs, routing, retention and privacy settings. InkBot uses just one mode at a time; it never substitutes another provider, key or plan authorization.
 
@@ -58,7 +58,7 @@ Run `start` again after edits or a reboot; you don't need to re-enter the key. `
 - **HTTP is unencrypted.** An observer on the network path can read or change notebook data, conversation history, responses and any server key. The SSH session used to configure InkBot does **not** protect a separate HTTP connection. Only use HTTP on a trusted, protected route. You must check **Allow unencrypted HTTP** in the browser or type `YES` at the terminal prompt to opt in.
 - HTTP requires a numeric loopback, private LAN, IPv6 unique-local or Tailscale-range address. Examples: `http://192.168.1.25:11434/v1`, `http://100.64.0.5:1234/v1`, `http://[::1]:8080/v1`. Loopback means the **tablet**, not your computer. An address in `100.64.0.0/10` alone does not establish a Tailscale connection. HTTP hostnames and public IPs are refused. Don't expose a local model server to the internet.
 
-A custom server need not be local and can log or forward data. As with other live modes, messages can include recent history, ink and available title, page and position. When enabled, document tools can share the logical notebook path and return excerpts on demand. Broader library search and saved-page images need separate permission for that question. Tool rounds can cause multiple billable model requests. Review [what leaves the tablet](../README.md#using-the-panel-and-what-leaves-the-tablet) before using sensitive material.
+A custom server need not be local and can log or forward data. As with other live modes, messages can include recent history, ink and available title, page and position. When enabled, document tools can share the logical notebook path and return excerpts on demand. Broader library search and saved-page images need separate permission for that question. Tool rounds can cause multiple billable model requests. Review [what leaves the tablet](manual.md#using-the-panel-and-what-leaves-the-tablet) before using sensitive material.
 
 ## Private files and offline validation
 

@@ -1,10 +1,10 @@
 # Packaging InkBot for Vellum
 
-`inkbot/VELBUILD` is a standalone recipe for **0.5.0-r0**. It is not a catalog listing. See the [tablet guide](../README.md) for precautions, supported firmware, migration, activation and removal. The APK is for Vellum on reMarkable, **not Android**.
+`inkbot/VELBUILD` is a standalone recipe for **0.5.0-r0**. It is not a catalog listing. See the [tablet guide](../docs/manual.md#before-installing-on-a-tablet) for precautions, supported firmware, migration, activation and removal. The APK is for Vellum on reMarkable, **not Android**.
 
 Both APKs include `DocumentAccess.qml` and the `inkbot-pdf` helper. The helper uses the tablet's existing `/usr/lib/libpdfium.so` at runtime. No PDFium library, model, document or account settings are bundled. A missing or incompatible library makes PDF extraction unavailable; it does not trigger an upload of the file.
 
-Both APKs also include the `RmShot.qml` client, **not** the screenshot plugins. Text and ink work without them. **View unavailable** is expected by default. The [optional image review](../README.md#optional-paper-pro-page-images) requires separately installed, verified extensions and a specific Paper Pro 3.27.1.0 portrait layout. Don't overwrite package-managed XOVI files to enable it.
+Both APKs also include the `RmShot.qml` client, **not** the screenshot plugins. Text and ink work without them. **View unavailable** is expected by default. The [optional image review](../docs/manual.md#optional-paper-pro-page-images) requires separately installed, verified extensions and a specific Paper Pro 3.27.1.0 portrait layout. Don't overwrite package-managed XOVI files to enable it.
 
 ## Build locally
 
@@ -85,7 +85,7 @@ If interrupted, check the trust directory before removing the staging files. Nev
 cd /home/root && rmdir inkbot-stage
 ```
 
-Follow the [tablet guide](../README.md) to check the hashtable and explicitly select `start demo`. To connect an eligible ChatGPT plan, follow the [browser sign-in steps](../README.md#use-your-chatgpt-plan). For OpenAI API billing, OpenRouter or your own server, use [provider profiles](../docs/providers.md). `vellum del inkbot` keeps local authorization, the Claude key and saved profiles. `vellum purge inkbot` also removes their recognized local files, but cannot revoke remote access. Before uninstalling, run `/home/root/inkbot/inkbot.sh logout` to revoke the ChatGPT grant and revoke any unused API keys with their issuers.
+Follow the [tablet guide](../docs/manual.md#a-vellum-or-remanager-locally-signed-package) to check the hashtable and explicitly select `start demo`. To connect an eligible ChatGPT plan, follow the [browser sign-in steps](../docs/manual.md#use-your-chatgpt-plan). For OpenAI API billing, OpenRouter or your own server, use [provider profiles](../docs/providers.md). `vellum del inkbot` keeps local authorization, the Claude key and saved profiles. `vellum purge inkbot` also removes their recognized local files, but cannot revoke remote access. Before uninstalling, run `/home/root/inkbot/inkbot.sh logout` to revoke the ChatGPT grant and revoke any unused API keys with their issuers.
 
 ## Verify or update the recipe
 

@@ -1,6 +1,6 @@
 # Paper Pro emulator smoke test
 
-This is an optional firmware-level check for InkBot developers. For a quick check without firmware, use the [desktop preview](../../README.md#try-it-on-a-computer) or `make integration` instead. This workflow is separate from installation on a tablet.
+This is an optional firmware-level check for InkBot developers. For a quick check without firmware, use the [desktop preview](../../docs/manual.md#try-it-on-a-computer) or `make integration` instead. This workflow is separate from installation on a tablet.
 
 ## Scope and inputs
 
@@ -47,7 +47,7 @@ tests/rmemu/run.sh smoke "$work" --stock
 
 ## Optional image review scenario
 
-Finish the base run and [stop it](#evidence-and-cleanup) first. In a **new** workspace, with the same archive, request the [separate rm-shot v1.2.0 and XOVI v19 builds](../../README.md#optional-paper-pro-page-images) inside the emulator. Only this mode adds those extensions, a private `/run` tmpfs and a read-only synthetic model fixture, not host devices. It requires the verified 1404×1872 portrait UI, not a full 1620×2160 layout.
+Finish the base run and [stop it](#evidence-and-cleanup) first. In a **new** workspace, with the same archive, request the [separate rm-shot v1.2.0 and XOVI v19 builds](../../docs/manual.md#optional-paper-pro-page-images) inside the emulator. Only this mode adds those extensions, a private `/run` tmpfs and a read-only synthetic model fixture, not host devices. It requires the verified 1404×1872 portrait UI, not a full 1620×2160 layout.
 
 ```sh
 work=$(mktemp -d)

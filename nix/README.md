@@ -33,13 +33,13 @@ Both ARM outputs contain the static Linux bridge `bin/inkbot`, a small `bin/inkb
 
 These are build outputs, not installers. For manual installation, only `.#bundle` is needed. It produces a reproducible `inkbot.tar.gz` with the same file layout as `make package` and no Nix runtime dependency. It is not a Vellum APK.
 
-Read the [backup, Developer Mode and firmware prerequisites](../README.md#before-installing-on-a-tablet) first. Follow the [manual archive instructions](../README.md#b-manual-archive), substituting `result-bundle/inkbot.tar.gz` for `dist/inkbot.tar.gz` in the `scp` command. No `make package` step is needed.
+Read the [backup, Developer Mode and firmware prerequisites](../docs/manual.md#before-installing-on-a-tablet) first. Follow the [manual archive instructions](../docs/manual.md#b-manual-archive), substituting `result-bundle/inkbot.tar.gz` for `dist/inkbot.tar.gz` in the `scp` command. No `make package` step is needed.
 
 ## Home Manager on a reNix tablet
 
-This example is for **Paper Pro and Paper Pro Move** running stock reMarkable OS with [reNix](https://github.com/cyprienruffino/reNix) already set up for `root` in `/home/root`. It does not cover full NixOS or other tablet models. Follow the [tablet precautions](../README.md#before-installing-on-a-tablet): back up first, keep USB SSH recovery access, and check `IMG_VERSION` (3.24–3.30) and XOVI compatibility. This setup has not been tested on hardware.
+This example is for **Paper Pro and Paper Pro Move** running stock reMarkable OS with [reNix](https://github.com/cyprienruffino/reNix) already set up for `root` in `/home/root`. It does not cover full NixOS or other tablet models. Follow the [tablet precautions](../docs/manual.md#before-installing-on-a-tablet): back up first, keep USB SSH recovery access, and check `IMG_VERSION` (3.24–3.30) and XOVI compatibility. This setup has not been tested on hardware.
 
-Use **one owner** for the app and for XOVI. Stop and [uninstall manual or Vellum copies](../README.md#stop-roll-back-or-uninstall) and [earlier app names](../README.md#migrating-from-rm-agent-or-inkcolumn) first. Don't add InkBot via `remarkable.vellum.packages` as well. Resolve conflicting files or links through their original installer, not by forcing a Home Manager switch.
+Use **one owner** for the app and for XOVI. Stop and [uninstall manual or Vellum copies](../docs/manual.md#stop-roll-back-or-uninstall) and [earlier app names](../docs/manual.md#migrating-from-rm-agent-or-inkcolumn) first. Don't add InkBot via `remarkable.vellum.packages` as well. Resolve conflicting files or links through their original installer, not by forcing a Home Manager switch.
 
 ### Configure the offline demo
 
@@ -95,7 +95,7 @@ Check for `"ok":true` and `"demo":true` **before** running `~/xovi/start` to loa
 
 ### Live Claude and runtime keys
 
-Read [what is sent](../README.md#using-the-panel-and-what-leaves-the-tablet) and check [Anthropic billing and network requirements](../README.md#switch-to-live-claude). **Do not use the manual install's `.env` file or `inkbot.sh` commands.** Clear the demo chat, save documents, then run `~/xovi/stock` and `~/inkbot/inkbotctl stop`.
+Read [what is sent](../docs/manual.md#using-the-panel-and-what-leaves-the-tablet) and check [Anthropic billing and network requirements](../docs/manual.md#switch-to-live-claude). **Do not use the manual install's `.env` file or `inkbot.sh` commands.** Clear the demo chat, save documents, then run `~/xovi/stock` and `~/inkbot/inkbotctl stop`.
 
 Provision **only the raw API key** on one line, without a variable name, quotes or spaces. `apiKeyFile` must name a regular file on the tablet owned by root, mode `0400` or `0600`. The launcher rejects a symlink, even if its target has the right permissions. If your secret manager normally creates symlinks, configure it to write a private file directly instead. For example, for a regular file at `/run/secrets/anthropic`, replace the `apiKeyFile` line above with:
 
@@ -105,7 +105,7 @@ apiKeyFile = "/run/secrets/anthropic";
 
 Only the **quoted absolute filename** goes into Nix. Keep the key outside the flake and Nix store. Never use a Nix path literal, interpolation, `builtins.readFile`, `home.file` or a command-line key. A file under `/run` must be provisioned again after reboot. The launcher reads it at runtime, not during evaluation, build or activation. Root can inspect the running process environment.
 
-`anthropic` is the only provider in the **Home Manager module**. The browser-based [ChatGPT plan setup](../README.md#use-your-chatgpt-plan) and saved [provider profiles](../docs/providers.md) are for manual or Vellum installations, not this module. `claude-sonnet-4-6` is the default; use an accessible vision-capable Claude model. Switch again, start the bridge, verify `"demo":false` and then start XOVI as above. An invalid key file blocks startup rather than selecting demo mode. Health reports the mode, not whether Anthropic accepts the key. To return to demo, set `apiKeyFile = null;` and repeat the switch and start sequence.
+`anthropic` is the only provider in the **Home Manager module**. The browser-based [ChatGPT plan setup](../docs/manual.md#use-your-chatgpt-plan) and saved [provider profiles](../docs/providers.md) are for manual or Vellum installations, not this module. `claude-sonnet-4-6` is the default; use an accessible vision-capable Claude model. Switch again, start the bridge, verify `"demo":false` and then start XOVI as above. An invalid key file blocks startup rather than selecting demo mode. Health reports the mode, not whether Anthropic accepts the key. To return to demo, set `apiKeyFile = null;` and repeat the switch and start sequence.
 
 ### Update or remove
 
