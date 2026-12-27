@@ -34,6 +34,7 @@ type bridge struct {
 	views       *viewServer
 	updates     *updateManager
 	history     *historyStore
+	access      documentSettings
 	web         webSettings
 	search      webLookup // only real startup installs the network transport
 }
@@ -53,6 +54,19 @@ func (b *bridge) provider() string {
 		return b.completions.profile.Provider
 	}
 	return "anthropic"
+}
+
+// Report the actual running model, not an on-disk replacement or a catalog
+// guess. A manually configured credential or URL is not a public model ID.
+func (b *bridge) runningOpenRouterModel() string {
+	if b.provider() != "openrouter" {
+		return ""
+	}
+	p := b.completions.profile
+	if !validOpenRouterID(p.Model) || (p.APIKey != "" && strings.Contains(p.Model, p.APIKey)) {
+		return ""
+	}
+	return p.Model
 }
 
 func (b *bridge) libraryRoot() string {
@@ -187,8 +201,18 @@ func (b *bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if b.views.available() {
 			health["rmShot"] = true
 		}
+		v := r.Header.Values("X-InkBot-Access")
+		access := len(v) == 1 && v[0] == "1"
+		if access {
+			if id := b.runningOpenRouterModel(); id != "" {
+				health["openRouterModel"] = id
+			}
+		}
 		if root := b.libraryRoot(); root != "" && documentLibraryAvailable(root) {
 			health["documents"] = true
+			if access {
+				health["documentAccess"] = b.access.current()
+			}
 			if v := r.Header.Values("X-InkBot-Actions"); len(v) == 1 && v[0] == "1" {
 				health["documentActions"] = true
 			}
@@ -196,6 +220,8 @@ func (b *bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, health)
 	case "/v1/view/reserve", "/v1/view/claim", "/v1/view/discard":
 		b.views.serve(w, r)
+	case "/v1/document-access":
+		b.serveDocumentAccess(w, r)
 	case "/v1/web":
 		b.serveWeb(w, r)
 	case "/v1/history":
@@ -295,16 +321,28 @@ func (b *bridge) chat(w http.ResponseWriter, r *http.Request) {
 	var docs *documentTools
 	if req := chat.Documents; req != nil {
 		root := b.libraryRoot()
-		if req.Selection && (root == "" || chat.PageImage != nil) {
+		if req.Selection && (root == "" || chat.PageImage != nil || req.Library) {
 			fail(w, http.StatusBadRequest, errSelection.Error())
 			return
 		}
 		if root != "" {
+			// The request can narrow but never widen the saved choices. Do
+			// this before resolving the document or contacting a provider.
+			if !b.access.current().allows(req) {
+				fail(w, http.StatusForbidden, "Document access changed. Review Document access before sending again.")
+				return
+			}
 			docs, err = newDocumentTools(ctx, root, req, chat.Context)
 			if err != nil {
 				fail(w, http.StatusBadRequest, err.Error())
 				return
 			}
+		}
+		// Never fall back to a library-wide search when the open item is
+		// unavailable. Older callers can still explicitly request library only.
+		if req.RequireCurrent && (docs == nil || docs.refs["current"].id == "" || docs.refs["current"].id == "00000000-0000-0000-0000-000000000000") {
+			fail(w, http.StatusBadRequest, "Cannot verify the open document. Save and reopen it or turn off Document access.")
+			return
 		}
 	}
 	references, err := chat.references(docs.location())

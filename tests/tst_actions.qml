@@ -64,10 +64,65 @@ Item {
                 skip("Run via TestActionsPanel")
             const book = fixture()
             verify(book.token === token, "Not the expected fixture")
-            if (book.phase === "selection")
-                selectionAndCitation(book)
-            else
+            if (!book.id) {
                 webPreference(book.phase)
+                return
+            }
+            scene.document = {id: book.id, visibleName: "Stencil", pageCount: book.pages.length,
+                              idForPage: n => book.pages[n], pageForId: key => book.pages.indexOf(key)}
+            chat.opened = true
+            if (book.phase === "selection")
+                selectionAndCitation()
+            else
+                documentPreferences(book)
+        }
+
+        function setPermission(name, enabled) {
+            compare(control(name).selected, !enabled)
+            tap(name)
+            control("accessDone") // Wait for the server to acknowledge each save.
+            compare(control(name).selected, enabled)
+        }
+
+        function documentPreferences(book) {
+            const phase = book.phase
+            if (phase === "defaults" || phase === "noText" || phase === "plain") {
+                control("modelButton") // The status text is visible even before health returns.
+                tap(phase === "defaults" ? "providerStatus" : "modelButton")
+                compare(control("modelId").text, book.model)
+                tap("modelBack")
+                verify(control("providerStatus").text.includes("OpenRouter"))
+                if (phase === "plain") {
+                    verify(!chat.documentsAvailable && !findChild(chat, "documentAccess").visible)
+                    chat.draft = "Plain question"
+                    submit(2)
+                    return
+                }
+            }
+            tap("documentAccess")
+            compare(control("savedText").selected, phase !== "noText")
+            if (phase !== "noText") {
+                compare(control("searchLibrary").selected, phase === "defaults" || phase === "noImages")
+                compare(control("savedImages").selected, phase === "defaults" || phase === "noLibrary")
+            }
+            tap("accessDone")
+            compare(fixture().chats, 0)
+            chat.draft = "Find an acorn"
+            submit(2)
+            if (phase === "recorder" || phase === "noLibrary")
+                return
+            tap("documentAccess")
+            if (phase === "defaults") {
+                setPermission("savedImages", false)
+            } else if (phase === "noImages") {
+                setPermission("searchLibrary", false)
+                setPermission("savedImages", true)
+                setPermission("savedText", false)
+            } else {
+                setPermission("savedText", true)
+                verify(!control("searchLibrary").selected && control("savedImages").selected)
+            }
+            tap("accessDone")
         }
 
         function webPreference(phase) {
@@ -96,10 +151,7 @@ Item {
             submit(4)
         }
 
-        function selectionAndCitation(book) {
-            scene.document = {id: book.id, visibleName: "Stencil", pageCount: book.pages.length,
-                              idForPage: n => book.pages[n], pageForId: key => book.pages.indexOf(key)}
-            chat.opened = true
+        function selectionAndCitation() {
             tap("circle")
             const surface = control("selectionSurface")
             mousePress(surface, 100, 170)

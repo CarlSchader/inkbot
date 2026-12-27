@@ -14,6 +14,7 @@ import (
 	"net/http"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync/atomic"
 	"testing"
@@ -65,6 +66,7 @@ func actionReply(text string) *http.Response {
 func TestActionsPanel(t *testing.T) {
 	t.Run("selection", testSelectionPanel)
 	t.Run("web", testWebPanel)
+	t.Run("access", testAccessPanel)
 }
 
 func testSelectionPanel(t *testing.T) {
@@ -96,9 +98,10 @@ func testSelectionPanel(t *testing.T) {
 				t.Error("tool response did not contain only the selected handwriting")
 			}
 		case 3:
+			// Ordinary document tools are back on, but not the selected image.
 			if len(m) != 4 || string(m[2].Content) != `"Selected stroke"` || !bytes.Contains(m[3].Content, []byte("FOLLOW_UP")) ||
-				images != 0 || strings.Contains(wire, `"image"`) || strings.Contains(wire, "Stencil · page") {
-				t.Error("follow-up lost the reply or replayed the image, grant or citation")
+				images != 0 || !strings.Contains(wire, "search_documents") || strings.Contains(wire, "Stencil · page") {
+				t.Error("follow-up lost the conversation or reused the crop, scope or citation")
 			}
 		default:
 			t.Error("unexpected model call")
@@ -184,6 +187,79 @@ func testWebPanel(t *testing.T) {
 	}
 }
 
+// Each phase starts a fresh Qt process and bridge with the same private HOME.
+// A real document search distinguishes a library grant from current-file-only:
+// both advertise search_documents, but only one can find the other notebook.
+func testAccessPanel(t *testing.T) {
+	home := actionHome(t)
+	t.Setenv("HOME", home)
+	root := filepath.Join(home, defaultLibraryRoot)
+	for _, id := range []string{fixtureUUID(10), fixtureUUID(11)} {
+		docNotebook(t, root, id, "", "Stencil", "", "Current")
+	}
+	docNotebook(t, root, fixtureUUID(12), "", "Forest", "Acorn OTHER_NOTE")
+	pages := []string{fixtureUUID(10000), fixtureUUID(10001)} // docNotebook page keys
+	const active, next = "vendor/long-running-model-id:free", "openrouter/auto"
+	save := func(model string) {
+		t.Helper()
+		if err := saveProviderProfile("openrouter", providerSettings{Model: model, APIKey: "PRIVATE_CREDENTIAL", Tools: true}); err != nil {
+			t.Fatal(err)
+		}
+	}
+	save(active)
+	for _, step := range []struct {
+		phase, provider, model string
+		text, library, images  bool
+	}{
+		{"recorder", "custom", "test", true, false, false},
+		{"defaults", "openrouter", active, true, true, true},
+		{"noImages", "custom", "test", true, true, false},
+		{"noText", "openrouter", next, false, false, false},
+		{"noLibrary", "custom", "test", true, false, true},
+		{"plain", "openrouter", next, false, false, false},
+	} {
+		t.Log("Qt access phase:", step.phase)
+		var calls atomic.Int32
+		b := streamBridge(t, step.provider, func(r *http.Request) (*http.Response, error) {
+			data, err := io.ReadAll(r.Body)
+			wire, n := string(data), calls.Add(1)
+			if err != nil || r.Method != "POST" || !strings.HasSuffix(r.URL.Path, "/chat/completions") ||
+				!strings.Contains(wire, `"model":"`+step.model+`"`) || historyLeak.Match(data) || strings.Contains(wire, pagePrefix) ||
+				strings.Contains(wire, `"name":"search_documents"`) != step.text || strings.Contains(wire, `"image":{`) != step.images ||
+				strings.Contains(wire, "OTHER_NOTE") != (step.library && n == 2) {
+				t.Errorf("%s call %d: wrong model, permissions or notebook disclosure", step.phase, n)
+			}
+			if n == 1 && step.text {
+				call := `{"choices":[{"finish_reason":"tool_calls","delta":{"tool_calls":[{"index":0,"type":"function","id":"probe","function":{"name":"search_documents","arguments":"{\"query\":\"acorn\"}"}}]}}]}`
+				return testPlanResponse(200, responsesData(call)+completionDone), nil
+			}
+			return actionReply("Done"), nil
+		})
+		b.session = randomHex(16)
+		id := fixtureUUID(10)
+		if step.provider == "openrouter" {
+			id = fixtureUUID(11)
+			profile, err := loadProviderProfile("openrouter")
+			if err != nil {
+				t.Fatal(err)
+			}
+			b.completions.profile = profile
+			if step.phase == "defaults" {
+				save(next) // the running model must not follow a later save
+			}
+		}
+		b.completions.profile.Tools = step.phase != "plain"
+		chats := runActionsPanel(t, b, step.phase, id, pages)
+		want := int32(1)
+		if step.text {
+			want++ // the requested search returned to the model
+		}
+		if chats != 1 || calls.Load() != want {
+			t.Fatal("unexpected submission or tool request count")
+		}
+	}
+}
+
 // Bind before opening Qt. The per-process nonce is checked before the
 // overlay sends anything, even if this file is accidentally run standalone.
 func runActionsPanel(t *testing.T, b *bridge, phase, id string, pages []string) int32 {
@@ -198,8 +274,15 @@ func runActionsPanel(t *testing.T, b *bridge, phase, id string, pages []string) 
 		switch r.URL.Path {
 		case "/fixture":
 			w.Header().Set("Cache-Control", "no-store")
-			writeJSON(w, 200, map[string]any{"token": nonce, "phase": phase, "id": id, "pages": pages, "chats": chats.Load()})
+			writeJSON(w, 200, map[string]any{"token": nonce, "phase": phase, "id": id, "pages": pages,
+				"chats": chats.Load(), "model": b.completions.profile.Model})
 			return
+		case "/health":
+			if phase == "recorder" {
+				// The recorder probes only for cancellation, not broad grants.
+				r.Header.Del("X-InkBot-Access")
+				r.Header.Del("X-InkBot-Actions")
+			}
 		case "/v1/chat":
 			chats.Add(1)
 		}

@@ -1,7 +1,8 @@
 import QtQuick 2.15
 
-// Settings for the next request. Only the user's decision to disable saved
-// text survives a turn; neither wider permission is stored in chat history.
+// A capable bridge stores ordinary saved-document choices across chats.
+// Older bridges keep the two wider grants for one question only. A crop
+// is always a separate one-question choice, never a stored page grant.
 Item {
     id: access
     property int em: 20
@@ -11,7 +12,7 @@ Item {
     property var makeRequest
     readonly property alias history: memory
     readonly property alias web: webPanel
-    property bool canChangeWeb: false
+    property bool canChangeSettings: false
     signal historyLoaded(var messages)
     signal historyErased(bool clearDraft)
     signal staleSession()
@@ -23,11 +24,17 @@ Item {
     property bool selectionOnly: false
     property bool hasSelection: false
     property bool selectionImages: false
-    readonly property bool expanded: library || images || selectionImages
+    readonly property bool persistent: !!preferenceSession
+    readonly property bool useText: textEnabled && (!persistent || (hasDocument && !blocked))
+    readonly property bool expanded: selectionOnly ? selectionImages : useText && (library || images)
     readonly property int gap: Math.round(em * 0.5)
     readonly property int buttonHeight: Math.round(em * 2.25)
-    readonly property string summary: !textEnabled ? "Saved text off" :
+    readonly property string summary: persistent && invalid ? "Access unavailable" :
+        persistent && unconfirmed ? "Off · retry save" : !textEnabled ? "Saved text off" :
         selectionOnly ? (!hasSelection ? "Circle again" : selectionImages ? "Box + image · once" : "Box · text only") :
+        persistent ? (!hasDocument ? "No saved file" :
+                      library ? (images ? "Library text + 1 page image" : "Library text") :
+                      images ? "File text + 1 page image" : "This file’s text") :
         library && images ? "Library + image · once" :
         library ? "Library text · once" :
         images ? "Document + image · once" :
@@ -38,15 +45,131 @@ Item {
     property int grantRevision: 0
     property var readScope: null
 
+    property string preferenceSession: ""
+    property var preferences: null
+    property var savingRequest: null
+    property bool invalid: false
+    property bool unconfirmed: false
+    readonly property bool saving: savingRequest !== null
+    readonly property bool blocked: invalid || unconfirmed
+    readonly property bool adjustable: canChangeSettings && !saving && (!persistent || !blocked)
+    readonly property var allOff: ({text: false, library: false, images: false})
+
+    function validChoices(value) {
+        return !!value && Object.keys(value).length === 3 && typeof value.text === "boolean"
+            && typeof value.library === "boolean" && typeof value.images === "boolean"
+    }
+
+    function applyChoices(value) {
+        preferences = value
+        textEnabled = value.text
+        library = value.library
+        images = value.images
+    }
+
+    function identify(info) {
+        const available = info.documents === true && !info.demo
+        const value = info.documentAccess
+        if (!available || (value === undefined && info.session !== preferenceSession)) {
+            if (persistent) {
+                preferenceSession = ""
+                invalid = false
+                library = images = false
+            }
+            return // No opt-in handshake: retain legacy grants and wire shape.
+        }
+        preferenceSession = info.session
+        invalid = !validChoices(value)
+        if (invalid || unconfirmed) {
+            applyChoices(allOff)
+            return
+        }
+        // A stale check cannot re-enable a previously disabled capability.
+        // Only an acknowledged local toggle can lift one of these limits.
+        const last = preferences || {text: true, library: true, images: true}
+        applyChoices({text: textEnabled && last.text && value.text,
+                      library: last.library && value.library, images: last.images && value.images})
+    }
+
+    function detachSave() {
+        saveTimeout.stop()
+        const xhr = savingRequest
+        savingRequest = null
+        if (xhr && xhr.readyState !== XMLHttpRequest.DONE)
+            xhr.abort()
+    }
+
+    function saveFailed() {
+        detachSave()
+        unconfirmed = true
+        applyChoices(allOff)
+    }
+
+    function change(field) {
+        if (!editing || !adjustable)
+            return
+        if (!persistent) {
+            if (field === "text") textEnabled = !textEnabled
+            else if (field === "library") library = !library
+            else images = !images
+            return
+        }
+        const next = {text: textEnabled, library: library, images: images}
+        next[field] = !next[field]
+        save(next, field)
+    }
+
+    // Name the one switch the user changed, so the bridge can compare the
+    // previous state and reject an update from a stale panel.
+    function save(next, field) {
+        if (!editing || !persistent || !canChangeSettings || invalid || saving || (unconfirmed && field !== "off"))
+            return
+        const owner = preferenceSession
+        const xhr = makeRequest()
+        savingRequest = xhr
+        saveTimeout.restart()
+        xhr.onreadystatechange = function() {
+            if (xhr !== savingRequest || xhr.readyState !== XMLHttpRequest.DONE)
+                return
+            let result = null
+            if (xhr.status === 200) {
+                try { result = JSON.parse(xhr.responseText) } catch (e) { /* fail closed */ }
+            }
+            if (owner !== preferenceSession || !validChoices(result) || result.text !== next.text
+                    || result.library !== next.library || result.images !== next.images) {
+                saveFailed()
+                if (xhr.status === 409)
+                    staleSession()
+                return
+            }
+            detachSave()
+            unconfirmed = false
+            applyChoices(next)
+        }
+        try {
+            xhr.open("POST", "http://127.0.0.1:47831/v1/document-access")
+            xhr.setRequestHeader("Content-Type", "application/json")
+            xhr.send(JSON.stringify({session: owner, field: field, text: next.text, library: next.library, images: next.images}))
+        } catch (e) { saveFailed() }
+    }
+
+    Component.onDestruction: detachSave()
+    Timer {
+        id: saveTimeout
+        interval: 5000
+        onTriggered: if (access.saving) access.saveFailed()
+    }
+
     function resetGrants() {
         ++grantRevision
-        library = false
-        images = false
+        if (saving) saveFailed()
+        if (!persistent) library = images = false
         selectionImages = false
         editing = false
         choosing = false
     }
 
+    onPreferenceSessionChanged: ++grantRevision
     onEditingChanged: ++grantRevision
     onImagesChanged: ++grantRevision
     onSelectionImagesChanged: ++grantRevision
@@ -54,8 +177,7 @@ Item {
     onTextEnabledChanged: {
         ++grantRevision
         if (!textEnabled) {
-            library = false
-            images = false
+            if (!persistent) library = images = false
             selectionImages = false
         }
     }
@@ -65,7 +187,7 @@ Item {
     }
     onLibraryChanged: {
         ++grantRevision
-        images = false // A wider scope always needs a fresh image grant.
+        if (!persistent) images = false // Legacy one-use image grants must not widen.
     }
 
     Text {
@@ -83,7 +205,8 @@ Item {
         anchors.right: parent.right
         width: Math.round(access.em * 4.4)
         height: access.buttonHeight
-        text: "Done"
+        text: access.saving ? "Saving…" : "Done"
+        enabled: !access.saving
         selected: true
         onClicked: access.editing = false
     }
@@ -101,6 +224,29 @@ Item {
             width: parent.width
             spacing: access.gap
             Text {
+                objectName: "accessNotice"
+                visible: access.persistent
+                width: parent.width
+                text: access.invalid ? "Saved tools are off. Reopen InkBot to verify document access." :
+                      access.unconfirmed ? "Could not confirm the change. Saved tools are off here. Save all off, then choose what to allow." :
+                      access.selectionOnly ? "Saved text applies across chats and providers. Crop image is for this question only." :
+                      "Changes save across chats and providers on this tablet. Saved text off pauses both options below."
+                font.pixelSize: Math.round(access.em * 0.9)
+                font.weight: Font.DemiBold
+                wrapMode: Text.WordWrap
+            }
+            KeyButton {
+                objectName: "accessRetry"
+                pressScope: access.readScope
+                visible: access.persistent && access.unconfirmed && !access.invalid
+                enabled: access.canChangeSettings
+                width: parent.width
+                height: access.buttonHeight
+                selected: true
+                text: "Save all off"
+                onClicked: access.save(access.allOff, "off")
+            }
+            Text {
                 width: parent.width
                 text: "Questions go to " + access.assistant + ". The title, page and position are included when available."
                 textFormat: Text.PlainText
@@ -114,19 +260,21 @@ Item {
                 height: access.buttonHeight
                 text: access.textEnabled ? "Saved text: On" : "Saved text: Off"
                 selected: access.textEnabled
-                onClicked: access.textEnabled = !access.textEnabled
+                enabled: access.adjustable
+                onClicked: access.change("text")
             }
             Text {
                 width: parent.width
                 text: access.selectionOnly ?
                       "Include the library path and allow access only to the box on this saved page. No other pages, library search or attached view. Turning this off clears the box." :
-                      "Include the library path and let the model request text from this saved document, including other pages. Off blocks saved-document tools, not local chat history."
+                      "Include the library path and let the AI request text from this saved file, including other pages. Off blocks saved tools, not Web or chat history."
                 font.pixelSize: Math.round(access.em * 0.9)
                 wrapMode: Text.WordWrap
             }
             Text {
                 topPadding: access.gap
-                text: "THIS QUESTION ONLY"
+                text: !access.persistent || access.selectionOnly ? "THIS QUESTION ONLY" :
+                      access.textEnabled ? "ON REQUEST" : "PAUSED · CHOICES REMEMBERED"
                 font.pixelSize: Math.round(access.em * 0.8)
                 font.weight: Font.DemiBold
                 font.letterSpacing: access.em * 0.06
@@ -139,7 +287,7 @@ Item {
                 height: access.buttonHeight
                 text: access.selectionImages ? "Crop image: On" : "Crop image: Off"
                 selected: access.selectionImages
-                enabled: access.textEnabled && access.hasSelection
+                enabled: access.adjustable && access.useText && access.hasSelection
                 onClicked: access.selectionImages = !access.selectionImages
             }
             Text {
@@ -157,8 +305,8 @@ Item {
                 height: access.buttonHeight
                 text: access.library ? "Search library: On" : "Search library: Off"
                 selected: access.library
-                enabled: access.textEnabled && !access.selectionOnly
-                onClicked: access.library = !access.library
+                enabled: access.adjustable && !access.selectionOnly && (access.persistent || access.textEnabled)
+                onClicked: access.change("library")
             }
             Text {
                 visible: !access.selectionOnly
@@ -175,15 +323,16 @@ Item {
                 height: access.buttonHeight
                 text: access.images ? "Saved images: On" : "Saved images: Off"
                 selected: access.images
-                enabled: access.textEnabled && !access.selectionOnly && (access.hasDocument || access.library)
-                onClicked: access.images = !access.images
+                enabled: access.adjustable && !access.selectionOnly && (access.persistent ||
+                         (access.textEnabled && (access.hasDocument || access.library)))
+                onClicked: access.change("images")
             }
             Text {
                 visible: !access.selectionOnly
                 width: parent.width
-                text: (access.library ? "Share images of one page from this document or a library match." :
-                                        "Share images of one page from this document.") +
-                      " Includes scans or handwriting. No preview. Separate from Attach view."
+                text: (access.library ? "Allow images of one saved page per question, including library matches." :
+                                        "Allow images of one page from this file per question.") +
+                      " Includes scans or handwriting. No preview. Separate from Attach view and Crop image."
                 font.pixelSize: Math.round(access.em * 0.9)
                 wrapMode: Text.WordWrap
             }
@@ -243,7 +392,7 @@ Item {
         }
 
         function save(enable) {
-            if (!editing || !available || !access.canChangeWeb || pending)
+            if (!editing || !available || !access.canChangeSettings || pending)
                 return
             requestedOn = enable
             allowed = false
@@ -334,7 +483,7 @@ Item {
                 text: webPanel.pending ? "Saving…" :
                       webPanel.unconfirmed ? (webPanel.requestedOn ? "Retry turning on" : "Retry saving Off") :
                       webPanel.allowed ? "Turn off" : "Turn on"
-                enabled: access.canChangeWeb && webPanel.available
+                enabled: access.canChangeSettings && webPanel.available
                 selected: true
                 onClicked: webPanel.save(webPanel.unconfirmed ? webPanel.requestedOn : !webPanel.allowed)
             }

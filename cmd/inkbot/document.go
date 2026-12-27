@@ -23,6 +23,9 @@ type documentRequest struct {
 	Region      *documentRegion `json:"region,omitempty"`
 	Selection   bool            `json:"selection,omitempty"`
 	SourcePages bool            `json:"sourcePages,omitempty"`
+
+	// Durable defaults must not fall back to an unidentified library-only turn.
+	RequireCurrent bool `json:"requireCurrent,omitempty"`
 }
 
 type documentRegion struct {
@@ -36,6 +39,7 @@ func (r *documentRequest) UnmarshalJSON(raw []byte) error {
 	return readChatObject(json.NewDecoder(bytes.NewReader(raw)), map[string]any{
 		"id": &r.ID, "pageId": &r.PageID, "library": &r.Library, "images": &r.Images,
 		"region": &r.Region, "selection": &r.Selection, "sourcePages": &r.SourcePages,
+		"requireCurrent": &r.RequireCurrent,
 	})
 }
 

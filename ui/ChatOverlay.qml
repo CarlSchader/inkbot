@@ -33,6 +33,12 @@ Item {
     property var otherDraft: null
     // A conversation, including its unsent draft, belongs to one bridge instance.
     property string provider: ""
+    property string openRouterModel: ""
+    property bool showModel: false
+    onOpenRouterModelChanged: {
+        showModel = false
+        ++draftRevision
+    }
     property string session: ""
     property string bridgeState: "offline"
     property var healthRequest: null
@@ -63,10 +69,10 @@ Item {
     })
     readonly property string assistant: provider ? providers[provider].name : "InkBot"
     readonly property bool busy: preparing || request !== null || cancelRequest !== null || updates.installing
-                                 || history.pending || web.pending
+                                 || history.pending || web.pending || access.saving
     readonly property bool reviewingView: opened && preparing && !!pageContext.viewPreview
     readonly property bool composing: !reviewingView && !access.editing && !access.choosing && !updates.editing
-                                      && !history.editing && !web.editing
+                                      && !history.editing && !web.editing && !showModel
     // Reserve at most two drafts. If a failed turn is already parked, the
     // next submission can still be stopped without overwriting either draft.
     readonly property bool canEdit: !preparing && !changed && !(request && otherDraft)
@@ -75,7 +81,8 @@ Item {
     readonly property bool tooLong: utf8Length(draft) > 4096
     readonly property bool actionsAvailable: opened && !busy && !checking && !changed && !chatPanel.resizing
     readonly property bool selectionReady: !pageContext.selecting && (!needsSelection ||
-        (pageContext.hasSelection && documentActions && access.textEnabled && !access.library && !access.images && !attachView))
+        (pageContext.hasSelection && documentActions && access.useText && !attachView
+         && (access.persistent || (!access.library && !access.images))))
     readonly property bool sendAvailable: actionsAvailable && composing && selectionReady && !tooLong && (hasText || hasInk)
     readonly property bool penDown: ink.writing || pageContext.selectionContact
     readonly property bool canSend: sendAvailable && !penDown
@@ -126,8 +133,9 @@ Item {
             actionNote = "Circle needs saved document tools and a compatible bridge. Quick actions also work with typed text."
             return
         }
-        if (!access.textEnabled) {
-            actionNote = "To circle a passage, turn on Saved text in Document access."
+        if (!access.useText) {
+            actionNote = access.persistent && !access.hasDocument ? "Open a saved document to use Circle." :
+                         "To circle a passage, check Saved text in Document access."
             return
         }
         if (!pageContext.canSelect && !pageContext.hasSelection) {
@@ -217,6 +225,7 @@ Item {
         streamingAvailable = false
         documentActions = false
         provider = ""
+        openRouterModel = ""
         session = ""
         documentsAvailable = false
         bridgeState = "offline"
@@ -248,6 +257,7 @@ Item {
         if (key === conversationKey)
             return
         conversationKey = key
+        showModel = false
         // Do this synchronously even when the tab is hidden. Neither a late
         // model answer nor a previous visit's local write may reach this view.
         history.reset()
@@ -304,6 +314,7 @@ Item {
             xhr.open("GET", "http://127.0.0.1:47831/health")
             xhr.setRequestHeader("X-InkBot-History", "1")
             xhr.setRequestHeader("X-InkBot-Actions", "1")
+            xhr.setRequestHeader("X-InkBot-Access", "1")
             xhr.setRequestHeader("X-InkBot-Web", "1")
             if (preparing)
                 xhr.setRequestHeader("X-InkBot-Cancel", "1")
@@ -313,6 +324,18 @@ Item {
         } catch (error) {
             finishHealth(null)
         }
+    }
+
+    // Only the active bridge knows which OpenRouter model was started. No
+    // catalog fetch, saved profile read or interpretation of provider text.
+    function runningModel(info) {
+        const id = info.openRouterModel
+        if (info.provider !== "openrouter" || typeof id !== "string" || id.length > 256
+                || !/^[A-Za-z0-9_@./:+~-]+$/.test(id) || id.startsWith("~/")
+                || id.split("/").some(part => !/[A-Za-z0-9]/.test(part) || part.endsWith(":")
+                    || /^([.:]|sk[-_]|gh[pousr]_|github_pat_|https?:|file:|data:)/i.test(part)))
+            return ""
+        return id
     }
 
     function finishHealth(info, opening = false) {
@@ -325,6 +348,7 @@ Item {
                 || (info.requestId !== undefined && (typeof info.requestId !== "string" || !/^[0-9a-f]{32}$/.test(info.requestId)))
                 || typeof info.session !== "string" || !/^[0-9a-f]{32}$/.test(info.session)) {
             bridgeState = "offline"
+            openRouterModel = ""
             documentsAvailable = false
             documentActions = false
             web.identify(null)
@@ -350,11 +374,13 @@ Item {
         const wasOffline = bridgeState === "offline"
         const hadDocuments = documentsAvailable
         provider = info.provider
+        openRouterModel = runningModel(info)
         session = info.session
         bridgeState = "ready"
         streamingAvailable = !info.demo && info.streaming === true
         documentsAvailable = !info.demo && info.documents === true
         documentActions = documentsAvailable && info.documentActions === true
+        access.identify(info)
         web.identify(info)
         if (!preparing)
             updates.identify(info, opening)
@@ -372,6 +398,10 @@ Item {
                 }
                 history.activate(session, id, true)
             }
+        }
+        if (preparing && !wasOffline && submission && submission.model !== openRouterModel) {
+            fail("OpenRouter model changed. Nothing sent. Check the model and retry.")
+            return
         }
         if (preparing && !wasOffline && submission && submission.web !== web.allowed) {
             fail("Web access changed. Nothing sent. Review Web before retrying.")
@@ -398,6 +428,7 @@ Item {
         web.identify(null)
         historySupported = false
         bridgeState = "changed"
+        openRouterModel = ""
         documentsAvailable = false
         documentActions = false
         confirmClear = false
@@ -462,6 +493,7 @@ Item {
             if (disconnected && !changed) {
                 updates.reset()
                 bridgeState = "offline"
+                openRouterModel = ""
                 documentsAvailable = false
                 documentActions = false
                 web.identify(null)
@@ -544,9 +576,12 @@ Item {
     }
 
     function permissions() {
-        return {target: pageIdentity(), revision: access.grantRevision,
-                web: web.allowed, view: attachView, text: access.textEnabled, selection: needsSelection,
-                library: access.library, images: access.images, crop: access.selectionImages}
+        // The ordinary stored grants never widen a selected box, even when
+        // library and page images are both on. Unidentified files get none.
+        return {target: pageIdentity(), revision: access.grantRevision, model: openRouterModel,
+                web: web.allowed, view: attachView, text: access.useText, selection: needsSelection,
+                library: !needsSelection && access.library, images: !needsSelection && access.images,
+                crop: access.selectionImages, requireCurrent: access.persistent}
     }
 
     function consentCurrent() {
@@ -611,6 +646,13 @@ Item {
                     body.context = fields.context
                 if (fields && fields.documents) {
                     body.documents = fields.documents
+                    if (submission.requireCurrent) {
+                        if (!body.documents.id || body.documents.id !== documentId()) {
+                            fail("Saved document changed. Nothing sent.")
+                            return
+                        }
+                        body.documents.requireCurrent = true
+                    }
                     if (documentActions)
                         body.documents.sourcePages = true
                 } else if (access.expanded) {
@@ -627,7 +669,7 @@ Item {
     }
 
     function post(current, body, user, includeView) {
-        // Consume all grants when posting. A retry never reuses an image.
+        // Consume only the one-shot grants (legacy permissions, view and crop).
         resetAccess()
         attachView = false
         if (streamingAvailable)
@@ -872,6 +914,8 @@ Item {
             checkHealth(true)
         } else {
             tail = null
+            openRouterModel = ""
+            showModel = false
             focus = false
             cancelHealth()
             history.hide()
@@ -895,6 +939,11 @@ Item {
                 pageContext.clearSelection()
             return
         }
+        if (showModel) {
+            if (event.key === Qt.Key_Escape && !event.isAutoRepeat)
+                showModel = false
+            return
+        }
         if (web.editing) {
             if (event.key === Qt.Key_Escape && !event.isAutoRepeat && !web.pending)
                 web.hide()
@@ -915,7 +964,7 @@ Item {
             return
         }
         if (access.editing) {
-            if (event.key === Qt.Key_Escape)
+            if (event.key === Qt.Key_Escape && !access.saving)
                 access.resetGrants()
             return
         }
@@ -1188,7 +1237,7 @@ Item {
             anchors.fill: parent
             anchors.margins: chatPanel.margin
             visible: editing || choosing || history.editing || web.editing
-            canChangeWeb: chat.actionsAvailable && !chat.penDown
+            canChangeSettings: chat.actionsAvailable && !chat.penDown
             readScope: () => chat.inputScope()
             em: chat.em
             assistant: chat.assistant
@@ -1216,6 +1265,45 @@ Item {
                     chat.clearConversation()
                 else
                     chat.messages = []
+            }
+        }
+
+        Item {
+            visible: chat.showModel
+            anchors.fill: parent
+            anchors.margins: chatPanel.margin
+            Text {
+                height: chat.buttonHeight
+                verticalAlignment: Text.AlignVCenter
+                text: "OpenRouter"
+                font.pixelSize: Math.round(chat.em * 1.27)
+                font.weight: Font.DemiBold
+            }
+            KeyButton {
+                objectName: "modelBack"
+                anchors.right: parent.right
+                width: Math.round(chat.em * 4.4)
+                height: chat.buttonHeight
+                text: "Back"
+                onClicked: chat.showModel = false
+            }
+            Column {
+                width: parent.width
+                y: chat.buttonHeight + chat.gap * 3
+                spacing: chat.gap
+                Text {
+                    text: "Active model ID or alias"
+                    font.pixelSize: chat.em
+                    font.weight: Font.DemiBold
+                }
+                Text {
+                    objectName: "modelId"
+                    width: parent.width
+                    text: chat.openRouterModel
+                    textFormat: Text.PlainText
+                    wrapMode: Text.WrapAnywhere
+                    font.pixelSize: Math.round(chat.em * 1.1)
+                }
             }
         }
 
@@ -1447,9 +1535,31 @@ Item {
             y: divider.y + divider.height + chatPanel.rowGap
             width: chatPanel.innerWidth
             height: usageButton.height + (usageUrl.visible ? chat.gap + usageUrl.height : 0)
+            FontMetrics {
+                id: modelMetrics
+                font.pixelSize: providerLabel.minimumPixelSize
+                font.weight: Font.DemiBold
+            }
+            InkAction {
+                anchors.fill: providerLabel
+                visible: modelButton.visible
+                available: modelButton.available
+                color: pressed ? "#eeeeee" : "white"
+                border.width: 0
+                onActivated: modelButton.activated()
+            }
             Text {
+                id: providerLabel
                 objectName: "providerStatus"
+                readonly property string modelLabel: {
+                    const prefix = "OpenRouter · "
+                    const id = chat.openRouterModel
+                    if (id.includes("/") && modelMetrics.advanceWidth(prefix + id) > width)
+                        return prefix + "…/" + id.slice(id.lastIndexOf("/") + 1)
+                    return prefix + id
+                }
                 width: parent.width - (usageButton.visible ? usageButton.width + chat.gap : 0)
+                       - (modelButton.visible ? modelButton.width + chat.gap : 0)
                        - (historyButton.visible ? historyButton.width + chat.gap : 0)
                 height: usageButton.height
                 verticalAlignment: Text.AlignVCenter
@@ -1457,11 +1567,27 @@ Item {
                 font.weight: Font.DemiBold
                 fontSizeMode: Text.HorizontalFit
                 minimumPixelSize: Math.round(chat.em * 0.7)
+                elide: Text.ElideRight
                 textFormat: Text.PlainText
                 text: chat.changed ? "Previous chat: " + chat.assistant :
                       chat.checking && !chat.preparing ? "Checking InkBot…" :
                       chat.bridgeState === "offline" || !chat.provider ? "InkBot bridge unavailable" :
-                      chat.providers[chat.provider].status
+                      chat.openRouterModel ? modelLabel : chat.providers[chat.provider].status
+            }
+            InkAction {
+                id: modelButton
+                objectName: "modelButton"
+                visible: !!chat.openRouterModel
+                anchors.right: historyButton.visible ? historyButton.left : parent.right
+                anchors.rightMargin: historyButton.visible ? chat.gap : 0
+                width: Math.round(chat.em * 4.3)
+                height: usageButton.height
+                text: "Model"
+                available: chat.actionsAvailable && !pageContext.selecting
+                onActivated: {
+                    chat.confirmClear = false
+                    chat.showModel = true
+                }
             }
             InkAction {
                 id: historyButton
@@ -1614,6 +1740,12 @@ Item {
                      chat.provider ? "Chat with " + chat.assistant : "Start a conversation"
             hint: pageContext.selecting ? "Draw one loop around the passage or diagram. This won’t mark your page." :
                   chat.needsSelection ? "Only the outlined area of the saved page is available for this question." :
+                  chat.documentsAvailable && access.persistent && !access.hasDocument ?
+                      "Saved tools are paused. Open a saved document to use them." :
+                  chat.documentsAvailable && access.persistent && access.expanded ?
+                      "The AI can request " + (access.library ? "text from other saved files" : "this file’s text") +
+                      (access.images ? " and images of one page per question without preview" : "") +
+                      ". Change Document access before sending." :
                   chat.documentsAvailable ?
                       "Choose Document access to control saved text, library search and scanned or handwritten pages." :
                       "The title, page and position are sent when available. " +
