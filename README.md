@@ -15,7 +15,7 @@ qml ui/Preview.qml       # terminal 2: a simulated notebook
 
 Tap **InkBot**, then **Type** or **Ink**, and **Send**. The demo reports what it received; it doesn't generate answers. Tap the exposed sample page to change pages. Close the preview and stop the bridge with Ctrl+C when finished.
 
-On Nix, open a shell with `nix shell nixpkgs#go nixpkgs#gnumake nixpkgs#qt6.qtdeclarative`. If Qt cannot find its QML imports, set `export QML_IMPORT_PATH="$(dirname "$(dirname "$(command -v qml)")")/lib/qt-6/qml"` in that shell.
+With Nix on your computer, run `nix develop` in each terminal for the locked toolchain and Qt imports. The [Nix guide](https://github.com/CarlSchader/inkbot/blob/main/nix/README.md) also covers `nix flake check`, both ARM builds and `nix build .#bundle` for the manual archive.
 
 ## Before installing on a tablet
 
@@ -32,7 +32,9 @@ On Nix, open a shell with `nix shell nixpkgs#go nixpkgs#gnumake nixpkgs#qt6.qtde
 
 ## Install on the tablet
 
-Choose **one** method. If you already installed InkBot, [remove the old installation](#stop-roll-back-or-uninstall) before switching methods. The InkBot API key can stay in place.
+Choose **one** method. Neither Vellum nor the manual archive needs Nix on the tablet. Already using reNix on a Paper Pro or Move? Follow the [Home Manager guide](https://github.com/CarlSchader/inkbot/blob/main/nix/README.md#home-manager-on-a-renix-tablet) instead of the install, start and removal commands below.
+
+[Remove any manual or Vellum installation](#stop-roll-back-or-uninstall) before switching methods. You can keep its API key file; Home Manager uses a separate raw key file.
 
 ### Migrating from rm-agent or InkColumn
 

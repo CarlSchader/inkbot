@@ -13,7 +13,7 @@ src=$(CDPATH='' cd "$(dirname "$0")" && pwd -P)
 ui_files='ChatOverlay InkPad KeyButton PageContext TextKeyboard Transcript'
 
 die() { echo "inkbot: $*" >&2; exit 1; }
-usage() { die 'usage: inkbot.sh install | start demo|live | stop | uninstall | stage armv7|arm64 NEW_DIR'; }
+usage() { die 'usage: inkbot.sh install | start demo|live | stop | uninstall | stage armv7|arm64 NEW_DIR | preflight [--layout-only]'; }
 exists() { [ -e "$1" ] || [ -L "$1" ]; }
 regular() { [ -f "$1" ] && [ ! -L "$1" ]; }
 owned_link() { [ -L "$1" ] && [ "$(readlink "$1")" = "$2" ]; }
@@ -71,7 +71,7 @@ fi
 # delete a previous installation or its API key.
 legacy_apps='rm-agent inkcolumn'
 case "$1" in
-    install|vellum-link|start)
+    install|vellum-link|start|preflight)
         for old in $legacy_apps; do
             for path in "/home/root/$old" "/home/root/.vellum/share/$old" \
                         "$qrr/$old.qmd" "/run/systemd/system/$old.service"; do
@@ -79,6 +79,26 @@ case "$1" in
             done
         done ;;
 esac
+
+check_start() {
+    check_xovi
+    for old in $legacy_apps; do
+        case "$(systemctl is-active "$old.service" 2>/dev/null || :)" in
+            active|activating|reloading|deactivating) die "stop the $old service before starting InkBot" ;;
+        esac
+    done
+}
+
+# Home Manager checks for legacy paths before linking; XOVI and its
+# firmware-specific table need only be ready when the user starts InkBot.
+if [ "$1" = preflight ]; then
+    if [ "$#" -eq 2 ] && [ "$2" = --layout-only ]; then exit 0; fi
+    [ "$#" -eq 1 ] || usage
+    check_start
+    printf '%s\n' "$version"
+    exit 0
+fi
+
 if [ "$1" = install ]; then
     [ "$#" -eq 1 ] || usage
     check_xovi
@@ -165,12 +185,7 @@ case "$1" in
         ;;
     start)
         [ "$#" -eq 2 ] || usage
-        check_xovi
-        for old in $legacy_apps; do
-            case "$(systemctl is-active "$old.service" 2>/dev/null || :)" in
-                active|activating|reloading|deactivating) die "stop the $old service before starting InkBot" ;;
-            esac
-        done
+        check_start
         case "$2" in
             demo) envfile=$base/demo.env ;;
             live)
