@@ -1,4 +1,4 @@
-// Desktop only: qml ui/Preview.qml with rm-agent -demo running locally.
+// Desktop only: qml ui/Preview.qml with inkcolumn -demo running locally.
 import QtQuick 2.15
 import QtQuick.Window 2.15
 
@@ -6,7 +6,7 @@ Window {
     visible: true
     width: 1000
     height: 760
-    title: "Notebook chat · Preview"
+    title: "InkColumn · Preview"
     color: "white"
 
     Item {

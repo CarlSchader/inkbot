@@ -10,7 +10,7 @@ AFFECT [[1224665461898798997]]
                 readonly property var rmSceneView: {
                     return typeof sceneView !== "undefined" ? sceneView : null;
                 }
-                source: "file:///home/root/rm-agent/ui/ChatOverlay.qml"
+                source: "file:///home/root/inkcolumn/ui/ChatOverlay.qml"
             }
         }
     END TRAVERSE

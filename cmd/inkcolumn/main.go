@@ -1,4 +1,4 @@
-// rm-agent bridges the tablet's local Qt overlay to the Claude Messages API.
+// InkColumn bridges the tablet's local Qt overlay to the Claude Messages API.
 package main
 
 import (
@@ -14,7 +14,7 @@ import (
 const listenAddr = "127.0.0.1:47831"
 
 func main() {
-	demo := flag.Bool("demo", false, "test the overlay offline without a key or Claude requests")
+	demo := flag.Bool("demo", false, "test InkColumn offline without a key or Claude requests")
 	flag.Parse()
 	if flag.NArg() != 0 {
 		log.Fatal("unexpected arguments; use -help for usage")
@@ -32,7 +32,7 @@ func main() {
 		IdleTimeout:       30 * time.Second,
 		MaxHeaderBytes:    16 << 10,
 	}
-	log.Printf("rm-agent listening on %s (demo=%t)", listenAddr, *demo)
+	log.Printf("InkColumn listening on %s (demo=%t)", listenAddr, *demo)
 	log.Fatal(server.ListenAndServe())
 }
 

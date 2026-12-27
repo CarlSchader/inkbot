@@ -121,8 +121,8 @@ Item {
             } catch (error) { /* A stopped bridge has no response body. */ }
             if (xhr.status !== 200 || !result || typeof result.reply !== "string" || !result.reply.trim()) {
                 errorText = result && typeof result.error === "string" ? result.error :
-                    xhr.status === 0 ? "Cannot reach rm-agent. Start the local bridge, then retry." :
-                                       "Invalid response from rm-agent. Please retry."
+                    xhr.status === 0 ? "Cannot reach the InkColumn bridge. Start it, then retry." :
+                                       "Invalid response from the InkColumn bridge. Please retry."
                 return
             }
             if (includeView)
@@ -194,9 +194,9 @@ Item {
         anchors.right: parent.right
         anchors.rightMargin: chat.gap
         y: Math.round(parent.height * 0.17)
-        width: Math.round(chat.em * 5.8)
+        width: Math.round(chat.em * 6.8)
         height: chat.buttonHeight
-        text: chat.busy ? "Claude…" : "Claude"
+        text: chat.busy ? "InkColumn…" : "InkColumn"
         selected: true
         onClicked: chat.opened = true
     }
@@ -243,13 +243,20 @@ Item {
             width: chatPanel.innerWidth
             height: chat.buttonHeight * 2 + chat.gap
             Text {
+                objectName: "chatTitle"
+                anchors.left: parent.left
+                anchors.right: newButton.left
+                anchors.rightMargin: chat.gap
                 height: chat.buttonHeight
                 verticalAlignment: Text.AlignVCenter
-                text: "Claude"
+                text: "InkColumn"
                 font.pixelSize: Math.round(chat.em * 1.45)
                 font.weight: Font.DemiBold
+                fontSizeMode: Text.HorizontalFit
+                minimumPixelSize: chat.em
             }
             KeyButton {
+                id: newButton
                 objectName: "newChat"
                 anchors.right: closeButton.left
                 anchors.rightMargin: chat.gap
