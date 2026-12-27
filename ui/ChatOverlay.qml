@@ -530,9 +530,16 @@ Item {
         return preview.text.slice(0, preview.shown)
     }
 
-    function paintTail(display, preview) {
-        const text = nextBatch(preview)
+    function paintTail(display, preview, prefix = "") {
+        const text = prefix || nextBatch(preview)
         tail = preview.ends.length ? {display: display, preview: preview, text: text} : null
+    }
+
+    function discardPreview(preview) {
+        preview.text = ""
+        preview.ends.length = 0
+        preview.shown = 0
+        transcript.sawPartial = false
     }
 
     // Qt exposes the cumulative response while LOADING. Consume only complete
@@ -564,8 +571,7 @@ Item {
                     reading = false
                 } else if (fields === 1 && event.reset === true) {
                     next = ""
-                    preview.ends.length = 0
-                    preview.shown = 0
+                    discardPreview(preview)
                     reading = true
                 } else if (typeof event.reply === "string"
                            && (fields === 1 || (fields === 2 && Array.isArray(event.sources)))) {
@@ -580,12 +586,20 @@ Item {
         } catch (error) {
             return false
         }
-        preview.text = next
-        if (done)
-            return state.cursor === text.length && !!state.result
-        partial = nextBatch(preview)
-        readingDocuments = reading
-        return true
+        if (state.result && state.result.error !== undefined) {
+            // DONE still handles the status and restores the draft. Do not
+            // reveal any more of a failed answer while waiting for it.
+            discardPreview(preview)
+            partial = ""
+            readingDocuments = false
+        } else {
+            preview.text = next
+            if (!done) {
+                partial = nextBatch(preview)
+                readingDocuments = reading
+            }
+        }
+        return !done || (state.cursor === text.length && !!state.result)
     }
 
     readonly property string invalidReply: "Invalid response from the InkBot bridge. Please retry."
@@ -626,9 +640,14 @@ Item {
         }
         const user = turn.user
         messages = messages.concat([user, reply]).slice(-history.limit)
-        if (opened && transcript.following && turn.preview.ends.length > 1
-                && turn.preview.text.trim() === reply.text)
-            paintTail(turn.display, turn.preview)
+        const preview = turn.preview
+        // LOADING and DONE can run before a single frame is drawn. Keep an
+        // unpainted first prefix even with just one delta left. If the reader
+        // already saw a batch, advance normally instead of holding it again.
+        if (opened && transcript.following && preview.ends.length && preview.text.trim() === reply.text) {
+            const prefix = transcript.sawPartial ? "" : preview.text.slice(0, preview.shown)
+            paintTail(turn.display, preview, prefix)
+        }
         clearTurn()
         history.append(user, reply)
     }
@@ -698,17 +717,18 @@ Item {
         onTriggered: chat.finishCancel(false)
     }
     Timer {
-        // Some Qt versions only notify LOADING once. Poll there as well as
-        // draining any last display batches after DONE.
+        // Some Qt versions only notify LOADING once.
         interval: 100
         repeat: true
-        running: !!chat.tail || (!!chat.request && chat.turn.streaming)
-        onTriggered: {
-            if (chat.tail)
-                chat.paintTail(chat.tail.display, chat.tail.preview)
-            else
-                chat.previewStream(chat.request)
-        }
+        running: !!chat.request && chat.turn.streaming
+        onTriggered: chat.previewStream(chat.request)
+    }
+    Timer {
+        // Give the first prefix a full interval, independent of the poll clock.
+        interval: 100
+        repeat: true
+        running: !!chat.tail
+        onTriggered: if (chat.tail) chat.paintTail(chat.tail.display, chat.tail.preview)
     }
     Timer {
         id: healthTimeout
