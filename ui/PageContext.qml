@@ -1,0 +1,270 @@
+import QtQuick 2.15
+
+// The loader and DeviceSceneView are siblings. Never grab the window or the
+// overlay: only the left, exposed portion of the notebook may be sent.
+Item {
+    id: page
+    property var sceneView: null
+    property Item panel
+    property bool active: false
+
+    readonly property var document: sceneView ? sceneView.document || null : null
+    property int documentSerial: 0
+    onDocumentChanged: ++documentSerial
+    // Local cancellation/reset key only. Do not include it in the request.
+    readonly property string documentKey: !document ? "" : document.id ? String(document.id)
+                                                                       : "document-" + documentSerial
+    readonly property bool canCapture: !!(current && current.capture)
+    readonly property var info: current ? current.context : ({})
+    readonly property string titleText: info.title || ""
+    readonly property string pageText: info.page ? "p. " + info.page + (info.pages ? "/" + info.pages : "")
+                                                 : info.pages ? info.pages + " pages" : ""
+    readonly property string viewportText: {
+        const box = info.viewport
+        return box ? "x " + Math.round(box.x) + " y " + Math.round(box.y) + " · "
+                     + Math.round(box.width) + "×" + Math.round(box.height) : ""
+    }
+    readonly property string label: active ? [titleText, pageText, viewportText].filter(Boolean).join(" · ")
+                                             || "Page context unavailable" : ""
+
+    // viewToScene() is a method; a pan/zoom need not emit a property change.
+    // Poll only for the on-screen hint. Send always samples the view anew.
+    property int tick: 0
+    readonly property var current: active ? snapshot(tick) : null
+    Timer {
+        running: page.active
+        interval: 600
+        repeat: true
+        onTriggered: ++page.tick
+    }
+
+    function finitePoint(p) {
+        return p && Number.isFinite(p.x) && Number.isFinite(p.y)
+    }
+
+    function title(name) {
+        if (typeof name !== "string")
+            return ""
+        name = name.trim()
+        let bytes = 0
+        let end = 0
+        while (end < name.length) {
+            const c = name.codePointAt(end)
+            bytes += c < 128 ? 1 : c < 2048 ? 2 : c < 65536 ? 3 : 4
+            if (bytes > 512)
+                break
+            end += c < 65536 ? 1 : 2
+        }
+        return name.slice(0, end)
+    }
+
+    function exposure(view) {
+        if (!view.visible || !view.opacity || !panel || !panel.visible || !panel.parent
+                || !(panel.width > 0 && panel.height > 0 && view.width > 0 && view.height > 0)
+                || !Number.isFinite(view.width) || !Number.isFinite(view.height))
+            return null
+        // Map both edges, since the scene can be inset, scaled or extend
+        // beyond the bounds of the DocumentView hosting the overlay.
+        const host = panel.parent
+        const a = host.mapToItem(view, 0, 0)
+        const b = panel.mapToItem(view, 0, 0)
+        const c = panel.mapToItem(view, 0, panel.height)
+        const d = host.mapToItem(view, 0, host.height)
+        if (![a, b, c, d].every(finitePoint))
+            return null
+        const left = Math.max(0, a.x, d.x)
+        const top = Math.max(0, a.y, b.y)
+        const right = Math.min(view.width, b.x, c.x)
+        const bottom = Math.min(view.height, c.y, d.y)
+        if (right <= left || bottom <= top)
+            return null
+        return {left: left, top: top, right: right, bottom: bottom,
+                width: view.width, height: view.height}
+    }
+
+    function viewport(view, rect) {
+        if (!rect || typeof view.viewToScene !== "function")
+            return null
+        const a = view.viewToScene(Qt.point(rect.left, rect.top))
+        const b = view.viewToScene(Qt.point(rect.right, rect.top))
+        const c = view.viewToScene(Qt.point(rect.right, rect.bottom))
+        const d = view.viewToScene(Qt.point(rect.left, rect.bottom))
+        if (![a, b, c, d].every(finitePoint))
+            return null
+        // Keep the corner order locally to notice rotations with identical bounds.
+        rect.corners = [a.x, a.y, b.x, b.y, c.x, c.y, d.x, d.y]
+        const x = Math.min(a.x, b.x, c.x, d.x)
+        const y = Math.min(a.y, b.y, c.y, d.y)
+        const width = Math.max(a.x, b.x, c.x, d.x) - x
+        const height = Math.max(a.y, b.y, c.y, d.y) - y
+        if (Math.abs(x) > 1e9 || Math.abs(y) > 1e9 || width <= 0 || width > 1e9
+                || height <= 0 || height > 1e9)
+            return null
+        return {x: x, y: y, width: width, height: height}
+    }
+
+    function snapshot() {
+        const info = {}
+        const view = sceneView
+        const doc = document
+        if (doc) {
+            const name = title(doc.visibleName)
+            if (name)
+                info.title = name
+            const count = doc.pageCount
+            if (Number.isInteger(count) && count > 0 && count <= 10000000)
+                info.pages = count
+        }
+        const index = view ? view.page : undefined
+        if (Number.isInteger(index) && index >= 0 && index < (info.pages || 10000000))
+            info.page = index + 1
+        let rect = null
+        try {
+            rect = view ? exposure(view) : null
+            const box = viewport(view, rect)
+            if (box)
+                info.viewport = box
+        } catch (e) {
+            // Firmware without a usable coordinate mapping: keep known metadata.
+        }
+        const capture = active && doc && info.page && info.viewport && typeof view.grabToImage === "function"
+        return {context: info, capture: !!capture, rect: rect, view: view, doc: doc, key: documentKey}
+    }
+
+    property var pending: null
+    onCurrentChanged: if (pending) stillCurrent(pending, current)
+    Timer {
+        id: deadline
+        interval: 8000
+        onTriggered: page.finish(page.pending, null, "Page capture timed out. Retry or turn off Attach view.")
+    }
+
+    function cancel() {
+        deadline.stop()
+        if (pending && pending.canvas)
+            pending.canvas.destroy()
+        pending = null
+    }
+
+    function finish(job, fields, error) {
+        if (!job || pending !== job)
+            return
+        cancel()
+        job.callback(fields, error)
+    }
+
+    function stillCurrent(job, now = snapshot()) {
+        if (pending !== job)
+            return false
+        if (now && now.capture && now.view === job.view && now.doc === job.doc && now.key === job.key
+                && JSON.stringify(now.context) === JSON.stringify(job.context)
+                && JSON.stringify(now.rect) === JSON.stringify(job.rect))
+            return true
+        finish(job, null, "Page or view changed. Check the notebook and retry.")
+        return false
+    }
+
+    function prepare(includeImage, callback) {
+        const job = snapshot()
+        if (!includeImage) {
+            callback(Object.keys(job.context).length ? {context: job.context} : {}, "")
+            return
+        }
+        if (pending || !job.capture) {
+            callback(null, "Cannot capture this view. Retry or turn off Attach view.")
+            return
+        }
+        job.callback = callback
+        pending = job
+        deadline.restart()
+        try {
+            if (job.view.grabToImage(function(result) {
+                if (!page.stillCurrent(job))
+                    return
+                // Preserve the job's identity across the JS/QML boundary.
+                if (result && result.url)
+                    job.canvas = crop.createObject(page, {job: Qt.binding(() => job), grab: result})
+                if (!job.canvas)
+                    page.finish(job, null, page.captureError)
+            }))
+                return
+        } catch (e) {
+            // Some scene backends cannot grab a DeviceSceneView.
+        }
+        finish(job, null, captureError)
+    }
+
+    readonly property string captureError: "Cannot read the page. Retry or turn off Attach view."
+    // A short-lived invisible canvas keeps the source grab alive until the
+    // crop is encoded, then releases both images. No temporary files.
+    Component {
+        id: crop
+        Canvas {
+            id: canvas
+            required property var job
+            required property var grab
+            readonly property var owner: parent
+            readonly property var rect: job.rect
+            readonly property real factor: Math.min(1, Math.floor(1536 / Screen.devicePixelRatio)
+                                                        / Math.max(rect.right - rect.left, rect.bottom - rect.top))
+            width: Math.max(1, Math.floor((rect.right - rect.left) * factor))
+            height: Math.max(1, Math.floor((rect.bottom - rect.top) * factor))
+            visible: false
+            property bool drawn: false
+
+            Image {
+                id: sourceImage
+                source: canvas.grab.url
+                visible: false
+                onStatusChanged: {
+                    if (status === Image.Ready)
+                        canvas.requestPaint()
+                    else if (status === Image.Error)
+                        Qt.callLater(canvas.failed)
+                }
+            }
+            function failed() {
+                owner.finish(job, null, owner.captureError)
+            }
+            onAvailableChanged: if (available) requestPaint()
+            onPaint: {
+                if (drawn || sourceImage.status !== Image.Ready || !owner.stillCurrent(job))
+                    return
+                try {
+                    const dx = sourceImage.sourceSize.width / rect.width
+                    const dy = sourceImage.sourceSize.height / rect.height
+                    const left = Math.ceil(rect.left * dx)
+                    const top = Math.ceil(rect.top * dy)
+                    const w = Math.floor(rect.right * dx) - left
+                    const h = Math.floor(rect.bottom * dy) - top
+                    if (w > 0 && h > 0) {
+                        const ctx = getContext("2d")
+                        ctx.drawImage(sourceImage, left, top, w, h, 0, 0, width, height)
+                        drawn = true
+                        Qt.callLater(encode)
+                        return
+                    }
+                } catch (e) {
+                    // Unsupported rendering backend.
+                }
+                failed()
+            }
+            function encode() {
+                if (!owner.stillCurrent(job))
+                    return
+                const png = toDataURL("image/png")
+                const prefix = "data:image/png;base64,"
+                if (!png.startsWith(prefix + "iVBORw0KGgo")) {
+                    failed()
+                    return
+                }
+                const padding = png.endsWith("==") ? 2 : png.endsWith("=") ? 1 : 0
+                if ((png.length - prefix.length) * 0.75 - padding > 4 * 1024 * 1024) {
+                    owner.finish(job, null, "Page image too large. Zoom in or turn off Attach view.")
+                    return
+                }
+                owner.finish(job, {context: job.context, pageImage: png}, "")
+            }
+        }
+    }
+}

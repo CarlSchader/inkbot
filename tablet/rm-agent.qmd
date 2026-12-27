@@ -1,0 +1,17 @@
+; Add one sibling above the document canvas, not a replacement for any stock UI.
+; DocumentView.qml, top-level FocusScope#root. See README for firmware scope.
+AFFECT [[1224665461898798997]]
+    TRAVERSE [[8397993708429497603]]#[[6504254477]]
+        LOCATE AFTER ALL
+        INSERT {
+            Loader {
+                anchors.fill: parent
+                z: 10000
+                readonly property var rmSceneView: {
+                    return typeof sceneView !== "undefined" ? sceneView : null;
+                }
+                source: "file:///home/root/rm-agent/ui/ChatOverlay.qml"
+            }
+        }
+    END TRAVERSE
+END AFFECT
