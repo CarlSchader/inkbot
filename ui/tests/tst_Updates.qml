@@ -217,6 +217,47 @@ Item {
             verify(chat.canSend && !chat.errorText)
         }
 
+        function test_stableControlsBetweenStrokes() {
+            health()
+            take("open").reply(200, state("available"))
+            chat.mode = "ink"
+            const pad = control("inkSurface")
+            const buttons = ["send", "undoInk", "clearInk", "newChat", "updates", "documentAccess"].map(control)
+            function appearance(button) {
+                const label = button.children.find(child => child instanceof Text)
+                return [String(button.color), String(button.border.color), String(label.color)]
+            }
+            const empty = appearance(buttons[0])
+            verify(!buttons[0].enabled && !buttons[1].enabled && !buttons[2].enabled)
+            mouseClick(pad, 12, 15)
+            const ready = buttons.map(appearance)
+            verify(chat.canSend && ready[0][0] !== empty[0])
+            for (let i = 0; i < 3; i++) {
+                mousePress(pad, 25, 25 + i)
+                try {
+                    verify(pad.writing && !chat.canSend)
+                    for (let j = 0; j < buttons.length; j++) {
+                        verify(!buttons[j].enabled, buttons[j].objectName)
+                        compare(appearance(buttons[j]), ready[j], buttons[j].objectName)
+                    }
+                    keyClick(Qt.Key_Return, Qt.ControlModifier)
+                    verify(!chat.preparing && !chat.requests.length)
+                } finally {
+                    mouseRelease(pad, 40, 40 + i)
+                }
+                verify(chat.canSend && buttons.every(button => button.enabled))
+                compare(buttons.map(appearance), ready)
+            }
+            compare(pad.strokes.length, 4)
+            chat.draft = "a".repeat(4097)
+            verify(!chat.canSend && !buttons[0].enabled)
+            compare(appearance(buttons[0]), empty, "A genuinely disabled action must still look disabled")
+            chat.draft = ""
+            tap("clearInk")
+            compare(appearance(buttons[0]), empty)
+            verify(!chat.canSend && !buttons[1].enabled && !buttons[2].enabled)
+        }
+
         function test_draftInkAndGrants() {
             health()
             take("open").reply(200, state("available"))

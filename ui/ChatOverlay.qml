@@ -55,8 +55,18 @@ Item {
     readonly property bool hasText: draft.trim().length > 0
     readonly property bool hasInk: ink.pointCount > 0
     readonly property bool tooLong: utf8Length(draft) > 4096
-    readonly property bool canSend: opened && composing && !busy && !checking && !changed && !ink.writing
-                                    && !chatPanel.resizing && !tooLong && (hasText || hasInk)
+    readonly property bool sendAvailable: opened && composing && !busy && !checking && !changed
+                                         && !chatPanel.resizing && !tooLong && (hasText || hasInk)
+    readonly property bool canSend: sendAvailable && !ink.writing
+
+    // Pen contact locks input, not appearance. Keep real disabled states
+    // (including a disabled parent) visible without repainting every stroke.
+    component InkAction: KeyButton {
+        required property bool available
+        enabled: available && !ink.writing
+        visuallyEnabled: available && !!parent && parent.enabled
+    }
+
     // Reserve room for provider, permissions and a multi-line error in landscape.
     readonly property int em: Math.max(11, Math.round(Math.min(chatPanel.width / 25.5, height / 36)))
     readonly property int gap: Math.round(em * 0.55)
@@ -963,7 +973,7 @@ Item {
                 fontSizeMode: Text.HorizontalFit
                 minimumPixelSize: chat.em
             }
-            KeyButton {
+            InkAction {
                 id: updateButton
                 objectName: "updates"
                 anchors.right: newButton.left
@@ -971,7 +981,7 @@ Item {
                 width: Math.round(chat.em * 5.4)
                 height: chat.buttonHeight
                 visible: !!updates.version
-                enabled: !chat.busy && !chat.checking && !chat.changed && !ink.writing
+                available: !chat.busy && !chat.checking && !chat.changed
                 selected: updates.notice
                 text: updates.notice ? "Update\nv" + updates.info.latest : "Updates"
                 onClicked: {
@@ -980,14 +990,14 @@ Item {
                     updates.editing = true
                 }
             }
-            KeyButton {
+            InkAction {
                 id: newButton
                 objectName: "newChat"
                 anchors.right: closeButton.left
                 anchors.rightMargin: chat.gap
                 width: Math.round(chat.em * 5.8)
                 height: chat.buttonHeight
-                enabled: !chat.busy && !ink.writing
+                available: !chat.busy
                 selected: chat.confirmClear
                 text: chat.confirmClear ? "Clear?" : "New chat"
                 onClicked: {
@@ -1097,7 +1107,7 @@ Item {
                       chat.bridgeState === "offline" || !chat.provider ? "InkBot bridge unavailable" :
                       chat.providers[chat.provider].status
             }
-            KeyButton {
+            InkAction {
                 id: historyButton
                 objectName: "historyButton"
                 visible: chat.historySupported && !chat.changed
@@ -1105,7 +1115,7 @@ Item {
                 anchors.rightMargin: usageButton.visible ? chat.gap : 0
                 width: Math.round(chat.em * (usageButton.visible ? 6 : 6.8))
                 height: usageButton.height
-                enabled: chat.history.available && !chat.busy && !chat.checking && !ink.writing
+                available: chat.history.available && !chat.busy && !chat.checking
                 selected: !!chat.history.error
                 text: !chat.history.available ? "Not saved" : chat.history.pending ? "History…" :
                       chat.history.error ? "History !" : chat.history.remember ? "History: On" : "History: Off"
@@ -1143,13 +1153,13 @@ Item {
             y: providerRow.y + providerRow.height + chat.gap
             width: chatPanel.innerWidth
             height: chat.buttonHeight
-            KeyButton {
+            InkAction {
                 id: accessButton
                 objectName: "documentAccess"
                 text: "Document access"
                 width: Math.round(chat.em * 9.5)
                 height: parent.height
-                enabled: !chat.busy && !chat.checking && !ink.writing
+                available: !chat.busy && !chat.checking
                 selected: access.expanded
                 onClicked: access.editing = true
             }
@@ -1220,12 +1230,12 @@ Item {
                       ink.full ? "Ink pad full. Undo a stroke or send what’s here." :
                       chat.otherDraft ? "Another draft saved." : ""
             }
-            KeyButton {
+            InkAction {
                 id: swap
                 objectName: "swapDraft"
                 anchors.right: parent.right
                 visible: !!chat.otherDraft && !chat.changed
-                enabled: !chat.busy && !chat.checking && !ink.writing
+                available: !chat.busy && !chat.checking
                 width: Math.round(chat.em * 7.5)
                 height: chat.buttonHeight
                 text: "Other draft"
@@ -1269,14 +1279,14 @@ Item {
                 height: actions.height
                 // A press on Stop must never become a paid Send if the reply
                 // finishes before the finger or Marker is lifted.
-                KeyButton {
+                InkAction {
                     objectName: "send"
                     anchors.fill: parent
                     visible: !chat.request
                     text: chat.cancelRequest ? "Stopping" : chat.preparing ? "Sending" :
                           chat.errorText && !chat.changed && !chat.otherDraft ? "Retry" :
                           chat.attachView && !pageContext.allowQtGrab ? "Review" : "Send"
-                    enabled: chat.canSend
+                    available: chat.sendAvailable
                     selected: true
                     onClicked: chat.send()
                 }
@@ -1316,24 +1326,24 @@ Item {
                     text: chat.hasText ? "Text included" : "Pen or touch"
                     color: "#444444"
                 }
-                KeyButton {
+                InkAction {
                     objectName: "undoInk"
                     anchors.right: clearButton.left
                     anchors.rightMargin: chat.gap
                     width: Math.round(chat.em * 4.5)
                     height: chat.buttonHeight
                     text: "Undo"
-                    enabled: chat.hasInk && !ink.writing
+                    available: chat.hasInk
                     onClicked: ink.undo()
                 }
-                KeyButton {
+                InkAction {
                     id: clearButton
                     objectName: "clearInk"
                     anchors.right: parent.right
                     width: Math.round(chat.em * 4.5)
                     height: chat.buttonHeight
                     text: "Clear"
-                    enabled: chat.hasInk && !ink.writing
+                    available: chat.hasInk
                     onClicked: ink.clear()
                 }
                 InkPad {
