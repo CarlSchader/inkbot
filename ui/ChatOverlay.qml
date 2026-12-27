@@ -15,12 +15,23 @@ Item {
     property bool preparing: false
     property var request: null
     property int attempt: 0
+    // A conversation, including its unsent draft, belongs to one bridge instance.
+    property string provider: ""
+    property string session: ""
+    property string bridgeState: "offline"
+    property var healthRequest: null
+    property bool reviewDraft: false
+    property bool showUsage: false
+    readonly property bool checking: healthRequest !== null
+    readonly property bool changed: bridgeState === "changed"
+    readonly property string assistant: provider === "chatgpt" ? "ChatGPT" : provider === "anthropic" ? "Claude" :
+                                        provider === "demo" ? "Offline demo" : "InkBot"
     readonly property bool busy: preparing || request !== null
     readonly property bool reviewingView: opened && preparing && !!pageContext.viewPreview
     readonly property bool hasText: draft.trim().length > 0
     readonly property bool hasInk: ink.pointCount > 0
     readonly property bool tooLong: utf8Length(draft) > 4096
-    readonly property bool canSend: opened && !busy && !ink.writing && !tooLong && (hasText || hasInk)
+    readonly property bool canSend: opened && !busy && !checking && !changed && !ink.writing && !tooLong && (hasText || hasInk)
     readonly property int em: Math.max(11, Math.round(Math.min(chatPanel.width / 25.5, height / 30)))
     readonly property int gap: Math.round(em * 0.55)
     readonly property int buttonHeight: Math.round(em * 2.25)
@@ -45,24 +56,115 @@ Item {
         keyboard.reset()
         ink.clear()
         mode = "type"
+        provider = ""
+        session = ""
+        bridgeState = "offline"
+        reviewDraft = false
+        showUsage = false
+        if (opened)
+            checkHealth()
+    }
+
+    function createRequest() {
+        return new XMLHttpRequest()
+    }
+
+    function cancelHealth() {
+        healthTimeout.stop()
+        const xhr = healthRequest
+        healthRequest = null
+        if (xhr && xhr.readyState !== XMLHttpRequest.DONE)
+            xhr.abort()
+    }
+
+    // Check on open and on each explicit submit, never in the background.
+    // Session validation on POST also covers a restart during page review.
+    function checkHealth() {
+        cancelHealth()
+        const xhr = createRequest()
+        healthRequest = xhr
+        healthTimeout.start()
+        xhr.onreadystatechange = function() {
+            if (xhr !== healthRequest || xhr.readyState !== XMLHttpRequest.DONE)
+                return
+            let info = null
+            if (xhr.status === 200) {
+                try { info = JSON.parse(xhr.responseText) } catch (error) { /* unavailable */ }
+            }
+            finishHealth(info)
+        }
+        try {
+            xhr.open("GET", "http://127.0.0.1:47831/health")
+            xhr.send()
+        } catch (error) {
+            finishHealth(null)
+        }
+    }
+
+    function finishHealth(info) {
+        cancelHealth()
+        if (changed)
+            return // Only New chat can release a stale conversation.
+        if (!info || info.ok !== true
+                || !["chatgpt", "anthropic", "demo"].includes(info.provider)
+                || info.demo !== (info.provider === "demo")
+                || typeof info.session !== "string" || !/^[0-9a-f]{32}$/.test(info.session)) {
+            bridgeState = "offline"
+            reviewDraft = false
+            if (preparing)
+                fail("Cannot verify the InkBot bridge. Check that it is running, then retry.")
+            return
+        }
+        if (session && (provider !== info.provider || session !== info.session)) {
+            bridgeChanged()
+            return
+        }
+        const wasOffline = bridgeState === "offline"
+        provider = info.provider
+        session = info.session
+        bridgeState = "ready"
+        if (wasOffline && !request && provider !== "demo" && (hasText || hasInk)) {
+            // An offline draft (including Retry) needs a new, informed submit.
+            preparing = false
+            errorText = ""
+            reviewDraft = true
+            return
+        }
+        if (preparing)
+            prepareMessage()
+    }
+
+    function bridgeChanged() {
+        bridgeState = "changed"
+        confirmClear = false
+        attachView = false
+        showUsage = false
+        reviewDraft = false
+        fail("InkBot changed. Reopen the panel and start a new chat.")
     }
 
     function fail(message) {
         timeout.stop()
+        cancelHealth()
         attempt++
         pageContext.cancel()
         const pendingRequest = request
         request = null
         preparing = false
-        if (pendingRequest)
+        if (pendingRequest) {
+            if (!changed)
+                bridgeState = "offline"
             pendingRequest.abort()
+        }
         errorText = message
     }
 
     function disarmView() {
+        const hadView = attachView
         attachView = false
         if (preparing)
-            fail("View changed. Nothing sent. Select Attach view again to include it.")
+            fail(hadView ? "View changed. Nothing sent. Select Attach view again to include it." :
+                           "Message canceled. Nothing sent.")
         else
             pageContext.cancel()
     }
@@ -72,12 +174,17 @@ Item {
             return
         confirmClear = false
         errorText = ""
+        reviewDraft = false
+        preparing = true
+        checkHealth()
+    }
+
+    function prepareMessage() {
         const current = ++attempt
         const includeView = attachView
         const user = {role: "user", text: draft}
         if (hasInk)
             user.ink = ink.snapshot()
-        preparing = true
         timeout.restart()
         try {
             pageContext.prepare(includeView, function(fields, error) {
@@ -95,7 +202,7 @@ Item {
                         entry.ink = message.ink
                     return entry
                 })
-                const body = {messages: history.concat([user])}
+                const body = {session: session, messages: history.concat([user])}
                 if (fields && fields.context)
                     body.context = fields.context
                 if (includeView)
@@ -110,18 +217,32 @@ Item {
     function post(current, body, user, includeView) {
         // Preview time is separate from the bridge request's timeout.
         timeout.restart()
-        const xhr = new XMLHttpRequest()
+        const xhr = createRequest()
         request = xhr
         preparing = false
         xhr.onreadystatechange = function() {
-            if (current !== attempt || xhr.readyState !== XMLHttpRequest.DONE)
+            if (xhr !== request || current !== attempt || xhr.readyState !== XMLHttpRequest.DONE)
                 return
             timeout.stop()
             request = null
+            if (xhr.status === 409) {
+                bridgeChanged()
+                return
+            }
+            if (xhr.status === 0)
+                bridgeState = "offline"
             let result = null
             try {
                 result = JSON.parse(xhr.responseText)
             } catch (error) { /* A stopped bridge has no response body. */ }
+            if (xhr.status === 429 && provider === "chatgpt") {
+                showUsage = true
+                // The bridge also includes the URL for non-UI clients.
+                if (result && typeof result.error === "string" && result.error.startsWith("ChatGPT usage limit reached.")) {
+                    errorText = "ChatGPT usage limit reached."
+                    return
+                }
+            }
             if (xhr.status !== 200 || !result || typeof result.reply !== "string" || !result.reply.trim()) {
                 errorText = result && typeof result.error === "string" ? result.error :
                     xhr.status === 0 ? "Cannot reach the InkBot bridge. Start it, then retry." :
@@ -147,10 +268,12 @@ Item {
 
     onOpenedChanged: {
         confirmClear = false
-        if (opened)
+        if (opened) {
             forceActiveFocus()
-        else {
+            checkHealth()
+        } else {
             focus = false
+            cancelHealth()
             disarmView()
         }
     }
@@ -170,13 +293,19 @@ Item {
         else if ((event.modifiers & Qt.ControlModifier)
                  && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter))
             send()
-        else if (!busy && mode === "type")
+        else if (!busy && !changed && mode === "type")
             keyboard.hardwareKey(event)
     }
     Component.onDestruction: {
         attempt++
+        cancelHealth()
         if (request)
             request.abort()
+    }
+    Timer {
+        id: healthTimeout
+        interval: 4000
+        onTriggered: chat.finishHealth(null)
     }
     Timer {
         id: timeout
@@ -265,7 +394,7 @@ Item {
                 anchors.top: reviewTitle.bottom
                 anchors.topMargin: chat.gap
                 text: preview.status === Image.Error ? "Cannot display this image. Cancel and try again." :
-                      "Check for private information before sending this image with your message."
+                      "Check for private information. Send this image and message to " + chat.assistant + "?"
                 wrapMode: Text.WordWrap
                 font.pixelSize: chat.em
             }
@@ -410,7 +539,7 @@ Item {
                 text: chat.attachView ? "Remove view" :
                       pageContext.rendererSupported ? "Attach view" : "View\nunavailable"
                 selected: chat.attachView
-                enabled: !chat.busy && (pageContext.canCapture || chat.attachView)
+                enabled: !chat.busy && !chat.changed && (pageContext.canCapture || chat.attachView)
                 onClicked: chat.attachView = !chat.attachView
             }
         }
@@ -423,14 +552,65 @@ Item {
             height: Math.max(1, Math.round(chat.em * 0.05))
             color: "#888888"
         }
-        Transcript {
+        Item {
+            id: providerRow
             visible: !chat.reviewingView
             x: chatPanel.margin
             y: divider.y + divider.height + chat.gap
             width: chatPanel.innerWidth
+            height: usageButton.height + (usageUrl.visible ? chat.gap + usageUrl.height : 0)
+            Text {
+                objectName: "providerStatus"
+                width: parent.width - (usageButton.visible ? usageButton.width + chat.gap : 0)
+                height: usageButton.height
+                verticalAlignment: Text.AlignVCenter
+                font.pixelSize: Math.round(chat.em * 0.92)
+                font.weight: Font.DemiBold
+                fontSizeMode: Text.HorizontalFit
+                minimumPixelSize: Math.round(chat.em * 0.7)
+                textFormat: Text.PlainText
+                text: chat.changed ? "Previous chat: " + chat.assistant :
+                      chat.checking && !chat.preparing ? "Checking InkBot…" :
+                      chat.bridgeState === "offline" ? "InkBot bridge unavailable" :
+                      chat.provider === "chatgpt" ? "Using ChatGPT plan" :
+                      chat.provider === "anthropic" ? "Using Claude API" : "Offline demo · No live AI"
+            }
+            KeyButton {
+                id: usageButton
+                objectName: "manageUsage"
+                visible: chat.provider === "chatgpt" && !chat.changed
+                anchors.right: parent.right
+                width: Math.round(chat.em * 7.5)
+                height: Math.round(chat.em * 1.8)
+                text: "Manage usage"
+                selected: chat.showUsage
+                onClicked: chat.showUsage = !chat.showUsage
+            }
+            Text {
+                id: usageUrl
+                objectName: "usageUrl"
+                anchors.top: usageButton.bottom
+                anchors.topMargin: chat.gap
+                width: parent.width
+                visible: usageButton.visible && chat.showUsage
+                text: "https://chatgpt.com/settings/usage"
+                textFormat: Text.PlainText
+                font.pixelSize: Math.round(chat.em * 0.9)
+                fontSizeMode: Text.HorizontalFit
+                horizontalAlignment: Text.AlignHCenter
+            }
+        }
+        Transcript {
+            visible: !chat.reviewingView
+            x: chatPanel.margin
+            y: providerRow.y + providerRow.height + chat.gap
+            width: chatPanel.innerWidth
             height: Math.max(0, status.y - y - chat.gap)
             em: chat.em
             messages: chat.messages
+            assistant: chat.assistant
+            heading: chat.provider === "demo" ? "Try the offline demo" :
+                     chat.provider ? "Chat with " + chat.assistant : "Start a conversation"
             hint: "The title, page and position are sent when available. " +
                   (pageContext.rendererSupported ? "Attach view includes a picture of the exposed page for one message." :
                                                    "Page images are unavailable here. Use Ink to share a sketch.")
@@ -448,8 +628,13 @@ Item {
             elide: Text.ElideRight
             visible: !chat.reviewingView && text.length > 0
             textFormat: Text.PlainText
-            text: chat.tooLong ? "Shorten your message to 4,096 UTF-8 bytes." :
-                  chat.preparing ? "Preparing message…" : chat.busy ? "Waiting for Claude…" :
+            text: chat.changed ? chat.errorText :
+                  chat.tooLong ? "Shorten your message to 4,096 UTF-8 bytes." :
+                  chat.preparing ? (chat.checking ? "Checking InkBot…" : "Preparing message…") :
+                  chat.busy ? "Waiting for " + chat.assistant + "…" :
+                  chat.reviewDraft && (chat.hasText || chat.hasInk) ?
+                      (chat.attachView ? "Review your draft and attachment" : "Review your draft") +
+                      " before sending to " + chat.assistant + "." :
                   chat.errorText ? chat.errorText + (chat.attachView ? "\nRetry captures the current view once." : "") :
                   ink.full ? "Ink pad full. Undo a stroke or send what’s here." : ""
         }
@@ -489,7 +674,7 @@ Item {
                 objectName: "send"
                 width: actions.unit
                 height: actions.height
-                text: chat.busy ? "Sending" : chat.errorText ? "Retry" :
+                text: chat.busy ? "Sending" : chat.errorText && !chat.changed ? "Retry" :
                       chat.attachView && !pageContext.allowQtGrab ? "Review" : "Send"
                 enabled: chat.canSend
                 selected: true
@@ -503,12 +688,14 @@ Item {
             y: parent.height - chatPanel.margin - height
             width: chatPanel.innerWidth
             height: chat.mode === "type" ? keyboard.height : chat.mode === "ink" ? ink.height + chat.buttonHeight + chat.gap : 0
-            enabled: !chat.busy
+            enabled: !chat.busy && !chat.changed
             TextKeyboard {
                 id: keyboard
                 visible: chat.mode === "type"
                 width: parent.width
                 em: chat.em
+                placeholder: chat.provider === "demo" ? "Try the offline demo…" :
+                             chat.provider ? "Message " + chat.assistant + "…" : "Write a message…"
             }
             Item {
                 visible: chat.mode === "ink"

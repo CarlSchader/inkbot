@@ -85,6 +85,7 @@ Item {
             compare(control("chatTab").text, "InkBot")
             tap("chatTab")
             tryCompare(chat, "opened", true)
+            tryCompare(chat, "checking", false)
             compare(control("chatTitle").text, "InkBot")
             compare(pageEvents, 1, "Launcher tap leaked onto page")
         }
@@ -179,11 +180,14 @@ Item {
         }
 
         function sendAndCheckReply(text, ink, image = false) {
+            tryCompare(chat, "canSend", true)
             tap("send")
             tryCompare(chat, "busy", false, image ? 12000 : 5000, image ? "Page capture/send" : "Send")
             compare(chat.errorText, "", image ? "Page capture/send" : "Send")
             compare(chat.draft, "")
             compare(chat.mode, "read")
+            compare(chat.provider, "demo")
+            verify(control("providerStatus").text.includes("Offline demo"))
             const transcript = control("transcript")
             tryVerify(() => transcript.contentHeight > 0)
             const messages = chat.messages
@@ -214,6 +218,7 @@ Item {
             compare(view.selected, true)
             tap("closeChat")
             tap("chatTab")
+            tryCompare(chat, "checking", false)
             compare(view.selected, false, "Closing should disarm capture")
             tap("attachView")
             compare(view.selected, true)
@@ -255,11 +260,13 @@ Item {
             console.info("INKBOT_TEST_START_DEMO")
             tryVerify(() => {
                 const state = health()
-                return state && state.ok && state.demo === true
+                return state && state.ok && state.demo === true && state.provider === "demo"
+                        && /^[0-9a-f]{32}$/.test(state.session)
             }, 5000, "Waiting for local -demo bridge")
 
             sendAndCheckReply("Q 1", true)
             compare(chat.messages.length, 2)
+            compare(control("assistantLabel").text, "OFFLINE DEMO")
             tap("inkMode")
             tap("inkSurface")
             tap("attachView")

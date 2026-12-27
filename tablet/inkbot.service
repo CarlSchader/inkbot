@@ -3,6 +3,7 @@ Description=InkBot loopback chat bridge
 
 [Service]
 Type=simple
+Environment=HOME=/home/root
 Environment=INKBOT_FLAGS=
 EnvironmentFile=/home/root/inkbot/mode.env
 ExecStart=/home/root/inkbot/inkbot $INKBOT_FLAGS

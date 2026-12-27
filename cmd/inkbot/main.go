@@ -1,4 +1,4 @@
-// InkBot bridges the tablet's local Qt overlay to the Claude Messages API.
+// InkBot bridges the tablet's local Qt overlay to a single selected provider.
 package main
 
 import (
@@ -17,12 +17,28 @@ import (
 const listenAddr = "127.0.0.1:47831"
 
 func main() {
-	demo := flag.Bool("demo", false, "test InkBot offline without a key or Claude requests")
-	flag.Parse()
-	if flag.NArg() != 0 {
-		log.Fatal("unexpected arguments; use -help for usage")
+	if len(os.Args) == 2 {
+		switch os.Args[1] {
+		case "chatgpt-login", "chatgpt-status", "chatgpt-logout":
+			if err := runPlanCommand(os.Args[1]); err != nil {
+				log.Fatal(err)
+			}
+			return
+		}
 	}
-	handler, err := newBridge(*demo)
+	demo := flag.Bool("demo", false, "test InkBot offline without any provider requests")
+	plan := flag.Bool("chatgpt", false, "use the ChatGPT plan authorized via inkbot chatgpt-login (no API key)")
+	flag.Parse()
+	if flag.NArg() != 0 || (*demo && *plan) {
+		log.Fatal("select one mode: -demo, -chatgpt or default Claude; account commands: chatgpt-login, chatgpt-status, chatgpt-logout")
+	}
+	var handler *bridge
+	var err error
+	if *plan {
+		handler, err = newPlanBridge()
+	} else {
+		handler, err = newBridge(*demo)
+	}
 	if err != nil {
 		log.Fatal(err)
 	}
@@ -35,7 +51,7 @@ func main() {
 		IdleTimeout:       30 * time.Second,
 		MaxHeaderBytes:    16 << 10,
 	}
-	log.Printf("InkBot listening on %s (demo=%t)", listenAddr, *demo)
+	log.Printf("InkBot listening on %s (demo=%t, provider=%s)", listenAddr, *demo, handler.provider())
 	err = serve(&server)
 	handler.views.close()
 	if err != nil {
@@ -58,9 +74,21 @@ func serve(server *http.Server) error {
 	return err
 }
 
+func newPlanBridge() (*bridge, error) {
+	dir, err := configDir()
+	if err != nil {
+		return nil, err
+	}
+	client, err := newChatGPTClient(dir)
+	if err != nil {
+		return nil, err
+	}
+	return &bridge{plan: client, session: randomHex(16), views: newViewServer()}, nil
+}
+
 func newBridge(demo bool) (*bridge, error) {
 	if demo {
-		return &bridge{demo: true, views: newViewServer()}, nil
+		return &bridge{demo: true, session: randomHex(16), views: newViewServer()}, nil
 	}
 	key := strings.TrimSpace(os.Getenv("ANTHROPIC_API_KEY"))
 	if key == "" {
@@ -70,5 +98,5 @@ func newBridge(demo bool) (*bridge, error) {
 	if model == "" {
 		model = "claude-sonnet-4-6"
 	}
-	return &bridge{api: newClaudeClient(key, model), views: newViewServer()}, nil
+	return &bridge{api: newClaudeClient(key, model), session: randomHex(16), views: newViewServer()}, nil
 }

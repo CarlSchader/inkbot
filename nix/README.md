@@ -18,7 +18,7 @@ nix build .                             # native bridge: result/bin/inkbot
 nix flake check -L                      # build and test, no tablet or API key
 ```
 
-The native package is also `.#inkbot`. Checks exercise Go, the offscreen Qt UI with the demo bridge, the tablet bundle and, on Linux, Home Manager. They do not exercise a physical Marker, the firmware renderer or live Claude requests.
+The native package is also `.#inkbot`. Checks exercise Go, the offscreen Qt UI with the demo bridge, the tablet bundle and, on Linux, Home Manager. They do not exercise a physical Marker, the firmware renderer or live provider requests.
 
 ## Build for the tablet
 
@@ -103,7 +103,7 @@ apiKeyFile = "/run/secrets/anthropic";
 
 Only the **quoted absolute filename** goes into Nix. Keep the key outside the flake and Nix store. Never use a Nix path literal, interpolation, `builtins.readFile`, `home.file` or a command-line key. A file under `/run` must be provisioned again after reboot. The launcher reads it at runtime, not during evaluation, build or activation. Root can inspect the running process environment.
 
-`anthropic` is the only provider. `claude-sonnet-4-6` is the default; use an accessible vision-capable Claude model. Switch again, start the bridge, verify `"demo":false` and then start XOVI as above. An invalid key file blocks startup rather than selecting demo mode. Health reports the mode, not whether Anthropic accepts the key. To return to demo, set `apiKeyFile = null;` and repeat the switch and start sequence.
+`anthropic` is the only provider in the **Home Manager module**. The browser-based [ChatGPT plan setup](../README.md#use-your-chatgpt-plan) is for manual or Vellum installations, not this module. `claude-sonnet-4-6` is the default; use an accessible vision-capable Claude model. Switch again, start the bridge, verify `"demo":false` and then start XOVI as above. An invalid key file blocks startup rather than selecting demo mode. Health reports the mode, not whether Anthropic accepts the key. To return to demo, set `apiKeyFile = null;` and repeat the switch and start sequence.
 
 ### Update or remove
 

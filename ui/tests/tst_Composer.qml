@@ -6,7 +6,10 @@ import ".."
 Item {
     width: 1024
     height: 768
-    ChatOverlay { id: chat }
+    ChatOverlay {
+        id: chat
+        function checkHealth() {} // Local editor tests never contact the bridge.
+    }
 
     // QtTest crops the captured window in physical pixels, even for a
     // nested item. Request the whole frame and map the test points into it.

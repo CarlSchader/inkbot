@@ -4,6 +4,8 @@ Item {
     id: thread
     property int em: 20
     property var messages: []
+    property string assistant: "InkBot"
+    property string heading: "Start a conversation"
     property string hint
     readonly property int inset: Math.round(em * 0.52)
     clip: true
@@ -39,7 +41,8 @@ Item {
         Text {
             width: parent.width
             visible: thread.height > thread.em * 9
-            text: "Start a conversation"
+            text: thread.heading
+            textFormat: Text.PlainText
             font.pixelSize: Math.round(thread.em * 1.21)
             font.weight: Font.DemiBold
             horizontalAlignment: Text.AlignHCenter
@@ -83,7 +86,7 @@ Item {
                     x: mine ? stack.width - width : 0
                     width: Math.min(stack.width * 0.93,
                                     Math.max(thread.em * 5.5, body.implicitWidth + padding * 2,
-                                             hasInk ? stack.width * 0.78 : 0))
+                                             speaker.implicitWidth + padding * 2, hasInk ? stack.width * 0.78 : 0))
                     height: contents.height + padding * 1.6
                     color: mine ? "#e4e4e4" : "white"
                     radius: thread.em * 0.6
@@ -97,7 +100,10 @@ Item {
                         width: parent.width - 2 * bubble.padding
                         spacing: thread.em * 0.22
                         Text {
-                            text: bubble.mine ? (bubble.modelData.includedView ? "YOU  ·  VIEW" : "YOU") : "CLAUDE"
+                            id: speaker
+                            objectName: bubble.mine ? "userLabel" : "assistantLabel"
+                            text: bubble.mine ? (bubble.modelData.includedView ? "YOU  ·  VIEW" : "YOU") : thread.assistant.toUpperCase()
+                            textFormat: Text.PlainText
                             color: "#444444"
                             font.weight: Font.DemiBold
                             font.letterSpacing: thread.em * 0.06

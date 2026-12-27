@@ -167,7 +167,8 @@ async function run() {
   await dev.waitIdle(500, 8000);
   if (options.includes('--capture-only')) return save('state');
   const health = await (await api('/health')).json();
-  assert(health.ok === true && health.demo === true, 'An offline demo bridge is required');
+  assert(health.ok === true && health.demo === true && health.provider === 'demo',
+    'An offline demo bridge is required');
   assert.equal(health.rmShot === true, views, 'Unexpected rm-shot capability');
   const observer = await api('/test/observations');
   if (stock) {
@@ -175,7 +176,11 @@ async function run() {
     assert.equal(observer.status, 404, 'Stock run must not have an observer');
     assert(launcher(), 'Expected an open notebook with chat closed');
     await tap(1495, 408);
-    await tap(840, 2095);
+    // Changing from the observer to the release bridge invalidates the
+    // previous chat, even though both were deliberately in demo mode.
+    await tap(1318, 66); // New chat
+    await tap(1318, 66); // Clear?
+    await until(() => selected(840, 1603), 'New chat did not restore the editor');
     await type('ok');
     if (views) {
       await review();

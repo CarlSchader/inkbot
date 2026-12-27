@@ -20,13 +20,26 @@ const (
 )
 
 type bridge struct {
-	demo  bool
-	api   claudeClient
-	busy  atomic.Bool
-	views *viewServer
+	demo    bool
+	api     claudeClient
+	plan    *chatGPTClient
+	session string // random instance ID, not an OAuth credential
+	busy    atomic.Bool
+	views   *viewServer
+}
+
+func (b *bridge) provider() string {
+	if b.demo {
+		return "demo"
+	}
+	if b.plan != nil {
+		return "chatgpt"
+	}
+	return "anthropic"
 }
 
 type chatRequest struct {
+	Session   string          `json:"session,omitempty"`
 	Messages  history         `json:"messages"`
 	Context   *pageContext    `json:"context"`
 	PageImage json.RawMessage `json:"pageImage"`
@@ -85,7 +98,7 @@ func (b *bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			fail(w, http.StatusMethodNotAllowed, "Use GET.")
 			return
 		}
-		health := map[string]bool{"ok": true, "demo": b.demo}
+		health := map[string]any{"ok": true, "demo": b.demo, "provider": b.provider(), "session": b.session}
 		if b.views.available() {
 			health["rmShot"] = true
 		}
@@ -139,6 +152,12 @@ func (b *bridge) chat(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "Invalid chat JSON. Use integer [x,y] ink points.")
 		return
 	}
+	// Never send an old panel's history to a newly connected account.
+	// Legacy clients can still use the demo and Claude, but cannot use a plan.
+	if (chat.Session != "" && chat.Session != b.session) || (b.plan != nil && chat.Session == "") {
+		fail(w, http.StatusConflict, "InkBot changed. Reopen the panel and start a new chat.")
+		return
+	}
 	if err := validate(chat.Messages); err != nil {
 		fail(w, http.StatusBadRequest, err.Error())
 		return
@@ -157,9 +176,15 @@ func (b *bridge) chat(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, map[string]string{"reply": chat.demoReply()})
 		return
 	}
-	reply, problem := b.api.reply(r.Context(), messages)
-	if problem != nil {
-		fail(w, problem.status, problem.message)
+	var reply string
+	var issue *problem
+	if b.plan != nil {
+		reply, issue = b.plan.reply(r.Context(), messages)
+	} else {
+		reply, issue = b.api.reply(r.Context(), messages)
+	}
+	if issue != nil {
+		fail(w, issue.status, issue.message)
 		return
 	}
 	writeJSON(w, http.StatusOK, map[string]string{"reply": reply})
@@ -184,7 +209,7 @@ func (c *chatRequest) demoReply() string {
 	if len(extras) != 0 {
 		kind += " with " + strings.Join(extras, " and ")
 	}
-	return "Offline demo: received your " + kind + ". Nothing was sent to Claude."
+	return "Offline demo: received your " + kind + ". Nothing was sent to an AI service."
 }
 
 // Only fixed validation messages are safe to show. Never echo the input or a decoder error.

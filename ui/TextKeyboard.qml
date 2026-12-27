@@ -4,6 +4,7 @@ Item {
     id: keyboard
     property int em: 20
     property alias text: editor.text
+    property string placeholder: "Write a message…"
     property bool shifted: false
     property int page: 0
     readonly property int keyHeight: Math.round(em * 2.22)
@@ -109,11 +110,13 @@ Item {
                 cursorVisible: false
             }
             Text {
+                objectName: "draftPlaceholder"
                 x: editor.x + keyboard.gap
                 visible: editor.length === 0
                 font.pixelSize: keyboard.em
                 color: "#666666"
-                text: "Message Claude…"
+                textFormat: Text.PlainText
+                text: keyboard.placeholder
             }
             Rectangle {
                 x: editor.x + editor.cursorRectangle.x
