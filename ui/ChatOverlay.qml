@@ -19,6 +19,11 @@ Item {
     // Only completed pairs go into messages. The submitted draft, one live
     // bubble and its parser cursor are private to the in-flight request.
     property var turn: null
+    // Presentation only. A fast stream can finish in less than one display
+    // refresh. The validated reply is already in history while these last
+    // batches paint. Never carry them into a different conversation.
+    property var tail: null
+    onMessagesChanged: tail = null
     property string partial: ""
     property bool readingDocuments: false
     property bool streamingAvailable: false
@@ -477,19 +482,25 @@ Item {
         if (includeView)
             user.includedView = true // UI only; never part of the wire payload.
         const xhr = createRequest()
+        tail = null
         turn = {
             draft: saveDraft(), user: user, usingDocuments: !!body.documents,
             cancel: body.requestId ? {session: body.session, requestId: body.requestId} : null,
             display: messages.slice(2 - history.limit).concat([user, {role: "assistant", pending: true}]),
-            streaming: streamingAvailable, cursor: 0, result: null
+            streaming: streamingAvailable, cursor: 0, result: null,
+            preview: {text: "", ends: [], shown: 0}
         }
         request = xhr
         loadDraft(null)
         preparing = false
         timeout.restart()
         xhr.onreadystatechange = function() {
-            if (xhr === request && current === attempt && xhr.readyState === XMLHttpRequest.DONE)
+            if (xhr !== request || current !== attempt)
+                return
+            if (xhr.readyState === XMLHttpRequest.DONE)
                 finishPost(xhr)
+            else if (turn.streaming && !partial)
+                previewStream(xhr) // First words, including after a document reset.
         }
         try {
             xhr.open("POST", "http://127.0.0.1:47831/v1/chat")
@@ -500,6 +511,37 @@ Item {
         }
     }
 
+    function previewStream(xhr) {
+        if (xhr && xhr.readyState === XMLHttpRequest.LOADING && xhr.status === 200
+                && !readStream(xhr.responseText, false))
+            fail(invalidReply)
+    }
+
+    // Keep actual delta boundaries, never invent a typing effect for a single
+    // block. Catch up in at most eight refreshes even for a 32 KiB burst.
+    function nextBatch(preview) {
+        const target = preview.shown + Math.max(28, Math.ceil(preview.text.length / 8))
+        const ends = preview.ends
+        let count = 0
+        while (count < ends.length && preview.shown < target)
+            preview.shown = ends[count++]
+        if (count)
+            ends.splice(0, count)
+        return preview.text.slice(0, preview.shown)
+    }
+
+    function paintTail(display, preview, prefix = "") {
+        const text = prefix || nextBatch(preview)
+        tail = preview.ends.length ? {display: display, preview: preview, text: text} : null
+    }
+
+    function discardPreview(preview) {
+        preview.text = ""
+        preview.ends.length = 0
+        preview.shown = 0
+        transcript.sawPartial = false
+    }
+
     // Qt exposes the cumulative response while LOADING. Consume only complete
     // lines: even a UTF-8 character may straddle network reads. Update one
     // Text item per batch, not the entire transcript for every provider token.
@@ -507,7 +549,8 @@ Item {
         const state = turn
         if (typeof text !== "string" || text.length < state.cursor || text.length > 1024 * 1024)
             return false
-        let next = partial
+        const preview = state.preview
+        let next = preview.text
         let reading = readingDocuments
         try {
             while (state.cursor < text.length) {
@@ -523,9 +566,12 @@ Item {
                     next += event.delta
                     if (next.length > 32768)
                         return false
+                    if (event.delta.length)
+                        preview.ends.push(next.length)
                     reading = false
                 } else if (fields === 1 && event.reset === true) {
                     next = ""
+                    discardPreview(preview)
                     reading = true
                 } else if (typeof event.reply === "string"
                            && (fields === 1 || (fields === 2 && Array.isArray(event.sources)))) {
@@ -540,11 +586,22 @@ Item {
         } catch (error) {
             return false
         }
-        if (done)
-            return state.cursor === text.length && !!state.result
-        partial = next
-        readingDocuments = reading
-        return true
+        if (state.result && state.result.error !== undefined) {
+            // DONE still handles the status and restores the draft. Do not
+            // reveal any more of a failed answer while waiting for it.
+            discardPreview(preview)
+            partial = ""
+            readingDocuments = false
+        } else {
+            preview.text = next
+            if (!done) {
+                // A poll can follow LOADING before the first prefix paints.
+                if (preview.shown === 0 || transcript.sawPartial)
+                    partial = nextBatch(preview)
+                readingDocuments = reading
+            }
+        }
+        return !done || (state.cursor === text.length && !!state.result)
     }
 
     readonly property string invalidReply: "Invalid response from the InkBot bridge. Please retry."
@@ -585,6 +642,14 @@ Item {
         }
         const user = turn.user
         messages = messages.concat([user, reply]).slice(-history.limit)
+        const preview = turn.preview
+        // LOADING and DONE can run before a single frame is drawn. Keep an
+        // unpainted first prefix even with just one delta left. If the reader
+        // already saw a batch, advance normally instead of holding it again.
+        if (opened && transcript.following && preview.ends.length && preview.text.trim() === reply.text) {
+            const prefix = transcript.sawPartial ? "" : preview.text.slice(0, preview.shown)
+            paintTail(turn.display, preview, prefix)
+        }
         clearTurn()
         history.append(user, reply)
     }
@@ -595,6 +660,7 @@ Item {
             forceActiveFocus()
             checkHealth(true)
         } else {
+            tail = null
             focus = false
             cancelHealth()
             history.hide()
@@ -653,17 +719,18 @@ Item {
         onTriggered: chat.finishCancel(false)
     }
     Timer {
-        // Short e-ink-friendly batches, even on Qt versions which only emit
-        // one LOADING notification. DONE always drains the last batch now.
+        // Some Qt versions only notify LOADING once.
         interval: 100
         repeat: true
         running: !!chat.request && chat.turn.streaming
-        onTriggered: {
-            const xhr = chat.request
-            if (xhr && xhr.readyState === XMLHttpRequest.LOADING && xhr.status === 200
-                    && !chat.readStream(xhr.responseText, false))
-                chat.fail(chat.invalidReply)
-        }
+        onTriggered: chat.previewStream(chat.request)
+    }
+    Timer {
+        // Give the first prefix a full interval, independent of the poll clock.
+        interval: 100
+        repeat: true
+        running: !!chat.tail
+        onTriggered: if (chat.tail) chat.paintTail(chat.tail.display, chat.tail.preview)
     }
     Timer {
         id: healthTimeout
@@ -1178,14 +1245,16 @@ Item {
             }
         }
         Transcript {
+            id: transcript
             visible: chat.composing
+            onFollowingChanged: if (!following) chat.tail = null
             x: chatPanel.margin
             y: accessBar.y + (accessBar.visible ? accessBar.height + chat.gap : 0)
             width: chatPanel.innerWidth
             height: Math.max(0, feedback.y - y - chat.gap)
             em: chat.em
-            messages: chat.turn ? chat.turn.display : chat.messages
-            partial: chat.partial
+            messages: chat.turn ? chat.turn.display : chat.tail ? chat.tail.display : chat.messages
+            partial: chat.tail ? chat.tail.text : chat.partial
             assistant: chat.assistant
             heading: chat.provider === "demo" ? "Try the offline demo" :
                      chat.provider ? "Chat with " + chat.assistant : "Start a conversation"

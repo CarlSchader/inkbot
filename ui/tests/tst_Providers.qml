@@ -1,5 +1,6 @@
 // Drive the real panel and wire format without a bridge, accounts or page data.
 import QtQuick 2.15
+import QtQuick.Window 2.15
 import QtTest 1.3
 import ".."
 
@@ -515,6 +516,180 @@ Item {
             next.finish({reply: "Done"})
         }
 
+        function test_firstDeltaAfterDocumentRead() {
+            host.rmSceneView = notebook
+            streamHealth("chatgpt")
+            draftWithInk("")
+            const post = stream()
+            const bubble = control("liveReply")
+            post.chunk('{"reset":true}\n')
+            tryVerify(() => chat.readingDocuments)
+            // The last tool round may finish before the next polling tick.
+            post.chunk('{"delta":"First words"}\n{"delta":" from th')
+            compare(bubble.text, "First words")
+            verify(!chat.readingDocuments && chat.busy && !chat.messages.length)
+            post.responseText += 'e page"}\n'
+            post.finish({reply: "First words from the page", sources: ["Book · page 1"]})
+            compare(chat.messages.length, 2)
+            compare(chat.messages[1].text, "First words from the page")
+            compare(chat.messages[1].sources[0], "Book · page 1")
+        }
+
+        // All provider deltas and DONE can arrive before the first 100 ms tick.
+        function finishBurst(post, reply, mode) {
+            const wire = '{"delta":"Discard tool-round text"}\n{"reset":true}\n' +
+                         reply.split(" ").map(word => JSON.stringify({delta: word + " "}) + "\n").join("")
+            if (mode === "loading")
+                post.chunk(wire)
+            else
+                post.responseText = wire
+            post.finish({reply: reply, sources: ["Book · page 1"]})
+        }
+
+        function test_fastStream_data() {
+            return [{tag: "loading"}, {tag: "done"}]
+        }
+        function test_fastStream(row) {
+            host.rmSceneView = notebook
+            streamHealth("chatgpt")
+            draftWithInk("")
+            const post = stream()
+            const text = "The trail starts by the lake. ".repeat(8).trim()
+            finishBurst(post, text, row.tag)
+            verify(!chat.busy && !chat.request && !chat.turn && !chat.partial)
+            compare(chat.messages[1].text, text)
+            const bubble = control("liveReply")
+            const firstWords = bubble.text
+            verify(text.startsWith(firstWords) && firstWords.length > 0 && firstWords.length < text.length)
+            tryVerify(() => bubble.text.length > firstWords.length, 600)
+            verify(text.startsWith(bubble.text) && bubble.text.endsWith(" "))
+            tryVerify(() => !chat.tail, 1500)
+            compare(control("assistantMessage").text, text)
+            compare(control("sourceLabels").text, "Sources\nBook · page 1")
+        }
+
+        function test_shortBurst_data() {
+            return [{tag: "loading"}, {tag: "done"}, {tag: "one-left"}, {tag: "poll"}]
+        }
+        function test_shortBurst(row) {
+            streamHealth("chatgpt")
+            chat.draft = "Weather?"
+            const post = stream()
+            const prefix = "Rain is likely early on Friday. "
+            const text = prefix + "Take an umbrella."
+            const parts = row.tag === "one-left" ? [prefix, text.slice(prefix.length)] : text.match(/\S+\s*/g)
+            const wire = parts.map(delta => JSON.stringify({delta: delta}) + "\n").join("")
+            // A change to partial alone does not prove it survived until paint.
+            const frames = []
+            function observe() {
+                const bubble = findChild(chat, "liveReply")
+                if (bubble && bubble.visible && bubble.text !== "…")
+                    frames.push(bubble.text)
+            }
+            host.Window.window.frameSwapped.connect(observe)
+            try {
+                if (row.tag === "done")
+                    post.responseText = wire
+                else
+                    post.chunk(wire)
+                if (row.tag === "poll")
+                    chat.previewStream(post) // Poll tick between LOADING and the first paint.
+                post.finish({reply: text}) // no event loop turn between LOADING and DONE
+                verify(!chat.busy && !chat.turn)
+                compare(chat.messages[1].text, text)
+                tryVerify(() => frames.length > 0, 500, "No prefix frame")
+                compare(frames[0], prefix)
+                tryVerify(() => !chat.tail, 1000)
+                compare(control("assistantMessage").text, text)
+            } finally {
+                host.Window.window.frameSwapped.disconnect(observe)
+            }
+        }
+
+        function test_pollBeforePaintStillHandlesResetAndError() {
+            streamHealth("chatgpt")
+            chat.draft = "Question"
+            const post = stream()
+            post.chunk('{"delta":"Discard this"}\n')
+            post.responseText += '{"reset":true}\n{"delta":"New round"}\n'
+            chat.previewStream(post)
+            compare(chat.partial, "New round")
+            post.responseText += '{"error":"failed","status":502}\n'
+            chat.previewStream(post)
+            compare(chat.partial, "")
+            post.reply(200, post.responseText)
+            verify(!chat.tail && !chat.messages.length && chat.draft === "Question")
+        }
+
+        function test_paintedPrefixDoesNotDelayLastDelta() {
+            streamHealth("chatgpt")
+            chat.draft = "Question"
+            const post = stream()
+            post.chunk('{"delta":"Already visible"}\n')
+            verify(waitForRendering(chat, 500))
+            post.responseText += '{"delta":" and done"}\n'
+            post.finish({reply: "Already visible and done"})
+            verify(!chat.tail)
+            compare(control("assistantMessage").text, "Already visible and done")
+        }
+
+        function test_closeDuringBurst() {
+            streamHealth("chatgpt")
+            chat.draft = "Question"
+            const text = "One more word. ".repeat(16).trim()
+            finishBurst(stream(), text, "done")
+            verify(!!chat.tail)
+            chat.opened = false
+            verify(!chat.tail)
+            compare(chat.messages[1].text, text)
+        }
+
+        function test_snapshotIsImmediate_data() {
+            return ["one", "loading", "snapshot", "different", "after-reset"].map(tag => ({tag: tag}))
+        }
+        function test_snapshotIsImmediate(row) {
+            streamHealth("chatgpt")
+            chat.draft = "Question"
+            const post = stream()
+            const text = "One block.\n".repeat(121) + "End."
+            const delta = JSON.stringify({delta: text}) + "\n"
+            if (row.tag === "one")
+                post.responseText = delta
+            if (row.tag === "loading")
+                post.chunk(delta)
+            if (row.tag === "different")
+                post.responseText = '{"delta":"Different words "}\n'.repeat(15)
+            if (row.tag === "after-reset") {
+                post.chunk('{"delta":"Looking that up"}\n')
+                verify(waitForRendering(chat, 500))
+                post.responseText += '{"reset":true}\n' + delta
+            }
+            post.finish({reply: text})
+            verify(!chat.tail)
+            const answer = control("assistantMessage")
+            compare(answer.text, text)
+            const list = control("transcript")
+            tryVerify(() => list.contentHeight > list.height * 2)
+            waitForRendering(chat, 250)
+            const top = answer.mapToItem(list, 0, 0).y
+            verify(!list.atYEnd && top >= 0 && top < list.height, "First line off screen: " + list.contentY)
+        }
+
+        function test_terminalErrorWhileLoading() {
+            streamHealth("chatgpt")
+            draftWithInk("Keep this draft")
+            const post = stream()
+            post.chunk('{"delta":"temporary. "}\n'.repeat(80) + '{"error":"failed","status":502}\n')
+            compare(chat.partial, "")
+            wait(250) // Hold DONE across two preview ticks.
+            compare(control("liveReply").text, "…")
+            verify(chat.busy && !chat.messages.length)
+            post.reply(200, post.responseText)
+            compare(chat.errorText, "failed")
+            compare(chat.draft, "Keep this draft")
+            verify(chat.hasInk && chat.canSend && !chat.messages.length && !chat.tail)
+        }
+
         function test_failedStream_data() {
             return [
                 {tag: "early-eof", tail: ""},
@@ -534,7 +709,7 @@ Item {
             post.chunk('{"delta":"draft answer"}\n')
             tryCompare(chat, "partial", "draft answer")
             post.reply(200, post.responseText + row.tail)
-            verify(!chat.busy && !chat.turn && !chat.partial && chat.hasInk && chat.canSend)
+            verify(!chat.busy && !chat.turn && !chat.partial && !chat.tail && chat.hasInk && chat.canSend)
             compare(chat.draft, "Keep")
             compare(chat.messages.length, 0)
             compare(chat.showUsage, row.tag === "usage")

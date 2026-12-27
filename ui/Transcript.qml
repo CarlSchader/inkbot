@@ -1,4 +1,5 @@
 import QtQuick 2.15
+import QtQuick.Window 2.15
 
 Item {
     id: thread
@@ -412,9 +413,15 @@ Item {
         pending = live
         Qt.callLater(revealLatest)
     }
-    onPartialChanged: {
-        if (pending && partial)
-            sawPartial = true
+    // A synchronous LOADING → DONE can replace the text before it paints.
+    // Only follow the end of an answer the reader actually saw in progress.
+    Connections {
+        target: thread.visible && thread.pending && thread.partial && !thread.sawPartial
+                ? thread.Window.window : null
+        function onFrameSwapped() {
+            thread.sawPartial = true
+            Qt.callLater(thread.revealLatest)
+        }
     }
     onVisibleChanged: if (visible) Qt.callLater(revealLatest)
 
