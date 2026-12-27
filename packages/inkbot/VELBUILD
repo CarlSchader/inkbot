@@ -1,7 +1,7 @@
 maintainer="Carl Schader <19509471+CarlSchader@users.noreply.github.com>"
 pkgname=inkbot
-pkgver=0.1.0
-pkgrel=1
+pkgver=0.2.0
+pkgrel=0
 upstream_author="CarlSchader"
 category="ui"
 pkgdesc="AI chat for reMarkable notebooks, PDFs and EPUBs with Claude, pen input and optional page images"
@@ -9,7 +9,7 @@ url="https://github.com/$upstream_author/$pkgname"
 arch="aarch64 armv7"
 license="MIT"
 depends="xovi qt-resource-rebuilder>=19 qt-resource-rebuilder<20 remarkable-os>=3.24 remarkable-os<3.31 !rm-agent !inkcolumn"
-_commit="418982954b287284e3d13c12589f5dbf69f0b370"
+_commit="c4210f4fa3f69657dd8c67941b3117f04dd9f429"
 readmeurl="https://raw.githubusercontent.com/$upstream_author/$pkgname/$_commit/README.md"
 source="$pkgname-$_commit.tar.gz::$url/archive/$_commit.tar.gz"
 builddir="$srcdir/$pkgname-$_commit"
@@ -37,7 +37,7 @@ package() {
 	install -m644 LICENSE "$app"/LICENSE
 	printf 'INKBOT_FLAGS=-demo\n' > "$app"/demo.env
 	chmod 644 "$app"/demo.env
-	for component in ChatOverlay InkPad KeyButton PageContext TextKeyboard Transcript; do
+	for component in ChatOverlay InkPad KeyButton PageContext RmShot TextKeyboard Transcript; do
 		install -Dm644 "ui/$component.qml" "$app/ui/$component.qml"
 	done
 }
@@ -82,5 +82,5 @@ predeinstall() {
 }
 
 sha512sums="
-dca7c03bd0955eaf0edc35d10fcb0b0db8ecdd675eb99c30f29cc2f6183a53849a16b7bf6f72e6a6c71ebee5760670a82767532c6df7c8f56b8b33cf9245e556  inkbot-418982954b287284e3d13c12589f5dbf69f0b370.tar.gz
+1c9a8d832977f5ee6e851a1af0bfb66f1123ab35acf5fc3871b5ed50efa15f48f556ec97a64e52b149028b0aeda6ec03b271465c043ea4d7bd22f5c7e4b0ef6f  inkbot-c4210f4fa3f69657dd8c67941b3117f04dd9f429.tar.gz
 "

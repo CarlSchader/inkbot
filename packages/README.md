@@ -1,6 +1,8 @@
 # Packaging InkBot for Vellum
 
-`inkbot/VELBUILD` is a standalone recipe for **0.1.0-r1**. It is not a catalog listing. See the [tablet guide](../README.md) for precautions, supported firmware, migration, activation and removal. The APK is for Vellum on reMarkable, **not Android**.
+`inkbot/VELBUILD` is a standalone recipe for **0.2.0-r0**. It is not a catalog listing. See the [tablet guide](../README.md) for precautions, supported firmware, migration, activation and removal. The APK is for Vellum on reMarkable, **not Android**.
+
+Both APKs include the `RmShot.qml` client, **not** the screenshot plugins. Text and ink work without them. **View unavailable** is expected by default. The [optional image review](../README.md#optional-paper-pro-page-images) requires separately installed, verified extensions and a specific Paper Pro 3.27.1.0 portrait layout. Don't overwrite package-managed XOVI files to enable it.
 
 ## Build locally
 
@@ -21,20 +23,20 @@ The recipe fetches the **pinned public commit**, not your working tree, checks i
 
 Outputs:
 
-- `dist/aarch64/inkbot-0.1.0-r1.apk` and `dist/armv7/inkbot-0.1.0-r1.apk`
+- `dist/aarch64/inkbot-0.2.0-r0.apk` and `dist/armv7/inkbot-0.2.0-r0.apk`
 - `dist/inkbot-dev.rsa.pub` — **public** signing key. Override the basename at build time, e.g. `make vellum VBUILD_KEY_NAME=inkbot-lab`. An isolated test build may use a name such as `inkbot-local-<12 hex digits>.rsa.pub`. The filename must match the APK signature: **do not rename it**.
 
 vbuild creates or reuses the corresponding private key under `~/.config/vbuild/` and updates `abuild.conf`. Keep the private key there; never transfer, publish or commit it. Don't start another vbuild job using the same configuration during a build.
 
 ## Sideload a signed test build
 
-Only trust a key from your own build or a signer you verified independently. A trusted key can authorize **any** package, including root scripts. Use the tablet guide to back up first, return to stock, remove any manual InkBot install, and prepare Vellum, XOVI and qt-resource-rebuilder v19. **Migrating from `rm-agent` or `inkcolumn`?** Remove it first; the package declares conflicts, not replacements. InkBot will not import or remove either old key. Keep SSH recovery access. These steps do not start Claude, XOVI or the bridge.
+Only trust a key from your own build or a signer you verified independently. A trusted key can authorize **any** package, including root scripts. Use the tablet guide to back up first, return to stock, remove any manual InkBot install, and prepare Vellum, XOVI and qt-resource-rebuilder v19. If Home Manager owns InkBot, [disable it first](../nix/README.md#update-or-remove). **Migrating from `rm-agent` or `inkcolumn`?** Remove it first; the package declares conflicts, not replacements. InkBot will not import or remove either old key. Keep SSH recovery access. These steps do not start Claude, XOVI or the bridge.
 
 On your computer, pick the tablet architecture and the **matching public key**. Check the SSH host key. Stop on any error, including a pre-existing staging directory:
 
 ```sh
 arch=aarch64                # or armv7
-apk=inkbot-0.1.0-r1.apk
+apk=inkbot-0.2.0-r0.apk
 pub=inkbot-dev.rsa.pub      # use your actual signer filename here and below
 sha256sum "dist/$arch/$apk" "dist/$pub"
 ssh root@10.11.99.1 'umask 077; mkdir /home/root/inkbot-stage' &&
@@ -45,7 +47,7 @@ In a tablet SSH shell:
 
 ```sh
 cd /home/root/inkbot-stage
-apk=inkbot-0.1.0-r1.apk
+apk=inkbot-0.2.0-r0.apk
 pub=inkbot-dev.rsa.pub
 sha256sum "$apk" "$pub"
 ```

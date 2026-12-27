@@ -21,7 +21,7 @@ lic=home/root/.vellum/licenses/inkbot
 mkdir -p "$work/$app/ui" "$work/$lic"
 cp LICENSE tablet/inkbot.sh tablet/inkbot.service "$work/$app/"
 cp tablet/inkbot.qmd "$work/$app/inkbot.qmd.in"
-for name in ChatOverlay InkPad KeyButton PageContext TextKeyboard Transcript; do
+for name in ChatOverlay InkPad KeyButton PageContext RmShot TextKeyboard Transcript; do
     cp "ui/$name.qml" "$work/$app/ui/"
 done
 printf 'INKBOT_FLAGS=-demo\n' > "$work/$app/demo.env"
