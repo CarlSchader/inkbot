@@ -113,6 +113,9 @@ func (c *claudeClient) step(ctx context.Context, t *modelTurn) (string, *problem
 		messages = append(messages, map[string]any{"role": "assistant", "content": calls}, map[string]any{"role": "user", "content": results})
 	}
 	payload := map[string]any{"model": c.model, "max_tokens": 1024, "system": t.prompt(), "messages": messages}
+	if t.stream != nil {
+		payload["stream"] = true
+	}
 	t.addTools(payload, "anthropic")
 	body, err := json.Marshal(payload)
 	if err != nil {
@@ -126,6 +129,9 @@ func (c *claudeClient) step(ctx context.Context, t *modelTurn) (string, *problem
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("anthropic-version", "2023-06-01")
 	req.Header.Set("x-api-key", c.key)
+	if t.stream != nil {
+		req.Header.Set("Accept", "text/event-stream")
+	}
 	resp, err := c.http.Do(req)
 	if err != nil {
 		return "", networkProblem(err)
@@ -133,6 +139,9 @@ func (c *claudeClient) step(ctx context.Context, t *modelTurn) (string, *problem
 	defer resp.Body.Close()
 	if resp.StatusCode != http.StatusOK {
 		return "", claudeProblem(resp.StatusCode)
+	}
+	if t.stream != nil {
+		return readClaudeStream(resp.Body, t)
 	}
 	var result struct {
 		Error      json.RawMessage

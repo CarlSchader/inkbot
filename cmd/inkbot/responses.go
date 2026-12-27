@@ -1,7 +1,6 @@
 package main
 
 import (
-	"bufio"
 	"bytes"
 	"context"
 	"encoding/base64"
@@ -11,7 +10,6 @@ import (
 	"net"
 	"net/http"
 	"strings"
-	"unicode/utf8"
 )
 
 // The caller supplies the bounded, no-redirect client, OAuth access token and
@@ -148,6 +146,8 @@ func (b *toolBatch) collectItem(item responsesItem) bool {
 		b.calls = append(b.calls, toolCall{id: item.CallID, name: item.Name, args: json.RawMessage(item.Arguments)})
 		replay = map[string]any{"type": "function_call", "namespace": toolNamespace,
 			"name": item.Name, "call_id": item.CallID, "arguments": item.Arguments}
+	case "message":
+		return item.Status == "" || item.Status == "completed"
 	case "reasoning":
 		if item.Encrypted == "" {
 			return true
@@ -213,45 +213,29 @@ func (e *responsesEvent) appendFinalText(reply *strings.Builder) {
 	}
 }
 
-// A plan restriction may arrive *after* text. Only release the reply on a
-// completed event, never on EOF, [DONE], or a single content part's done event.
+// A plan restriction may arrive *after* visible text. Preview deltas only;
+// commit neither the answer nor any tool call until response.completed.
 func readResponsesStream(r io.Reader, t *modelTurn) (string, *problem) {
-	const maxEvent = 256 << 10
-	scan := bufio.NewScanner(io.LimitReader(r, 4<<20))
-	scan.Buffer(nil, maxEvent)
+	events := newProviderEvents(r)
 	invalid := &problem{502, "Invalid response from ChatGPT."}
-	var data []byte
 	var reply strings.Builder
 	var deltas bool
 	var done toolBatch
-	for lines := 0; scan.Scan(); lines++ {
-		if lines >= 64<<10 { // bound work even for tiny events and comments
+	for {
+		err := events.next()
+		if err == io.EOF || (err == nil && events.done()) {
+			return "", &problem{502, "ChatGPT stream ended before completion. Try again later."}
+		}
+		if err == errSSE {
 			return "", invalid
 		}
-		line := scan.Bytes()
-		if len(line) != 0 {
-			// SSE joins data fields with newlines. Ignore comments and other
-			// fields; the Responses JSON carries the event type.
-			if field, ok := bytes.CutPrefix(line, []byte("data:")); ok {
-				if len(data)+len(field)+1 > maxEvent {
-					return "", invalid
-				}
-				data = append(data, field...)
-				data = append(data, '\n')
-			}
-			continue
-		}
-		if len(data) == 0 {
-			continue
-		}
-		if bytes.Equal(bytes.TrimSpace(data), []byte("[DONE]")) {
-			break
+		if err != nil {
+			return "", responsesNetworkProblem(err)
 		}
 		var e responsesEvent
-		if !utf8.Valid(data) || json.Unmarshal(data, &e) != nil {
+		if json.Unmarshal(events.data, &e) != nil || !events.matches(e.Type) {
 			return "", invalid
 		}
-		data = data[:0]
 		if e.Response.Error != nil {
 			return "", responsesProblem(502, *e.Response.Error)
 		}
@@ -269,14 +253,18 @@ func readResponsesStream(r io.Reader, t *modelTurn) (string, *problem) {
 			if e.Delta == nil {
 				return "", invalid
 			}
-			reply.WriteString(*e.Delta)
+			if issue := t.appendVisible(&reply, *e.Delta); issue != nil {
+				return "", issue
+			}
 			deltas = true
 		case "response.output_text.done", "response.refusal.done":
 			if !deltas {
+				part := e.Text
 				if e.Type == "response.refusal.done" {
-					reply.WriteString(e.Refusal)
-				} else {
-					reply.WriteString(e.Text)
+					part = e.Refusal
+				}
+				if issue := t.appendVisible(&reply, part); issue != nil {
+					return "", issue
 				}
 			}
 			deltas = false
@@ -306,17 +294,7 @@ func readResponsesStream(r io.Reader, t *modelTurn) (string, *problem) {
 			}
 			return text, nil
 		}
-		if reply.Len() > maxReplyBytes {
-			return "", &problem{502, "ChatGPT reply too long. Ask for a shorter answer."}
-		}
 	}
-	if err := scan.Err(); err != nil {
-		if errors.Is(err, bufio.ErrTooLong) {
-			return "", invalid
-		}
-		return "", responsesNetworkProblem(err)
-	}
-	return "", &problem{502, "ChatGPT stream ended before completion. Try again later."}
 }
 
 func responsesNetworkProblem(err error) *problem {

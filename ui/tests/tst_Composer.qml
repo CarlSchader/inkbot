@@ -113,6 +113,41 @@ Item {
             return false
         }
 
+        function test_heldPen() {
+            chat.mode = "ink"
+            const pad = control("inkSurface")
+            const canvas = pad.children.find(child => child instanceof Canvas)
+            const w = pad.width, h = pad.height
+            // Even if texture painting is delayed, the moving Marker must
+            // leave a visible trace in the frame, not just a saved point.
+            canvas.visible = false
+            mousePress(pad, w / 4, h / 8)
+            try {
+                verify(pad.writing && !chat.canSend)
+                tryVerify(() => hasInkAt(pad, 0.25, 0.125), 1000, "Missing pen-down dot")
+                mouseMove(pad, w / 2, h / 8)
+                tryVerify(() => hasInkAt(pad, 0.375, 0.125), 1000, "Missing first held segment")
+                mouseMove(pad, w / 2, h / 2)
+                tryVerify(() => hasInkAt(pad, 0.5, 0.375), 1000, "Missing turn before pen-up")
+                verify(pad.writing && hasInkAt(pad, 0.375, 0.125))
+                canvas.visible = true
+                // Exceed the tip ring and make sure the older line survives.
+                for (let i = 1; i <= 128; i++)
+                    mouseMove(pad, w / 2 + i, h / 2 + i / 2, 1)
+                tryVerify(() => hasInkAt(pad, 0.375, 0.125)
+                          && hasInkAt(pad, 0.5 + 124 / w, 0.5 + 62 / h), 1000, "Long held stroke")
+                verify(pad.writing && pad.pointCount > 110)
+            } finally {
+                canvas.visible = true
+                mouseRelease(pad, w / 2 + 128, h / 2 + 64)
+            }
+            verify(!pad.writing && chat.canSend)
+            compare(pad.strokes.length, 1)
+            tryVerify(() => hasInkAt(pad, 0.375, 0.125))
+            pad.undo()
+            tryVerify(() => !hasInkAt(pad, 0.375, 0.125))
+        }
+
         function test_inkPixels() {
             chat.mode = "ink"
             const pad = control("inkSurface")
@@ -148,6 +183,7 @@ Item {
             const finger = touchEvent(pad)
             finger.press(0, pad, w / 4, h / 4).commit()
             finger.move(0, pad, 3 * w / 4, h / 4).commit()
+            tryVerify(() => pad.writing && hasInkAt(pad, 0.5, 0.25), 1000, "Finger line before release")
             finger.release(0, pad, 3 * w / 4, h / 4).commit()
             tryVerify(() => hasInkAt(pad, 0.5, 0.25), 1000, "Finger line missing in the pad")
             verify(pad.strokes[0].length > 1)

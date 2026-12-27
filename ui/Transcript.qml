@@ -4,34 +4,43 @@ Item {
     id: thread
     property int em: 20
     property var messages: []
+    property string partial: ""
     property string assistant: "InkBot"
     property string heading: "Start a conversation"
     property string hint
     readonly property int inset: Math.round(em * 0.52)
     clip: true
 
-    // Start a long answer at its first line, rather than dropping the reader
-    // on the last screenful. Do this only for a new message, not on scroll.
+    // Follow a live answer until the reader scrolls away. Scrolling back to
+    // the bottom opts back in. A non-streamed long reply opens at line one.
+    property bool following: true
+    property bool pending: false
+    property bool sawPartial: false
     function revealLatest() {
+        if (!visible || !following || list.moving)
+            return
         stack.forceLayout()
         const last = bubbles.itemAt(bubbles.count - 1)
         if (!last)
             return
-        list.cancelFlick()
-        list.contentY = Math.max(0, Math.min(last.y, list.contentHeight - list.height))
+        const bottom = Math.max(0, list.contentHeight - list.height)
+        list.contentY = sawPartial ? bottom : Math.min(last.y, bottom)
     }
-    property bool revealOnOpen: false
     onMessagesChanged: {
-        revealOnOpen = !visible
-        if (visible)
-            Qt.callLater(revealLatest)
-    }
-    onVisibleChanged: {
-        if (visible && revealOnOpen) {
-            revealOnOpen = false
-            Qt.callLater(revealLatest)
+        const live = !!messages.length && !!messages[messages.length - 1].pending
+        if (live || !pending) {
+            list.cancelFlick()
+            following = true
+            sawPartial = false
         }
+        pending = live
+        Qt.callLater(revealLatest)
     }
+    onPartialChanged: {
+        if (pending && partial)
+            sawPartial = true
+    }
+    onVisibleChanged: if (visible) Qt.callLater(revealLatest)
 
     Column {
         anchors.centerIn: parent
@@ -70,6 +79,10 @@ Item {
         flickDeceleration: 6500
         maximumFlickVelocity: thread.em * 45
         pixelAligned: true
+        onMovementStarted: thread.following = false
+        onMovementEnded: thread.following = atYEnd
+        onContentHeightChanged: if (thread.pending && thread.following) Qt.callLater(thread.revealLatest)
+        onHeightChanged: if (thread.pending && thread.following) Qt.callLater(thread.revealLatest)
         Column {
             id: stack
             width: list.width - thread.inset
@@ -81,6 +94,7 @@ Item {
                     id: bubble
                     required property var modelData
                     readonly property bool mine: modelData.role === "user"
+                    readonly property bool live: !!modelData.pending
                     readonly property bool hasInk: !!modelData.ink
                     readonly property bool hasSources: !mine && !!modelData.sources && modelData.sources.length > 0
                     readonly property real padding: thread.inset * 1.3
@@ -88,7 +102,7 @@ Item {
                     width: Math.min(stack.width * 0.93,
                                     Math.max(thread.em * 5.5, body.implicitWidth + padding * 2,
                                              speaker.implicitWidth + padding * 2,
-                                             hasSources ? stack.width : hasInk ? stack.width * 0.78 : 0))
+                                             live || hasSources ? stack.width : hasInk ? stack.width * 0.78 : 0))
                     height: contents.height + padding * 1.6
                     color: mine ? "#e4e4e4" : "white"
                     radius: thread.em * 0.6
@@ -113,8 +127,9 @@ Item {
                         }
                         Text {
                             id: body
+                            objectName: bubble.live ? "liveReply" : bubble.mine ? "userMessage" : "assistantMessage"
                             width: parent.width
-                            text: bubble.modelData.text || ""
+                            text: bubble.live ? thread.partial || "…" : bubble.modelData.text || ""
                             textFormat: Text.PlainText
                             visible: text.length > 0
                             wrapMode: Text.Wrap

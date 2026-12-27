@@ -89,9 +89,18 @@ func TestDocumentConversation(t *testing.T) {
 	steps := make(chan action, 8)
 	wire := make(chan string, 8)
 	var seq atomic.Int64
+	streams := &streamFixture{resume: make(chan struct{}), canceled: make(chan struct{}, 2)}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		if r.URL.Path != "/v1/chat/completions" || r.Method != "POST" || r.Header.Get("Authorization") != "" {
 			t.Error("unexpected provider endpoint, method, or credentials")
+		}
+		raw, err := io.ReadAll(r.Body)
+		if err != nil {
+			t.Error(err)
+			return
+		}
+		if streams.respond(t, w, r, raw) {
+			return
 		}
 		var step action
 		select {
@@ -99,11 +108,6 @@ func TestDocumentConversation(t *testing.T) {
 		default:
 			t.Error("unsolicited provider request")
 			w.WriteHeader(500)
-			return
-		}
-		raw, err := io.ReadAll(r.Body)
-		if err != nil {
-			t.Error(err)
 			return
 		}
 		wire <- string(raw)
@@ -156,8 +160,8 @@ func TestDocumentConversation(t *testing.T) {
 				}
 			}()
 			var health struct {
-				Provider, Session string
-				Documents         bool
+				Provider, Session    string
+				Documents, Streaming bool
 			}
 			deadline := time.Now().Add(5 * time.Second)
 			for {
@@ -177,7 +181,7 @@ func TestDocumentConversation(t *testing.T) {
 			if mode == "demo" {
 				expected = "demo"
 			}
-			if health.Provider != expected || health.Session == "" || health.Documents != (mode == "tools") {
+			if health.Provider != expected || health.Session == "" || health.Documents != (mode == "tools") || health.Streaming != (mode != "demo") {
 				t.Fatal("unexpected provider or capability")
 			}
 			current := map[string]any{"id": active, "pageId": pageID}
@@ -274,6 +278,7 @@ func TestDocumentConversation(t *testing.T) {
 			if sources != "" || strings.Contains(calls[1], "MARKER") {
 				t.Fatal("reused a previous question's reference")
 			}
+			streams.verify(t, client, health.Session)
 		})
 	}
 }

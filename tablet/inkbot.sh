@@ -13,10 +13,11 @@ src=$(CDPATH='' cd "$(dirname "$0")" && pwd -P)
 ui_files='ChatOverlay DocumentAccess InkPad KeyButton PageContext RmShot TextKeyboard Transcript'
 
 die() { echo "inkbot: $*" >&2; exit 1; }
-usage() { die 'usage: inkbot.sh install | login | status | logout | configure openai|openrouter|custom | start demo|live|chatgpt|openai|openrouter|custom | stop | uninstall | stage armv7|arm64 NEW_DIR | preflight [--layout-only]'; }
+usage() { die 'usage: inkbot.sh install | setup [--cli] | resume | login | status | logout | configure openai|openrouter|custom | start demo|live|chatgpt|openai|openrouter|custom | stop | uninstall | stage armv7|arm64 NEW_DIR | preflight [--layout-only]'; }
 exists() { [ -e "$1" ] || [ -L "$1" ]; }
 regular() { [ ! -L "$1" ] && [ -f "$1" ]; }
-owned_link() { [ -L "$1" ] && [ "$(readlink "$1")" = "$2" ]; }
+# Keep trailing newlines significant when comparing literal link targets.
+owned_link() { [ -L "$1" ] && [ "$(readlink "$1" && printf .)" = "$(printf '%s\n.' "$2")" ]; }
 require_free() { if exists "$1"; then die "refusing to overwrite $1; remove the previous installation first"; fi; }
 # The tablet's BusyBox lacks head -c and od -A/-t, but ships hexdump.
 hex() { hexdump -v -e '1/1 "%02x"' "$@"; }
@@ -81,7 +82,7 @@ fi
 # delete a previous installation or its API key.
 legacy_apps='rm-agent inkcolumn'
 case "$1" in
-    install|vellum-link|login|configure|start|preflight)
+    install|vellum-link|setup|resume|login|configure|start|preflight)
         for old in $legacy_apps; do
             for path in "/home/root/$old" "/home/root/.vellum/share/$old" \
                         "$qrr/$old.qmd" "/run/systemd/system/$old.service"; do
@@ -160,18 +161,20 @@ else
     if exists "$template" || ! regular "$pin"; then die 'not a manual installation'; fi
 fi
 case "$1" in
-    login|status|logout|configure|start)
+    setup|resume|login|status|logout|configure|start)
         regular "$base/inkbot" && [ -x "$base/inkbot" ] || die 'missing or unexpected InkBot executable' ;;
 esac
 
 generated_modes='chatgpt openai openrouter custom'
-owned_mode() {
-    if owned_link "$mode" "$config"; then return 0; fi
+selected_mode() {
+    [ -L "$mode" ] && [ "$(stat -c '%u:%h' "$mode")" = 0:1 ] || return 1
+    if owned_link "$mode" "$config"; then printf 'live\n'; return; fi
     for name in demo $generated_modes; do
-        if owned_link "$mode" "$base/$name.env"; then return 0; fi
+        if owned_link "$mode" "$base/$name.env"; then printf '%s\n' "$name"; return; fi
     done
     return 1
 }
+owned_mode() { selected_mode >/dev/null; }
 valid_flags() {
     regular "$1" || return 1
     case "$(stat -c '%u:%a:%h' "$1")" in 0:600:1|0:644:1) ;; *) return 1 ;; esac
@@ -180,6 +183,25 @@ valid_flags() {
 generated_patch() {
     regular "$pin" && head -n 1 "$pin" | grep -Eq '^VERSION "3\.(2[4-9]|30)\.[0-9]+\.[0-9]+"$' &&
         tail -n +2 "$pin" | cmp -s "$template" -
+}
+
+# Check these before prompting for credentials and again before committing a
+# mode switch. A failed or canceled picker leaves the previous bridge alone.
+check_launch() {
+    regular "$service" || die 'missing or unexpected InkBot service'
+    if exists "$mode" && ! owned_mode; then die "conflicting $mode"; fi
+    if ! owned_link "$unit" "$service"; then
+        require_free "$unit"
+        if systemctl cat inkbot.service >/dev/null 2>&1; then die 'conflicting inkbot.service'; fi
+    fi
+    if ! owned_link "$patch" "$pin"; then
+        [ "$base" = "$package" ] || die 'missing manual QMD link; reinstall'
+        require_free "$patch"
+    fi
+    if exists "$pin"; then
+        if [ "$base" = "$package" ] && ! generated_patch; then die "conflicting $pin"; fi
+        [ "$(head -n 1 "$pin")" = "VERSION \"$version\"" ] || die 'firmware changed; rebuild the hashtable and reinstall'
+    fi
 }
 
 stop_bridge() {
@@ -235,6 +257,40 @@ case "$1" in
             rm "$app"
         fi
         ;;
+    setup|resume)
+        # Direct callers may not have the standalone installer's hash checks.
+        # Don't prompt for keys or resume through a shared writable launcher.
+        case "$(stat -c '%u:%a' "$base")" in 0:7[0145][0145]) ;; *) die 'unsafe app directory' ;; esac
+        for file in "$base/inkbot.sh" "$base/inkbot" "$service"; do
+            regular "$file" || die 'unexpected launch file'
+            case "$(stat -c '%u:%a:%h' "$file")" in 0:[4567][0145][0145]:1) ;; *) die 'unsafe launch file' ;; esac
+        done
+        if [ "$1" = setup ]; then
+            [ "$#" -eq 1 ] || { [ "$#" -eq 2 ] && [ "$2" = --cli ]; } || usage
+            check_start
+            check_launch
+            for name in demo $generated_modes; do
+                if [ "$name" = demo ] || exists "$base/$name.env"; then
+                    valid_flags "$base/$name.env" "$name" || die "invalid $name selector"
+                fi
+            done
+            # The wizard prompts on stderr; accept exactly one allowlisted line
+            # on stdout. A sentinel preserves extra or missing newlines.
+            answer=$("$base/inkbot" "$@" && printf .) || exit 1
+            suffix=$(printf '\n.')
+            selected=${answer%"$suffix"}
+            case "$selected" in demo|live|chatgpt|openai|openrouter|custom) ;; *) die 'invalid setup response' ;; esac
+        else
+            [ "$#" -eq 1 ] || usage
+            selected=$(selected_mode) || die 'no previous InkBot mode; run setup'
+            # Do not regenerate a missing or damaged selector on resume.
+            if [ "$selected" != live ]; then
+                valid_flags "$base/$selected.env" "$selected" || die 'invalid previous InkBot mode; run setup'
+            fi
+        fi
+        "$base/inkbot.sh" start "$selected" >/dev/null
+        printf '%s\n' "$selected"
+        ;;
     login)
         [ "$#" -eq 1 ] || usage
         "$base/inkbot" chatgpt-login
@@ -267,29 +323,15 @@ case "$1" in
                 "$base/inkbot" -provider "$2" -check-profile
                 envfile=$base/$2.env ;;
             live)
-                [ ! -L /home/root/.config ] && regular "$config" && [ "$(stat -c '%u:%a' "$config")" = 0:600 ] ||
-                    die "create $config owned by root, mode 600"
-                grep -Eq '^ANTHROPIC_API_KEY=[^[:space:]]+$' "$config" || die "missing ANTHROPIC_API_KEY in $config"
-                if grep -Eq '^[[:space:]]*(INKBOT_FLAGS|HOME)[[:space:]]*=' "$config"; then
-                    die "remove INKBOT_FLAGS and HOME overrides from $config"
-                fi
+                # The Go validator accepts only the two documented Claude
+                # assignments. Never source the file or pass its contents on argv.
+                "$base/inkbot" claude-status
                 envfile=$config ;;
             *) usage ;;
         esac
-        if exists "$mode" && ! owned_mode; then die "conflicting $mode"; fi
-        if ! owned_link "$unit" "$service"; then
-            require_free "$unit"
-            if systemctl cat inkbot.service >/dev/null 2>&1; then die 'conflicting inkbot.service'; fi
-        fi
-        if ! owned_link "$patch" "$pin"; then
-            [ "$base" = "$package" ] || die 'missing manual QMD link; reinstall'
-            require_free "$patch"
-        fi
+        check_launch
         tmp=''
-        if exists "$pin"; then
-            if [ "$base" = "$package" ] && ! generated_patch; then die "conflicting $pin"; fi
-            [ "$(head -n 1 "$pin")" = "VERSION \"$version\"" ] || die 'firmware changed; rebuild the hashtable and reinstall'
-        else
+        if ! exists "$pin"; then
             # Only managed installations defer pinning until explicit activation.
             tmp=$(mktemp "$base/.inkbot.XXXXXX")
             trap 'rm -f "$tmp"' EXIT

@@ -1,5 +1,6 @@
 #!/bin/sh
-# Offline lifecycle test: only the rewritten helper and mock binary run.
+# Offline lifecycle test: rewritten helper and mock binary. Optionally set
+# INKBOT_TEST_CLI to a native build to test its real CLI on a private Python PTY.
 set -eu
 umask 077
 cd "$(dirname "$0")/.."
@@ -27,7 +28,7 @@ grep -Fxq 'Environment=HOME=/home/root' "$bundle/inkbot.service"
 id() { printf '0\n'; }
 uname() { printf 'aarch64\n'; }
 stat() { command stat -c "0:${2#%u:}" "$3"; }
-check_xovi() { version=3.29.0.120; }
+check_xovi() { [ ! -f "$work/incompatible" ] || die 'incompatible'; version=3.29.0.120; }
 systemctl() {
     case "$*" in
         'is-active rm-agent.service'|'is-active inkcolumn.service'|'cat inkbot.service') return 1 ;;
@@ -46,6 +47,14 @@ cat > "$bundle/inkbot-arm64" <<'MOCK'
 #!/bin/sh
 set -eu
 [ "$HOME" = "$work/home" ] || exit 1
+if [ "$1" = setup ]; then
+    case "$*" in setup|'setup --cli') ;; *) exit 1 ;; esac
+    echo "$*" >> "$work/log"
+    echo 'private prompt' >&2
+    cat "$work/answer"
+    [ ! -f "$work/cancel" ] || exit 2
+    exit 0
+fi
 if [ "$1" = -provider ]; then
     [ "$#" = 3 ] || exit 1
     case "$2" in openai|openrouter|custom) ;; *) exit 1 ;; esac
@@ -62,6 +71,7 @@ case "$1" in
     chatgpt-login) printf 'browser prompt\n'; [ ! -f "$work/cancel" ] || exit 2; : > "$work/consent" ;;
     chatgpt-status) [ -f "$work/consent" ] || exit 3; printf 'configured\n' ;;
     chatgpt-logout) rm -f "$work/consent" ;;
+    claude-status) printf 'ANTHROPIC_API_KEY=fixture\n' | cmp -s - "$HOME/.config/inkbot.env" ;;
     *) exit 1 ;;
 esac
 MOCK
@@ -76,12 +86,59 @@ calls() {
 }
 
 "$bundle/inkbot.sh" install >/dev/null
-"$helper" start demo >/dev/null
+reject "$helper" resume
+reject "$helper" resume demo
+reject "$helper" setup extra
+reject "$helper" setup --cli extra
+: > "$work/incompatible"
+reject "$helper" setup
+rm "$work/incompatible"
+ln -s "$work/foreign" "$unit"
+reject "$helper" setup
+rm "$unit"
+for file in "$app" "$app/inkbot" "$app/inkbot.service"; do
+    before=$(stat -c %a "$file")
+    chmod 777 "$file"
+    reject "$helper" setup
+    chmod "$before" "$file"
+done
+calls
+printf 'demo\n' > "$work/answer"
+[ "$("$helper" setup 2> "$work/prompt")" = demo ]
+grep -Fxq 'private prompt' "$work/prompt"
 printf 'INKBOT_FLAGS=-demo\n' | cmp - "$app/mode.env"
 absent "$app/chatgpt.env"
+calls setup restart
+# A canceled or malformed selector never replaces the active bridge.
+: > "$work/cancel"
+reject "$helper" setup --cli
+rm "$work/cancel"
+calls 'setup --cli'
+for output in '' 'demo' 'custom\nextra\n' 'demo\n\n' '../openai\n' 'live \n' 'not-a-mode\n'; do
+    printf '%b' "$output" > "$work/answer"
+    reject "$helper" setup
+    calls setup
+done
+[ "$(readlink "$app/mode.env")" = "$app/demo.env" ]; [ -L "$unit" ]
+rm "$unit"  # reboot: runtime links disappear, private mode selection persists
+[ "$("$helper" resume)" = demo ]
+calls restart
+rm "$app/mode.env"
+wrong=$(printf '%s\n.' "$app/demo.env")
+ln -s "${wrong%.}" "$app/mode.env"
+reject "$helper" resume
+reject "$helper" setup
+rm "$app/mode.env"
+ln -s "$app/chatgpt.env" "$app/mode.env"
+reject "$helper" resume
+absent "$app/chatgpt.env"
+rm "$app/mode.env"
+"$helper" start demo >/dev/null
 ln -s "$work/legacy" "$home/rm-agent"
 reject "$helper" login
 reject "$helper" configure custom
+reject "$helper" setup
+reject "$helper" resume
 rm "$home/rm-agent"
 : > "$work/cancel"
 reject "$helper" login
@@ -97,8 +154,13 @@ grep -Fxq 'browser prompt' "$work/result"
 [ "$("$helper" status)" = configured ]
 [ "$(readlink "$app/mode.env")" = "$app/chatgpt.env" ]
 printf 'INKBOT_FLAGS=-chatgpt\n' | cmp - "$app/mode.env"
+[ "$("$helper" resume)" = chatgpt ]
+rm "$work/consent"
+reject "$helper" resume
+[ "$(readlink "$app/mode.env")" = "$app/chatgpt.env" ]
 "$helper" logout
-calls chatgpt-login chatgpt-status restart chatgpt-status stop chatgpt-logout
+reject "$helper" resume
+calls chatgpt-login chatgpt-status restart chatgpt-status chatgpt-status restart chatgpt-status stop chatgpt-logout
 absent "$unit"; absent "$app/mode.env"; absent "$app/chatgpt.env"
 
 # A missing/invalid profile cannot switch a working bridge. Configuration
@@ -115,12 +177,24 @@ for name in openai openrouter custom; do
     previous=$(readlink "$app/mode.env")
     "$helper" configure "$name"
     [ "$(readlink "$app/mode.env")" = "$previous" ]
-    "$helper" start "$name" >/dev/null
+    printf '%s\n' "$name" > "$work/answer"
+    [ "$("$helper" setup --cli 2> "$work/prompt")" = "$name" ]
+    grep -Fxq 'private prompt' "$work/prompt"
+    [ "$("$helper" resume)" = "$name" ]
     "$helper" logout
     [ "$(readlink "$app/mode.env")" = "$app/$name.env" ]
     printf 'INKBOT_FLAGS=-provider %s\n' "$name" | cmp - "$app/mode.env"
-    calls "configure-$name" "check-$name" restart chatgpt-logout
+    calls "configure-$name" 'setup --cli' "check-$name" restart "check-$name" restart chatgpt-logout
 done
+rm "$work/custom-ready"
+reject "$helper" resume
+calls check-custom
+: > "$work/custom-ready"
+printf 'INKBOT_FLAGS=-provider openai\n' > "$app/custom.env"
+reject "$helper" resume
+reject "$helper" setup
+calls
+printf 'INKBOT_FLAGS=-provider custom\n' > "$app/custom.env"
 rm "$app/openai.env"
 ln -s "$work/foreign" "$app/openai.env"
 reject "$helper" start openai
@@ -136,9 +210,10 @@ absent "$unit"; absent "$app/mode.env"; absent "$app/custom.env"
 [ -L "$app/openai.env" ]; [ -f "$app/openrouter.env" ]
 rm "$app/openai.env" "$app/openrouter.env"
 : > "$work/fail-start"
-reject "$helper" start custom
+reject "$helper" setup
 rm "$work/fail-start"
-calls check-custom restart stop
+reject "$helper" resume
+calls setup check-custom restart stop
 absent "$unit"; absent "$app/mode.env"; absent "$app/custom.env"
 
 # A live environment cannot override the mode. Logging out leaves Claude alone.
@@ -146,7 +221,9 @@ key=$home/.config/inkbot.env
 printf 'ANTHROPIC_API_KEY=fixture\nINKBOT_FLAGS=-chatgpt\n' > "$key"
 reject "$helper" start live
 printf 'ANTHROPIC_API_KEY=fixture\n' > "$key"
-"$helper" start live >/dev/null
+printf 'live\n' > "$work/answer"
+[ "$("$helper" setup 2> "$work/prompt")" = live ]
+[ "$("$helper" resume)" = live ]
 "$helper" logout
 [ "$(readlink "$app/mode.env")" = "$key" ]
 : > "$work/consent"
@@ -158,7 +235,7 @@ reject "$helper" start chatgpt
 : > "$work/fail-start"
 reject "$helper" start chatgpt
 rm "$work/fail-start"
-calls restart chatgpt-logout chatgpt-status chatgpt-status restart stop
+calls claude-status setup claude-status restart claude-status restart chatgpt-logout chatgpt-status chatgpt-status restart stop
 absent "$unit"; absent "$app/mode.env"; absent "$app/chatgpt.env"
 
 # A colliding Vellum package must not purge the manual install's profile.
@@ -173,12 +250,14 @@ reject "$managed" vellum-link
 "$helper" uninstall >/dev/null
 [ -f "$profile/config.json" ]; [ -f "$key" ]; [ -f "$providers/custom.json" ]
 "$managed" vellum-link
-"$helper" start chatgpt >/dev/null
+printf 'chatgpt\n' > "$work/answer"
+[ "$("$helper" setup 2> "$work/prompt")" = chatgpt ]
 [ "$(readlink "$app/mode.env")" = "$package/chatgpt.env" ]
 "$helper" start custom >/dev/null
 [ "$(readlink "$app/mode.env")" = "$package/custom.env" ]
+[ "$("$helper" resume)" = custom ]
 "$managed" vellum-cleanup
-calls chatgpt-status restart check-custom restart stop
+calls setup chatgpt-status restart check-custom restart check-custom restart stop
 absent "$app"; absent "$package/chatgpt.env"; absent "$package/custom.env"
 [ -f "$profile/config.json" ]; [ -f "$providers/custom.json" ]
 
@@ -220,3 +299,70 @@ for name in openai openrouter custom; do absent "$providers/$name.json"; done
 [ -f "$providers/other.json" ]
 calls
 echo 'Tablet mode and lifecycle checks passed'
+
+if [ -n "${INKBOT_TEST_CLI:-}" ]; then
+    python3 - "$INKBOT_TEST_CLI" "$work" <<'PY'
+import os, pathlib, secrets, select, signal, subprocess, sys, termios, time
+
+exe = str(pathlib.Path(sys.argv[1]).resolve(strict=True))
+cmd = [exe, 'setup', '--cli']
+key = secrets.token_hex(24).encode()  # synthetic marker, never an actual API key
+for action in ['interrupt', 'disconnect', 'cancel', 'save']:
+    home = pathlib.Path(sys.argv[2]) / ('tty-' + action)
+    home.mkdir(mode=0o700)
+    env = {'HOME': str(home), 'PATH': os.environ['PATH']}
+    master, slave = os.openpty()
+    state = termios.tcgetattr(slave)
+    transcript = bytearray()
+    def until(label):
+        end = time.monotonic() + 5
+        while label not in transcript:
+            left = end - time.monotonic()
+            assert left > 0 and select.select([master], [], [], left)[0], 'CLI prompt timeout'
+            transcript.extend(os.read(master, 4096))
+    p = subprocess.Popen(cmd, stdin=slave, stdout=subprocess.PIPE, stderr=slave, env=env)
+    try:
+        until(b'Choose 1')
+        os.write(master, b'2\n')
+        until(b'Claude model ID')
+        os.write(master, b'\n')
+        until(b'API key (hidden):')
+        assert not termios.tcgetattr(slave)[3] & termios.ECHO
+        if action == 'interrupt':
+            p.send_signal(signal.SIGINT)
+        else:
+            os.write(master, key + b'\n')
+            until(b'Save this profile')
+            assert termios.tcgetattr(slave) == state
+            if action == 'disconnect':
+                os.close(master)
+                master = None
+            else:
+                os.write(master, b'y\n' if action == 'save' else b'n\n')
+        result, _ = p.communicate(timeout=5)
+        if master is not None:
+            assert termios.tcgetattr(slave) == state
+            while select.select([master], [], [], 0)[0]:
+                transcript.extend(os.read(master, 4096))
+        assert key not in transcript and key not in result
+        if action == 'save':
+            assert p.returncode == 0 and result == b'live\n'
+            f = home / '.config' / 'inkbot.env'
+            assert f.stat().st_mode & 0o777 == 0o600
+            assert f.read_bytes() == b'ANTHROPIC_API_KEY=' + key + b'\n'
+            check = subprocess.run([exe, 'claude-status'], env=env, capture_output=True, timeout=5)
+            assert check.returncode == 0 and not check.stdout and not check.stderr
+        else:
+            assert p.returncode != 0 and not result and not (home / '.config').exists()
+    finally:
+        if p.poll() is None:
+            p.kill()
+            p.wait()
+        if master is not None:
+            os.close(master)
+        os.close(slave)
+piped = subprocess.run(cmd, env=env, input=b'6\n', capture_output=True, timeout=5)
+assert piped.returncode != 0 and not piped.stdout and key not in piped.stderr
+print('CLI PTY echo, cancellation, disconnect, private save and offline status passed')
+PY
+fi

@@ -14,7 +14,15 @@ Item {
     property bool confirmClear: false
     property bool preparing: false
     property var request: null
+    property var cancelRequest: null
     property int attempt: 0
+    // Only completed pairs go into messages. The submitted draft, one live
+    // bubble and its parser cursor are private to the in-flight request.
+    property var turn: null
+    property string partial: ""
+    property bool readingDocuments: false
+    property bool streamingAvailable: false
+    property var otherDraft: null
     // A conversation, including its unsent draft, belongs to one bridge instance.
     property string provider: ""
     property string session: ""
@@ -34,9 +42,12 @@ Item {
         demo: {name: "Offline demo", status: "Offline demo · No live AI"}
     })
     readonly property string assistant: provider ? providers[provider].name : "InkBot"
-    readonly property bool busy: preparing || request !== null
+    readonly property bool busy: preparing || request !== null || cancelRequest !== null
     readonly property bool reviewingView: opened && preparing && !!pageContext.viewPreview
     readonly property bool composing: !reviewingView && !access.editing
+    // Reserve at most two drafts. If a failed turn is already parked, the
+    // next submission can still be stopped without overwriting either draft.
+    readonly property bool canEdit: !preparing && !changed && !(request && otherDraft)
     readonly property bool hasText: draft.trim().length > 0
     readonly property bool hasInk: ink.pointCount > 0
     readonly property bool tooLong: utf8Length(draft) > 4096
@@ -61,6 +72,8 @@ Item {
         confirmClear = false
         pageContext.cancel()
         messages = []
+        otherDraft = null
+        streamingAvailable = false
         errorText = ""
         attachView = false
         keyboard.reset()
@@ -107,6 +120,8 @@ Item {
         }
         try {
             xhr.open("GET", "http://127.0.0.1:47831/health")
+            if (preparing)
+                xhr.setRequestHeader("X-InkBot-Cancel", "1")
             xhr.send()
         } catch (error) {
             finishHealth(null)
@@ -120,6 +135,7 @@ Item {
         if (!info || info.ok !== true
                 || typeof info.provider !== "string" || !Object.keys(providers).includes(info.provider)
                 || info.demo !== (info.provider === "demo")
+                || (info.requestId !== undefined && (typeof info.requestId !== "string" || !/^[0-9a-f]{32}$/.test(info.requestId)))
                 || typeof info.session !== "string" || !/^[0-9a-f]{32}$/.test(info.session)) {
             bridgeState = "offline"
             documentsAvailable = false
@@ -138,6 +154,7 @@ Item {
         provider = info.provider
         session = info.session
         bridgeState = "ready"
+        streamingAvailable = !info.demo && info.streaming === true
         documentsAvailable = !info.demo && info.documents === true
         if (preparing && !wasOffline && hadDocuments !== documentsAvailable && access.textEnabled) {
             fail("Document access changed. Review the settings before retrying.")
@@ -151,7 +168,7 @@ Item {
             return
         }
         if (preparing)
-            prepareMessage()
+            prepareMessage(info.demo ? "" : info.requestId)
     }
 
     function bridgeChanged() {
@@ -164,21 +181,111 @@ Item {
         fail("InkBot changed. Reopen the panel and start a new chat.")
     }
 
-    function fail(message) {
+    function saveDraft() {
+        return {mode: mode, text: draft, ink: ink.saveDraft()}
+    }
+
+    function loadDraft(saved) {
+        keyboard.reset()
+        ink.restoreDraft(saved ? saved.ink : null)
+        if (saved) {
+            draft = saved.text
+            keyboard.hardwareKey({key: Qt.Key_End})
+        }
+        mode = saved ? saved.mode : "read"
+    }
+
+    function swapDrafts() {
+        if (!otherDraft || busy || checking || changed || ink.writing)
+            return
+        const saved = otherDraft
+        otherDraft = draft.length || hasInk ? saveDraft() : null
+        attachView = false
+        access.resetGrants()
+        errorText = ""
+        loadDraft(saved)
+    }
+
+    function clearTurn() {
+        timeout.stop()
+        request = null
+        turn = null
+        partial = ""
+        readingDocuments = false
+    }
+
+    function fail(message, disconnected = false) {
         access.resetGrants()
         timeout.stop()
-        cancelHealth()
+        if (preparing || changed)
+            cancelHealth()
         attempt++
         pageContext.cancel()
-        const pendingRequest = request
-        request = null
         preparing = false
-        if (pendingRequest) {
-            if (!changed)
+        if (request) {
+            const xhr = request
+            const saved = turn.draft
+            const handle = turn.cancel
+            clearTurn() // Invalidate both the timer and any synchronous abort callback.
+            if (xhr.readyState !== XMLHttpRequest.DONE) {
+                xhr.abort()
+                if (handle && !changed)
+                    cancelGeneration(handle)
+            }
+            if (disconnected && !changed) {
                 bridgeState = "offline"
-            pendingRequest.abort()
+                documentsAvailable = false
+            }
+            if (draft.length || hasInk || ink.writing)
+                otherDraft = saved
+            else
+                loadDraft(saved)
         }
         errorText = message
+    }
+
+    function stop() {
+        if (request)
+            fail(turn.cancel ? "Reply stopped." : "Stopped here. The provider may still be replying.")
+    }
+
+    // QML's xhr.abort() suppresses delivery but Qt can keep draining the
+    // connection. Stop the exact upstream turn, never the next question.
+    function cancelGeneration(handle, detached = false) {
+        const xhr = createRequest()
+        if (!detached) {
+            cancelRequest = xhr
+            cancelTimeout.restart()
+            xhr.onreadystatechange = function() {
+                if (xhr !== cancelRequest || xhr.readyState !== XMLHttpRequest.DONE)
+                    return
+                let ok = false
+                try { ok = xhr.status === 200 && JSON.parse(xhr.responseText).ok === true } catch (error) { /* disconnected */ }
+                finishCancel(ok)
+            }
+        }
+        try {
+            xhr.open("POST", "http://127.0.0.1:47831/v1/chat/cancel")
+            xhr.setRequestHeader("Content-Type", "application/json")
+            xhr.send(JSON.stringify(handle))
+        } catch (error) {
+            if (!detached)
+                finishCancel(false)
+        }
+    }
+
+    function finishCancel(ok) {
+        cancelTimeout.stop()
+        const xhr = cancelRequest
+        cancelRequest = null
+        if (!xhr)
+            return
+        if (xhr.readyState !== XMLHttpRequest.DONE)
+            xhr.abort()
+        if (xhr.readyState === XMLHttpRequest.DONE && xhr.status === 409)
+            bridgeChanged()
+        else if (!ok && !changed)
+            errorText = "Stopped here. The provider may still be replying."
     }
 
     function disarmView() {
@@ -202,7 +309,7 @@ Item {
         checkHealth()
     }
 
-    function prepareMessage() {
+    function prepareMessage(requestId) {
         const current = ++attempt
         const includeView = attachView
         const grants = documentsAvailable && access.textEnabled ?
@@ -228,6 +335,8 @@ Item {
                     return entry
                 })
                 const body = {session: session, messages: history.concat([user])}
+                if (requestId)
+                    body.requestId = requestId
                 if (fields && fields.context)
                     body.context = fields.context
                 if (fields && fields.documents)
@@ -246,66 +355,123 @@ Item {
     }
 
     function post(current, body, user, includeView) {
-        // Consume the grant even on an HTTP error. Retry is a new question.
+        // Consume all grants when posting. A retry never reuses an image.
         access.resetGrants()
-        const usingDocuments = !!body.documents
-        // Preview time is separate from the bridge request's timeout.
-        timeout.restart()
+        attachView = false
+        if (streamingAvailable)
+            body.stream = true
+        const payload = JSON.stringify(body)
+        if (includeView)
+            user.includedView = true // UI only; never part of the wire payload.
         const xhr = createRequest()
+        turn = {
+            draft: saveDraft(), user: user, usingDocuments: !!body.documents,
+            cancel: body.requestId ? {session: body.session, requestId: body.requestId} : null,
+            display: messages.slice(-8).concat([user, {role: "assistant", pending: true}]),
+            streaming: streamingAvailable, cursor: 0, result: null
+        }
         request = xhr
+        loadDraft(null)
         preparing = false
+        timeout.restart()
         xhr.onreadystatechange = function() {
-            if (xhr !== request || current !== attempt || xhr.readyState !== XMLHttpRequest.DONE)
-                return
-            timeout.stop()
-            request = null
-            if (xhr.status === 409) {
-                bridgeChanged()
-                return
-            }
-            if (xhr.status === 0) {
-                bridgeState = "offline"
-                documentsAvailable = false
-            }
-            let result = null
-            try {
-                result = JSON.parse(xhr.responseText)
-            } catch (error) { /* A stopped bridge has no response body. */ }
-            if (xhr.status === 429 && provider === "chatgpt") {
-                showUsage = true
-                // The bridge also includes the URL for non-UI clients.
-                if (result && typeof result.error === "string" && result.error.startsWith("ChatGPT usage limit reached.")) {
-                    errorText = "ChatGPT usage limit reached."
-                    return
-                }
-            }
-            if (xhr.status !== 200 || !result || typeof result.reply !== "string" || !result.reply.trim()) {
-                errorText = result && typeof result.error === "string" ? result.error :
-                    xhr.status === 0 ? "Cannot reach the InkBot bridge. Start it, then retry." :
-                                       "Invalid response from the InkBot bridge. Please retry."
-                return
-            }
-            if (includeView)
-                user.includedView = true
-            const reply = {role: "assistant", text: result.reply}
-            if (usingDocuments && Array.isArray(result.sources)) {
-                reply.sources = result.sources.slice(0, 6)
-                    .filter(label => typeof label === "string" && label.trim())
-                    .map(label => Array.from(label).slice(0, 180).join("").replace(/\s+/g, " "))
-            }
-            messages = messages.concat([user, reply]).slice(-10)
-            keyboard.reset()
-            ink.clear()
-            attachView = false
-            mode = "read"
+            if (xhr === request && current === attempt && xhr.readyState === XMLHttpRequest.DONE)
+                finishPost(xhr)
         }
         try {
             xhr.open("POST", "http://127.0.0.1:47831/v1/chat")
             xhr.setRequestHeader("Content-Type", "application/json")
-            xhr.send(JSON.stringify(body))
+            xhr.send(payload)
         } catch (error) {
-            fail("Could not send to the local bridge. Please retry.")
+            fail("Could not send to the local bridge. Please retry.", true)
         }
+    }
+
+    // Qt exposes the cumulative response while LOADING. Consume only complete
+    // lines: even a UTF-8 character may straddle network reads. Update one
+    // Text item per batch, not the entire transcript for every provider token.
+    function readStream(text, done) {
+        const state = turn
+        if (typeof text !== "string" || text.length < state.cursor || text.length > 1024 * 1024)
+            return false
+        let next = partial
+        let reading = readingDocuments
+        try {
+            while (state.cursor < text.length) {
+                const end = text.indexOf("\n", state.cursor)
+                if (end < 0)
+                    break
+                if (state.result)
+                    return false
+                const event = JSON.parse(text.slice(state.cursor, end))
+                const fields = Object.keys(event).length
+                state.cursor = end + 1
+                if (fields === 1 && typeof event.delta === "string") {
+                    next += event.delta
+                    if (next.length > 32768)
+                        return false
+                    reading = false
+                } else if (fields === 1 && event.reset === true) {
+                    next = ""
+                    reading = true
+                } else if (typeof event.reply === "string"
+                           && (fields === 1 || (fields === 2 && Array.isArray(event.sources)))) {
+                    state.result = event
+                } else if (fields === 2 && typeof event.error === "string" && Number.isInteger(event.status)
+                           && event.status >= 400 && event.status < 600) {
+                    state.result = event
+                } else {
+                    return false
+                }
+            }
+        } catch (error) {
+            return false
+        }
+        if (done)
+            return state.cursor === text.length && !!state.result
+        partial = next
+        readingDocuments = reading
+        return true
+    }
+
+    readonly property string invalidReply: "Invalid response from the InkBot bridge. Please retry."
+    function finishPost(xhr) {
+        let status = xhr.status
+        let result = null
+        if (status === 200 && turn.streaming) {
+            if (readStream(xhr.responseText, true)) {
+                result = turn.result
+                if (result.error !== undefined)
+                    status = result.status
+            }
+        } else {
+            try { result = JSON.parse(xhr.responseText) } catch (error) { /* stopped bridge */ }
+        }
+        if (status === 409) {
+            bridgeChanged()
+            return
+        }
+        if (status === 429 && provider === "chatgpt") {
+            showUsage = true
+            if (result && typeof result.error === "string" && result.error.startsWith("ChatGPT usage limit reached.")) {
+                fail("ChatGPT usage limit reached.")
+                return
+            }
+        }
+        if (status !== 200 || !result || typeof result.reply !== "string"
+                || !result.reply.trim() || utf8Length(result.reply) > 32768) {
+            fail(status === 0 ? "Cannot reach the InkBot bridge. Start it, then retry." :
+                 result && typeof result.error === "string" && result.error ? result.error : invalidReply, status === 0)
+            return
+        }
+        const reply = {role: "assistant", text: result.reply}
+        if (turn.usingDocuments && Array.isArray(result.sources)) {
+            reply.sources = result.sources.slice(0, 6)
+                .filter(label => typeof label === "string" && label.trim())
+                .map(label => Array.from(label).slice(0, 180).join("").replace(/\s+/g, " "))
+        }
+        messages = messages.concat([turn.user, reply]).slice(-10)
+        clearTurn()
     }
 
     onOpenedChanged: {
@@ -338,16 +504,40 @@ Item {
         if (event.key === Qt.Key_Escape)
             opened = false
         else if ((event.modifiers & Qt.ControlModifier)
-                 && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter))
-            send()
-        else if (!busy && !changed && mode === "type")
+                 && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)) {
+            if (!event.isAutoRepeat)
+                send()
+        } else if (canEdit && mode === "type")
             keyboard.hardwareKey(event)
     }
     Component.onDestruction: {
         attempt++
         cancelHealth()
-        if (request)
+        if (cancelRequest)
+            cancelRequest.onreadystatechange = function() {}
+        if (request) {
             request.abort()
+            if (turn.cancel)
+                cancelGeneration(turn.cancel, true)
+        }
+    }
+    Timer {
+        id: cancelTimeout
+        interval: 3000
+        onTriggered: chat.finishCancel(false)
+    }
+    Timer {
+        // Short e-ink-friendly batches, even on Qt versions which only emit
+        // one LOADING notification. DONE always drains the last batch now.
+        interval: 100
+        repeat: true
+        running: !!chat.request && chat.turn.streaming
+        onTriggered: {
+            const xhr = chat.request
+            if (xhr && xhr.readyState === XMLHttpRequest.LOADING && xhr.status === 200
+                    && !chat.readStream(xhr.responseText, false))
+                chat.fail(chat.invalidReply)
+        }
     }
     Timer {
         id: healthTimeout
@@ -699,9 +889,10 @@ Item {
             x: chatPanel.margin
             y: accessBar.y + (accessBar.visible ? accessBar.height + chat.gap : 0)
             width: chatPanel.innerWidth
-            height: Math.max(0, status.y - y - chat.gap)
+            height: Math.max(0, feedback.y - y - chat.gap)
             em: chat.em
-            messages: chat.messages
+            messages: chat.turn ? chat.turn.display : chat.messages
+            partial: chat.partial
             assistant: chat.assistant
             heading: chat.provider === "demo" ? "Try the offline demo" :
                      chat.provider ? "Chat with " + chat.assistant : "Start a conversation"
@@ -711,28 +902,50 @@ Item {
                       (pageContext.rendererSupported ? "Attach view includes a picture of the exposed page for one message." :
                                                        "Page images are unavailable here. Use Ink to share a sketch.")
         }
-        Text {
-            id: status
-            objectName: "chatError"
+        Item {
+            id: feedback
+            visible: chat.composing
             x: chatPanel.margin
             width: chatPanel.innerWidth
-            y: actions.y - (text.length ? height + chat.gap : 0)
-            font.pixelSize: Math.round(chat.em * 0.84)
-            font.weight: Font.DemiBold
-            wrapMode: Text.Wrap
-            maximumLineCount: 3
-            elide: Text.ElideRight
-            visible: chat.composing && text.length > 0
-            textFormat: Text.PlainText
-            text: chat.changed ? chat.errorText :
-                  chat.tooLong ? "Shorten your message to 4,096 UTF-8 bytes." :
-                  chat.preparing ? (chat.checking ? "Checking InkBot…" : "Preparing message…") :
-                  chat.busy ? "Waiting for " + chat.assistant + "…" :
-                  chat.reviewDraft && (chat.hasText || chat.hasInk) ?
-                      (chat.attachView ? "Review your draft and attachment" : "Review your draft") +
-                      " before sending to " + chat.assistant + "." :
-                  chat.errorText ? chat.errorText + (chat.attachView ? "\nRetry captures the current view once." : "") :
-                  ink.full ? "Ink pad full. Undo a stroke or send what’s here." : ""
+            height: Math.max(status.visible ? status.height : 0, swap.visible ? swap.height : 0)
+            y: actions.y - (height ? height + chat.gap : 0)
+            Text {
+                id: status
+                objectName: "chatError"
+                anchors.verticalCenter: parent.verticalCenter
+                width: parent.width - (swap.visible ? swap.width + chat.gap : 0)
+                font.pixelSize: Math.round(chat.em * 0.84)
+                font.weight: Font.DemiBold
+                wrapMode: Text.Wrap
+                maximumLineCount: 3
+                elide: Text.ElideRight
+                visible: text.length > 0
+                textFormat: Text.PlainText
+                text: chat.changed ? chat.errorText :
+                      chat.tooLong ? "Shorten your message to 4,096 UTF-8 bytes." :
+                      chat.preparing ? (chat.checking ? "Checking InkBot…" : "Preparing message…") :
+                      chat.cancelRequest ? "Stopping…" :
+                      chat.readingDocuments ? "Reading documents…" :
+                      chat.partial ? chat.assistant + " is replying…" :
+                      chat.busy ? "Waiting for " + chat.assistant + "…" :
+                      chat.reviewDraft && (chat.hasText || chat.hasInk) ?
+                          (chat.attachView ? "Review your draft and attachment" : "Review your draft") +
+                          " before sending to " + chat.assistant + "." :
+                      chat.errorText ? chat.errorText + (chat.attachView ? "\nRetry captures the current view once." : "") :
+                      ink.full ? "Ink pad full. Undo a stroke or send what’s here." :
+                      chat.otherDraft ? "Another draft saved." : ""
+            }
+            KeyButton {
+                id: swap
+                objectName: "swapDraft"
+                anchors.right: parent.right
+                visible: !!chat.otherDraft && !chat.changed
+                enabled: !chat.busy && !chat.checking && !ink.writing
+                width: Math.round(chat.em * 7.5)
+                height: chat.buttonHeight
+                text: "Other draft"
+                onClicked: chat.swapDrafts()
+            }
         }
         Row {
             id: actions
@@ -766,15 +979,30 @@ Item {
                 selected: chat.mode === "read"
                 onClicked: chat.mode = "read"
             }
-            KeyButton {
-                objectName: "send"
+            Item {
                 width: actions.unit
                 height: actions.height
-                text: chat.busy ? "Sending" : chat.errorText && !chat.changed ? "Retry" :
-                      chat.attachView && !pageContext.allowQtGrab ? "Review" : "Send"
-                enabled: chat.canSend
-                selected: true
-                onClicked: chat.send()
+                // A press on Stop must never become a paid Send if the reply
+                // finishes before the finger or Marker is lifted.
+                KeyButton {
+                    objectName: "send"
+                    anchors.fill: parent
+                    visible: !chat.request
+                    text: chat.cancelRequest ? "Stopping" : chat.preparing ? "Sending" :
+                          chat.errorText && !chat.changed && !chat.otherDraft ? "Retry" :
+                          chat.attachView && !pageContext.allowQtGrab ? "Review" : "Send"
+                    enabled: chat.canSend
+                    selected: true
+                    onClicked: chat.send()
+                }
+                KeyButton {
+                    objectName: "stop"
+                    anchors.fill: parent
+                    visible: !!chat.request
+                    selected: true
+                    text: "Stop"
+                    onClicked: chat.stop()
+                }
             }
         }
         Item {
@@ -784,7 +1012,7 @@ Item {
             y: parent.height - chatPanel.margin - height
             width: chatPanel.innerWidth
             height: chat.mode === "type" ? keyboard.height : chat.mode === "ink" ? ink.height + chat.buttonHeight + chat.gap : 0
-            enabled: !chat.busy && !chat.changed
+            enabled: chat.canEdit
             TextKeyboard {
                 id: keyboard
                 visible: chat.mode === "type"

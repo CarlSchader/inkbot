@@ -28,6 +28,15 @@ Item {
                     setRequestHeader: function(name, value) { xhr[name] = value },
                     send: function(body) { xhr.body = body; sent.push(xhr) },
                     abort: function() { xhr.aborted = true },
+                    chunk: function(text) {
+                        xhr.status = 200
+                        xhr.responseText = (xhr.responseText || "") + text
+                        xhr.readyState = XMLHttpRequest.LOADING
+                        xhr.onreadystatechange()
+                    },
+                    finish: function(result) {
+                        xhr.reply(200, (xhr.responseText || "") + JSON.stringify(result) + "\n")
+                    },
                     reply: function(status, result) {
                         xhr.status = status
                         xhr.responseText = typeof result === "string" ? result : JSON.stringify(result)
@@ -345,7 +354,8 @@ Item {
                 {tag: "unknown", info: health("<b>ChatGPT</b>")},
                 {tag: "not-ready", info: {ok: false, demo: false, provider: "chatgpt", session: first}},
                 {tag: "mismatch", info: {ok: true, demo: true, provider: "anthropic", session: first}},
-                {tag: "bad-session", info: health("demo", first.toUpperCase())}
+                {tag: "bad-session", info: health("demo", first.toUpperCase())},
+                {tag: "bad-request-id", info: Object.assign(health("custom"), {requestId: "bad"})}
             ]
         }
         function test_invalidHealth(row) {
@@ -446,6 +456,249 @@ Item {
             const post = take("POST")
             compare(JSON.parse(post.body), {session: row.session, messages: [{role: "user", text: "fresh"}]})
             post.reply(200, {reply: "ok"})
+        }
+
+        function streamHealth(provider = "custom") {
+            const info = health(provider)
+            info.streaming = true
+            info.documents = true
+            take("GET").reply(200, info)
+        }
+
+        function stream() {
+            chat.send()
+            streamHealth(chat.provider)
+            const post = take("POST")
+            verify(JSON.parse(post.body).stream === true)
+            verify(chat.busy && !chat.canSend && !control("send").visible && control("stop").visible)
+            compare(chat.mode, "read")
+            compare(chat.draft, "")
+            waitForRendering(chat, 250) // Allow action targets to polish before the next click.
+            return post
+        }
+
+        function test_stream() {
+            host.rmSceneView = notebook
+            streamHealth()
+            chat.draft = "Question"
+            armBoth()
+            const post = stream()
+            verify(JSON.parse(post.body).documents.library && !control("documentAccess").selected)
+            compare(control("userMessage").text, "Question")
+            compare(chat.messages.length, 0)
+            const bubble = control("liveReply")
+            compare(bubble.textFormat, Text.PlainText)
+            post.chunk('{"delta":"<b>🌿"}\n{"delta":"part')
+            tryCompare(bubble, "text", "<b>🌿")
+            // No second readyStateChanged notification: the timer must drain it.
+            post.responseText += 'ial</b>"}\n'
+            tryCompare(bubble, "text", "<b>🌿partial</b>")
+            compare(control("liveReply"), bubble, "Do not rebuild delegates on each chunk")
+            mouseClick(control("closeChat"))
+            post.chunk('{"reset":true}\n')
+            tryVerify(() => chat.readingDocuments && !chat.partial)
+            verify(!chat.opened && !post.aborted)
+            mouseClick(control("chatTab"))
+            streamHealth()
+            compare(control("chatError").text, "Reading documents…")
+            post.chunk('{"delta":"Actual"}\n')
+            tryCompare(bubble, "text", "Actual")
+            post.finish({reply: "Actual reply", sources: ["Credit", "", 9]})
+            compare(chat.messages.length, 2)
+            compare(chat.messages[1].text, "Actual reply")
+            compare(control("sourceLabels").text, "Sources\nCredit")
+            chat.draft = "Again"
+            const next = stream()
+            compare(JSON.parse(next.body).messages[1], {role: "assistant", text: "Actual reply"})
+            verify(!next.body.includes("Credit") && !next.body.includes("partial"))
+            verify(!JSON.parse(next.body).documents.library)
+            next.finish({reply: "Done"})
+        }
+
+        function test_failedStream_data() {
+            return [
+                {tag: "early-eof", tail: ""},
+                {tag: "partial-record", tail: '{"reply":"Unfinished"}'},
+                {tag: "bad-json", tail: '{not a record}\n'},
+                {tag: "private-field", tail: '{"reasoning":"Do not show"}\n'},
+                {tag: "duplicate", tail: '{"reply":"First"}\n{"reply":"Second"}\n'},
+                {tag: "ambiguous", tail: '{"reply":"First","status":502}\n'},
+                {tag: "long", tail: JSON.stringify({delta: "x".repeat(32769)}) + "\n"},
+                {tag: "usage", tail: '{"error":"ChatGPT usage limit reached. More", "status":429}\n'}
+            ]
+        }
+        function test_failedStream(row) {
+            streamHealth("chatgpt")
+            draftWithInk("Keep")
+            const post = stream()
+            post.chunk('{"delta":"draft answer"}\n')
+            tryCompare(chat, "partial", "draft answer")
+            post.reply(200, post.responseText + row.tail)
+            verify(!chat.busy && !chat.turn && !chat.partial && chat.hasInk && chat.canSend)
+            compare(chat.draft, "Keep")
+            compare(chat.messages.length, 0)
+            compare(chat.showUsage, row.tag === "usage")
+            compare(chat.errorText, chat.showUsage ? "ChatGPT usage limit reached." : chat.invalidReply)
+        }
+
+        function test_twoDrafts() {
+            streamHealth()
+            draftWithInk("Original")
+            const pad = control("inkSurface")
+            pad.addPoint(Qt.point(35, 46), false)
+            const saved = JSON.stringify(pad.saveDraft())
+            const post = stream()
+            verify(!chat.hasInk)
+            mouseClick(control("typeMode"))
+            keyClick(Qt.Key_A)
+            keyClick(Qt.Key_Return, Qt.ControlModifier)
+            compare(requests.length, 0)
+            mouseClick(control("inkMode"))
+            const paper = pad.children.find(child => child instanceof Canvas)
+            waitForRendering(chat)
+            mousePress(pad, 30, 30)
+            mouseMove(pad, 45, 60)
+            const checkpoint = paper.archived
+            post.chunk('{"delta":"ink in progress"}\n')
+            tryCompare(chat, "partial", "ink in progress")
+            compare(paper.archived, checkpoint, "A partial answer must not repaint the ink pad")
+            verify(pad.writing)
+            mouseRelease(pad, 45, 60)
+            const secondInk = JSON.stringify(pad.saveDraft())
+            mouseClick(control("stop"))
+            verify(post.aborted && chat.canSend && !chat.partial && !chat.messages.length)
+            compare(chat.draft, "a")
+            compare(JSON.stringify(pad.saveDraft()), secondInk)
+            compare(control("send").text, "Send")
+            mouseClick(control("swapDraft"))
+            compare(chat.draft, "Original")
+            compare(JSON.stringify(pad.saveDraft()), saved)
+            const next = stream()
+            post.finish({reply: "Late old response"})
+            verify(chat.busy && chat.messages.length === 0 && !chat.canEdit)
+            next.finish({error: "Interrupted", status: 502})
+            compare(chat.draft, "Original")
+            compare(JSON.stringify(pad.saveDraft()), saved)
+            mouseClick(control("undoInk"))
+            verify(!chat.hasInk && !pad.lineSteps)
+            mouseClick(control("swapDraft"))
+            compare(chat.draft, "a")
+            compare(JSON.stringify(pad.saveDraft()), secondInk)
+            stream().finish({reply: "ok"})
+            mouseClick(control("swapDraft"))
+            compare(chat.draft, "Original")
+            verify(!chat.hasInk && !chat.otherDraft)
+        }
+
+        function test_cancel_data() {
+            return ["stream", "nonstream", "timeout", "changed"].map(tag => ({tag: tag}))
+        }
+        function test_cancel(row) {
+            ready("custom")
+            chat.draft = "Question"
+            chat.send()
+            const check = take("GET")
+            compare(check["X-InkBot-Cancel"], "1")
+            const info = health("custom")
+            info.requestId = "c".repeat(32)
+            info.streaming = row.tag !== "nonstream"
+            check.reply(200, info)
+            const pending = take("POST")
+            const body = JSON.parse(pending.body)
+            compare(body.requestId, info.requestId)
+            compare(!!body.stream, info.streaming)
+            chat.opened = false
+            chat.opened = true
+            const reopen = take("GET")
+            compare(reopen["X-InkBot-Cancel"], undefined)
+            reopen.reply(200, health("custom"))
+            chat.stop()
+            verify(pending.aborted && chat.busy && !chat.canSend && chat.canEdit)
+            compare(chat.draft, "Question")
+            chat.send()
+            compare(requests.length, 1)
+            const cancel = requests.shift()
+            compare(cancel.method, "POST")
+            compare(cancel.url, "http://127.0.0.1:47831/v1/chat/cancel")
+            compare(cancel["Content-Type"], "application/json")
+            compare(JSON.parse(cancel.body), {session: first, requestId: info.requestId})
+            if (row.tag === "timeout") {
+                chat.finishCancel(false)
+                verify(cancel.aborted && chat.errorText.includes("may still"))
+                cancel.reply(409, {}) // Late cancellation completion must be ignored.
+            } else if (row.tag === "changed") {
+                cancel.reply(409, {})
+                verify(chat.changed && !chat.canSend)
+                return
+            } else {
+                cancel.reply(200, {ok: true})
+                compare(chat.errorText, "Reply stopped.")
+            }
+            verify(chat.canSend && !chat.busy)
+            chat.send()
+            ready("custom")
+            const next = take("POST")
+            verify(!next.body.includes(info.requestId), "Do not reuse cancellation handles")
+            pending.finish({reply: "Late answer"})
+            verify(!chat.messages.length && chat.busy)
+            next.reply(200, {reply: "New answer"})
+            compare(chat.messages[1].text, "New answer")
+        }
+
+        function test_stopConsumesGrants() {
+            host.rmSceneView = notebook
+            streamHealth()
+            chat.draft = "View"
+            armBoth()
+            chat.attachView = true
+            chat.send()
+            streamHealth()
+            tryVerify(() => requests.length === 1)
+            const first = JSON.parse(take("POST").body)
+            verify(first.pageImage && first.documents.images && first.documents.library)
+            verify(!first.messages[0].includedView)
+            verify(!chat.attachView && !control("documentAccess").selected)
+            verify(!JSON.stringify(chat.turn).includes("data:image/"))
+            chat.stop()
+            compare(chat.draft, "View")
+            const retry = stream()
+            const again = JSON.parse(retry.body)
+            verify(!again.pageImage && !again.documents.images && !again.documents.library)
+            retry.finish({reply: "Done"})
+        }
+
+        function test_stopRace() {
+            streamHealth()
+            chat.draft = "Question"
+            const post = stream()
+            mouseClick(control("typeMode"))
+            mouseClick(control("key_q"))
+            const stop = control("stop")
+            mousePress(stop)
+            post.finish({reply: "Done"})
+            mouseRelease(control("send"))
+            verify(!chat.busy && chat.canSend && !requests.length)
+            compare(chat.draft, "q")
+        }
+
+        function test_scrollWhileStreaming() {
+            streamHealth()
+            chat.draft = "Long answer"
+            const post = stream()
+            const list = control("transcript")
+            const lines = "One line\n".repeat(110)
+            post.chunk(JSON.stringify({delta: lines}) + "\n")
+            tryVerify(() => list.contentY > list.height && list.atYEnd)
+            mouseDrag(list, 100, 150, 0, 240)
+            tryVerify(() => !list.moving && !list.atYEnd)
+            const reading = list.contentY
+            post.chunk(JSON.stringify({delta: lines}) + "\n")
+            tryVerify(() => chat.partial === lines + lines)
+            waitForRendering(chat, 250)
+            compare(list.contentY, reading, "Do not move the reader on each chunk")
+            post.finish({reply: lines + lines})
+            waitForRendering(chat, 250)
+            compare(list.contentY, reading, "Do not move the reader on completion")
         }
 
         function test_latePost() {

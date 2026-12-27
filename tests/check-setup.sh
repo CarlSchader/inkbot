@@ -1,0 +1,202 @@
+#!/usr/bin/env bash
+# Exercise the generated desktop installer under a synthetic PTY. Its PATH
+# contains only local utilities and these mocks: never SSH/curl a real host.
+set -euo pipefail
+umask 077
+cd "$(dirname "$0")/.."
+work=$(mktemp -d /tmp/inkbot-host-test.XXXXXXXX)
+trap 'rm -rf "$work"' EXIT
+mkdir -p "$work/inkbot-bundle/ui" "$work/bin" "$work/again"
+files=(README.md inkbot-{arm64,armv7} inkbot-pdf-{arm64,armv7} inkbot.sh inkbot.service LICENSE inkbot.qmd
+       ui/{ChatOverlay,DocumentAccess,InkPad,KeyButton,PageContext,RmShot,TextKeyboard,Transcript}.qml)
+for name in "${files[@]}"; do printf 'fixture %s\n' "$name" > "$work/inkbot-bundle/$name"; done
+release=$work/inkbot-0.5.0.tar.gz
+tar -czf "$release" -C "$work" "${files[@]/#/inkbot-bundle/}"
+bash installer/build.sh "$release" "$work/inkbot-setup"
+bash installer/build.sh "$release" "$work/again/inkbot-setup"
+cmp "$work/inkbot-setup" "$work/again/inkbot-setup"
+cmp "$work/SHA256SUMS" "$work/again/SHA256SUMS"
+if bash installer/build.sh "$work/inkbot-bundle/LICENSE" "$work/again/inkbot-setup" >/dev/null 2>&1; then
+    echo 'Accepted a non-archive' >&2; exit 1
+fi
+for tool in bash cat mkdir mktemp rm; do ln -s "$(command -v "$tool")" "$work/bin/$tool"; done
+
+# Python is only a test dependency. Map two synthetic byte strings to the
+# official pins so neither XOVI download is required to test the two branches.
+printf '#!%s\n' "$(command -v python3)" > "$work/mock"
+cat >> "$work/mock" <<'PY'
+import hashlib, os, pathlib, re, sys
+P = pathlib.Path
+base = P(os.environ['FIXTURE'])
+tool, args = P(sys.argv[0]).name, sys.argv[1:]
+case = os.environ['CASE']
+stage = '/home/root/.inkbot-setup.Fake1234'
+invite = 'http://127.0.0.1:47832/connect/' + 'b9'*24
+assert not any('b9'*24 in x for x in args)
+def event(text):
+    with (base/'events').open('a') as f: print(text, file=f)
+def digest(data):
+    return {b'arm32':'9aa00537ad41e9be0c3151992bfc25106465318cf5bb4c41cf59b3ddd4866377',
+            b'aarch64':'32d64d1262ddc984e3235c7d0340a398fe6d5b3efa6a979865f5977b32630d27'}.get(data, hashlib.sha256(data).hexdigest())
+def permissions(path): return path.stat().st_mode & 0o777
+if tool in ('sha256sum','shasum'):
+    if tool=='shasum': assert args == ['-a','256']
+    print(digest(sys.stdin.buffer.read()), ' -')
+elif tool=='curl':
+    assert args[0]=='-q' and args[args.index('--proto')+1]==args[args.index('--proto-redir')+1]=='=https'
+    url, dest = args[-1], P(args[args.index('-o')+1])
+    if url=='https://github.com/CarlSchader/inkbot/releases/download/v0.5.0/inkbot-0.5.0.tar.gz':
+        data=(base/'inkbot-0.5.0.tar.gz').read_bytes(); event('app')
+        if case=='bad-app': data+=b'corrupt'
+    else:
+        arch='arm32' if 'armv7' in os.environ['PROBE'] else 'aarch64'
+        assert url == 'https://github.com/asivery/rm-xovi-extensions/releases/download/v19-23052026/xovi-'+arch+'.tar.gz'
+        data=arch.encode(); event('xovi')
+        if case=='bad-xovi': data+=b'corrupt'
+    dest.write_bytes(data)
+elif tool=='uname': print('Darwin' if case=='mac' else 'Linux')
+elif tool in ('open','xdg-open'):
+    path=P(args[0]); assert len(args)==1 and permissions(path)==0o600 and permissions(path.parent)==0o700
+    assert invite in path.read_text() and 'malicious' not in path.read_text()
+    event(tool)
+    with (base/'launch').open('w') as pipe: pipe.write('started')
+    if case=='blocking':
+        with (base/'release').open() as pipe: assert pipe.read()=='close'
+    sys.exit(case=='opener-failed')
+else:
+    assert tool=='ssh' and args[:2]==['-F','/dev/null']
+    assert 'StrictHostKeyChecking=ask' in args and 'ForwardAgent=no' in args and 'GatewayPorts=no' in args
+    assert not set(args).intersection({'-R','-D','-g','-A','-X'})
+    master=P(args[args.index('-S')+1]); endpoint=os.environ['TARGET']
+    if '-M' in args:
+        assert args[-1]==endpoint and 'ExitOnForwardFailure=yes' in args and permissions(master.parent)==0o700
+        if case.startswith('resume'):
+            assert '-L' not in args
+        else:
+            assert args.count('-L')==1 and args[args.index('-L')+1]=='127.0.0.1:47832:127.0.0.1:47832'
+        (base/'socket').write_text(str(master)); event('master')
+        sys.exit(case=='busy')
+    assert 'BatchMode=yes' in args and 'ProxyCommand=false' in args and str(master)==(base/'socket').read_text()
+    if '-O' in args:
+        assert args[-2:]==['exit',endpoint]; event('exit')
+        if case=='blocking':
+            with (base/'release').open('w') as pipe: pipe.write('close')
+        sys.exit(0)
+    assert args[-2]==endpoint
+    cmd=args[-1]
+    if cmd.startswith('sh -s -- '):
+        helper=sys.stdin.buffer.read()
+        assert helper.startswith(b'#!/bin/sh') and b'@ARM64_SHA256@' not in helper
+        if cmd=='sh -s -- probe':
+            event('probe'); (base/'helper').write_bytes(helper); print(os.environ['PROBE'])
+        elif cmd=='sh -s -- stage':
+            event('stage'); print(stage+';false' if case=='bad-stage' else stage)
+        else:
+            assert cmd=='sh -s -- clean '+stage and (base/'helper').read_bytes()==helper
+            event('clean'); sys.exit(case=='clean-failed')
+    elif cmd.startswith('umask '):
+        name=cmd.split("'")[-2]
+        assert name in ('inkbot.tar.gz','xovi.tar.gz','tablet.sh')
+        assert cmd==f"umask 077; cd '{stage}' && set -C && cat > '{name}' && sha256sum '{name}'"
+        data=sys.stdin.buffer.read()
+        if name=='tablet.sh': assert data==(base/'helper').read_bytes()
+        event(name); print(digest(data) if case!='bad-upload' else 'BAD', ' '+name)
+    else:
+        assert cmd.startswith('sh '+stage+'/tablet.sh ')
+        op=cmd.split(' ',2)[2]
+        event(op)
+        if op.startswith('install '):
+            assert op=='install '+os.environ['PROBE'].split(' ',1)[1]; sys.exit(case=='install-failed')
+        elif op=='setup':
+            print('https://malicious.example/connect/'+'aa'*24,file=sys.stderr)
+            print(invite+'?extra',file=sys.stderr)
+            if case!='bad-link': print(invite,file=sys.stderr,flush=True)
+            if case not in ('no-open','bad-link'):
+                with (base/'launch').open() as pipe: assert pipe.read()=='started'
+            if case=='duplicate-mode': print('demo')
+            print('live'); sys.exit(case=='wizard-failed')
+        elif op=='setup --cli':
+            assert '-tt' in args and sys.stdin.isatty() and sys.stdout.isatty() and sys.stderr.isatty()
+            print('live')
+        elif op=='resume': print('live')
+        elif op=='health':
+            assert not (master.parent/'connect.html').exists()
+            print('openai' if case=='mismatch' else 'anthropic')
+        elif op!='activate': raise AssertionError(op)
+PY
+chmod 700 "$work/mock"
+for tool in ssh curl uname open xdg-open sha256sum shasum; do ln -s ../mock "$work/bin/$tool"; done
+
+python3 - "$work" <<'PY'
+import errno, hashlib, os, pathlib, pty, select, signal, subprocess, sys, time
+base=pathlib.Path(sys.argv[1]); cmd=['bash',str(base/'inkbot-setup')]
+env={'PATH':str(base/'bin'),'HOME':str(base),'FIXTURE':str(base),'BASH_COMPAT':'3.2'}
+os.mkfifo(base/'release'); os.mkfifo(base/'launch')
+for line in (base/'SHA256SUMS').read_text().splitlines():
+    pin,name=line.split('  '); assert hashlib.sha256((base/name).read_bytes()).hexdigest()==pin
+assert subprocess.run(cmd,env=env,capture_output=True).returncode!=0, 'must require a private terminal'
+current='arm64 0.5.0 ready active'; fresh='arm64 absent absent stock'
+def check(case, args=(), probe=current, answers='yes\n'*6, success=True, required=(), absent=()):
+    (base/'events').write_text('')
+    env.update(CASE=case,PROBE=probe,TARGET='root@tablet.lan' if case=='mac' else 'root@10.11.99.1')
+    pid, fd=pty.fork()
+    if not pid: os.execvpe('bash',cmd+list(args),env)
+    out=b''; end=time.monotonic()+12
+    try:
+        os.write(fd,answers.encode())
+        while True:
+            if not select.select([fd],[],[],max(0,end-time.monotonic()))[0]:
+                os.killpg(pid,signal.SIGKILL); raise AssertionError('timeout '+case)
+            try: data=os.read(fd,4096)
+            except OSError as ex:
+                if ex.errno==errno.EIO: break
+                raise
+            if not data: break
+            out+=data
+    finally:
+        os.close(fd); _, status=os.waitpid(pid,0)
+    events=(base/'events').read_text().splitlines()
+    assert (status==0)==success and b'Traceback' not in out, (case,events,out)
+    assert all(x in events for x in required) and all(x not in events for x in absent), (case,events,out)
+    assert events.count('master')<=1 and (not events or case=='busy' or events[-1]=='exit'),(case,events)
+    assert (b'b9'*24 in out)==(case in ('no-open','opener-failed')), (case,out)
+    assert b'malicious' not in out
+    if events: assert not pathlib.Path((base/'socket').read_text()).parent.exists(), 'local workspace left behind'
+    return events
+
+for host in ['-p','other@tablet','root@-o','root@x;id','root@a..b','root@a\nb','root@a b']:
+    assert not check('unsafe',['--host',host],success=False)
+for args in (['--host'],['--resume','--login'],['--resume','--cli'],['--wrong']):
+    assert not check('invalid',args,success=False)
+check('busy',success=False,absent=['probe','stage'])
+check('bad-probe',probe=current+'; id',success=False,absent=['stage'])
+check('bad-stage',success=False,absent=['tablet.sh','clean'])
+check('old-login',['--login'],fresh,success=False,absent=['stage','app'])
+check('resume-absent',['--resume'],fresh,success=False,absent=['stage','app'])
+check('decline-install',probe=fresh,answers='no\n',success=False,absent=['stage','app'])
+check('decline-update',probe='arm64 0.4.0 ready active',answers='no\n',success=False,absent=['stage','app'])
+check('resume-cancel',['--resume'],answers='no\n',success=False,absent=['stage','resume','activate'])
+for case in ('bad-app','bad-xovi'):
+    check(case,probe=fresh,success=False,absent=['stage'])
+check('bad-upload',success=False,required=['clean'],absent=['setup'])
+check('install-failed',probe=fresh,success=False,required=['clean'],absent=['setup','activate'])
+check('bad-link',success=False,required=['clean'],absent=['xdg-open','health'])
+for case in ('wizard-failed','duplicate-mode'):
+    check(case,success=False,required=['clean'],absent=['health','activate'])
+check('mismatch',probe='arm64 0.5.0 ready stock',success=False,required=['health','clean'],absent=['activate'])
+check('clean-failed',success=False,required=['clean'])
+check('decline-activation',probe='arm64 0.5.0 ready stock',answers='no\n',success=False,required=['clean'],absent=['activate'])
+for arch in ('arm64','armv7'):
+    events=check('new',probe=fresh.replace('arm64',arch),answers='yes\nyes\n')
+    assert events==['master','probe','app','xovi','stage','tablet.sh','inkbot.tar.gz','xovi.tar.gz','install absent absent stock','setup','xdg-open','health','activate','clean','exit'], events
+check('upgrade',probe='arm64 0.4.0 ready active',required=['app','install 0.4.0 ready active','activate'],absent=['xovi'])
+check('already',required=['setup','health'],absent=['app','xovi','activate'])
+check('resume',['--resume'],probe='armv7 0.5.0 ready stock',required=['resume','activate'],absent=['setup','app','xovi'])
+check('cli',['--cli'],required=['setup --cli','health'],absent=['xdg-open','app','activate'])
+check('no-open',['--no-open','--login'],probe='arm64 0.5.0 ready stock',required=['setup'],absent=['xdg-open','app','activate'])
+check('opener-failed',required=['xdg-open','health'])
+check('blocking',required=['xdg-open','health','exit'])
+(base/'bin/sha256sum').unlink()
+check('mac',['--host','root@tablet.lan','--login'],required=['open','health'],absent=['activate','app'])
+print('Standalone host setup checks passed (synthetic PTY, no network).')
+PY

@@ -1,0 +1,137 @@
+package main
+
+import (
+	"errors"
+	"os"
+	"strings"
+)
+
+const setupMenu = `
+InkBot · Choose one connection
+  1  ChatGPT plan   Uses your plan allowance or permitted credits. Browser sign-in.
+  2  Claude API     Billed by Anthropic, separate from Claude subscriptions.
+  3  OpenAI API     API billing, separate from your ChatGPT plan.
+  4  OpenRouter     API billing; may route data to other providers.
+  5  Custom server  Use only a trusted OpenAI-compatible server. HTTP is not encrypted.
+  6  Offline demo   No account, no model requests.
+
+Live questions can send recent chat, ink and notebook location. Document tools
+can share saved text on demand. Broader search and saved images need separate
+permission per question. One question can use multiple billable requests.
+No provider fallback. Wait for each prompt; Ctrl+C cancels.
+Choose 1–6 or q to quit: `
+
+// The calling shell captures stdout. Only main may print the selected mode,
+// and only after successful confirmation, authorization or a full settings save.
+func runSetupCLI() (string, error) {
+	ask, err := newProfilePrompt()
+	if err != nil {
+		return "", err
+	}
+	return chooseSetupMode(ask, func() error {
+		dir, err := configDir()
+		if err != nil {
+			return err
+		}
+		return loginInBrowser(dir)
+	})
+}
+
+func chooseSetupMode(ask profilePrompt, login func() error) (string, error) {
+	choice, err := ask(setupMenu, false)
+	if err != nil {
+		return "", err
+	}
+	mode := strings.ToLower(strings.TrimSpace(choice))
+	if len(mode) == 1 && mode[0] >= '1' && mode[0] <= '6' {
+		mode = [...]string{"chatgpt", "live", "openai", "openrouter", "custom", "demo"}[mode[0]-'1']
+	}
+	if mode == "" || mode == "q" {
+		return "", errProfileCancel
+	}
+	if !validSetupMode(mode) {
+		return "", errors.New("invalid choice; restart setup and select a listed connection")
+	}
+	if mode == "demo" {
+		return mode, nil
+	}
+	// A profile can be replaced by another local setup while this prompt is
+	// waiting. Don't activate a different account or overwrite the change.
+	before := settingsFile(mode)
+	checkCurrent := func() error {
+		now := settingsFile(mode)
+		if (before == nil && now == nil) || (before != nil && now != nil && os.SameFile(before, now) &&
+			before.ModTime().Equal(now.ModTime()) && before.Size() == now.Size()) {
+			return nil
+		}
+		return errors.New("the selected settings changed during setup; start again")
+	}
+	if setupModeSaved(mode) {
+		action := "replace these settings"
+		if mode == "chatgpt" {
+			action = "sign in through OpenAI again"
+		}
+		answer, err := ask("1 Use this provider’s saved settings now  ·  2 "+action+"  ·  q Cancel: ", false)
+		if err != nil {
+			return "", err
+		}
+		switch answer {
+		case "1":
+			if err := checkCurrent(); err != nil {
+				return "", err
+			}
+			return mode, nil
+		case "2": // Explicit replacement or reauthorization.
+		default:
+			return "", errProfileCancel
+		}
+	} else if before != nil && mode != "chatgpt" {
+		// Don't ask for a new key if the old file cannot be replaced safely.
+		return "", errProfileExisting
+	}
+	if mode == "chatgpt" {
+		if err := confirmSetup(ask, "Continue with ChatGPT in a browser on your computer?"); err != nil {
+			return "", err
+		}
+		if err := checkCurrent(); err != nil {
+			return "", err
+		}
+		if err := login(); err != nil {
+			return "", err
+		}
+		return mode, nil
+	}
+	stream := true
+	if mode == "custom" {
+		stream, err = profileToggle(ask, "Request streamed replies? Choose n for a non-streaming server.")
+		if err != nil {
+			return "", err
+		}
+	}
+	settings, err := promptProviderSettings(mode, ask)
+	if err != nil {
+		return "", err
+	}
+	settings.DisableStreaming = !stream
+	if err := confirmSetup(ask, "Save this profile on the tablet and use it now? This replaces only this provider’s settings."); err != nil {
+		return "", err
+	}
+	if err := checkCurrent(); err != nil {
+		return "", err
+	}
+	if err := saveSetupProfile(mode, settings); err != nil {
+		return "", err
+	}
+	return mode, nil
+}
+
+func confirmSetup(ask profilePrompt, label string) error {
+	answer, err := ask(label+" [y/N] ", false)
+	if err != nil {
+		return err
+	}
+	if strings.EqualFold(answer, "y") || strings.EqualFold(answer, "yes") {
+		return nil
+	}
+	return errProfileCancel
+}

@@ -29,7 +29,8 @@ type bridge struct {
 	plan        *chatGPTClient
 	completions *completionsClient
 	session     string // random instance ID, not an OAuth credential
-	busy        atomic.Bool
+	active      atomic.Pointer[activeChat]
+	handles     chatHandles
 	views       *viewServer
 }
 
@@ -58,6 +59,8 @@ func (b *bridge) libraryRoot() string {
 }
 
 type chatRequest struct {
+	Stream    bool             `json:"stream,omitempty"`
+	RequestID string           `json:"requestId,omitempty"`
 	Session   string           `json:"session,omitempty"`
 	Messages  history          `json:"messages"`
 	Context   *pageContext     `json:"context"`
@@ -119,6 +122,14 @@ func (b *bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		health := map[string]any{"ok": true, "demo": b.demo, "provider": b.provider(), "session": b.session}
+		if !b.demo {
+			if v := r.Header.Values("X-InkBot-Cancel"); len(v) == 1 && v[0] == "1" {
+				health["requestId"] = randomHex(16) // fresh per submit; not retained here
+			}
+			if b.completions == nil || !b.completions.profile.DisableStreaming {
+				health["streaming"] = true
+			}
+		}
 		if b.views.available() {
 			health["rmShot"] = true
 		}
@@ -128,6 +139,8 @@ func (b *bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, health)
 	case "/v1/view/reserve", "/v1/view/claim", "/v1/view/discard":
 		b.views.serve(w, r)
+	case "/v1/chat/cancel":
+		b.cancelChat(w, r)
 	case "/v1/chat":
 		if r.Method != http.MethodPost {
 			w.Header().Set("Allow", "POST")
@@ -147,11 +160,15 @@ func (b *bridge) chat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// Reject, don't queue: a second tap must not turn into another paid request.
-	if !b.busy.CompareAndSwap(false, true) {
+	slot := &activeChat{accepted: make(chan struct{}), done: make(chan struct{})}
+	if !b.active.CompareAndSwap(nil, slot) {
 		fail(w, http.StatusTooManyRequests, "A request is already in progress.")
 		return
 	}
-	defer b.busy.Store(false)
+	defer func() {
+		b.active.Store(nil)
+		close(slot.done)
+	}()
 
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
 	if err != nil {
@@ -177,7 +194,11 @@ func (b *bridge) chat(w http.ResponseWriter, r *http.Request) {
 	}
 	// Never send an old panel's history to a newly connected account.
 	// Legacy clients can only use demo or Claude without document access.
-	needsSession := b.plan != nil || b.completions != nil || (chat.Documents != nil && !b.demo)
+	if chat.RequestID != "" && !validRequestID(chat.RequestID) {
+		fail(w, http.StatusBadRequest, "Invalid request identifier.")
+		return
+	}
+	needsSession := b.plan != nil || b.completions != nil || ((chat.Documents != nil || chat.RequestID != "") && !b.demo)
 	if (chat.Session != "" && chat.Session != b.session) || (needsSession && chat.Session == "") {
 		fail(w, http.StatusConflict, "InkBot changed. Reopen the panel and start a new chat.")
 		return
@@ -189,6 +210,12 @@ func (b *bridge) chat(w http.ResponseWriter, r *http.Request) {
 	// A single deadline covers the entire question, not each tool round.
 	ctx, cancel := context.WithTimeout(r.Context(), 95*time.Second)
 	defer cancel()
+	slot.id, slot.cancel = chat.RequestID, cancel
+	close(slot.accepted)
+	if chat.RequestID != "" && !b.handles.consume(chat.RequestID) {
+		fail(w, http.StatusGone, "This question was stopped or already submitted.")
+		return
+	}
 	var docs *documentTools
 	if chat.Documents != nil {
 		if root := b.libraryRoot(); root != "" {
@@ -222,6 +249,11 @@ func (b *bridge) chat(w http.ResponseWriter, r *http.Request) {
 		step = b.plan.step
 	} else if b.completions != nil {
 		step = b.completions.step
+	}
+	if chat.Stream {
+		turn := modelTurn{messages: messages, grant: grant}
+		turn.serveStream(ctx, w, docs, step)
+		return
 	}
 	reply, issue := runQuestion(ctx, messages, grant, step)
 	if issue != nil {

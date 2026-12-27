@@ -1,0 +1,251 @@
+#!/bin/sh
+# Synthetic tablet protocol and lifecycle tests. No root, real services,
+# mounts, SSH, network requests, tablet files or upstream binaries.
+set -eu
+umask 077
+cd "$(dirname "$0")/.."
+lab=$(mktemp -d /tmp/inkbot-standalone.XXXXXXXX)
+trap 'rm -rf "$lab"' EXIT
+export lab TEST_SH="${TEST_SH:-/bin/sh}" LC_ALL=C
+home=$lab/home
+app=$home/inkbot
+backup=$home/.inkbot-previous-0.4.0
+xovi=$home/xovi
+qrr=$xovi/exthome/qt-resource-rebuilder
+bundle=$lab/inkbot-bundle
+fixture=$lab/fixture/xovi
+mkdir -p "$lab/bin" "$lab/system" "$lab/proc/123" "$lab/proc/456" "$home" "$bundle/ui"
+: > "$lab/mountinfo"; : > "$lab/proc/123/maps"; : > "$lab/events"
+: > "$lab/xochitl"; chmod 700 "$lab/xochitl"
+printf 'IMG_VERSION="3.28.0.172"\n' > "$lab/os-release"
+printf 'reMarkable Ferrari\n' > "$lab/model"
+echo aarch64 > "$lab/arch"
+ln -s "$app/inkbot" "$lab/proc/456/exe"
+ln -s "$lab/xochitl" "$lab/proc/123/exe"
+
+# Intercept every service, clock, identity and networking command by absolute
+# path. Path rewriting is confined to test copies of the tablet scripts.
+cat > "$lab/bin/systemctl" <<'MOCK'
+#!/bin/sh
+set -eu
+case "$*" in
+    'show inkbot-setup.service --property=LoadState --value')
+        if [ -f "$lab/busy" ]; then echo loaded; else echo not-found; fi ;;
+    'show inkbot.service --property=LoadState --value') echo not-found ;;
+    'show inkbot.service --property=FragmentPath --value') echo "$lab/system/inkbot.service" ;;
+    'show inkbot.service --property=DropInPaths --value') echo ;;
+    'show xochitl.service --property=DropInPaths --value')
+        if [ -d "$lab/drop" ]; then printf '%s ' "$lab/drop/00-xovi.conf" "$lab/drop/qt-resource-rebuilder.conf"; fi
+        echo /usr/lib/systemd/system/xochitl.service.d/xochitl-service-override.conf ;;
+    'show xochitl.service --property=MainPID --value') echo 123 ;;
+    'show inkbot.service --property=MainPID --value') echo 456 ;;
+    'show xochitl.service --property=NRestarts --value')
+        if [ -d "$lab/drop" ] && [ -f "$lab/crash" ]; then echo 1; else echo 0; fi ;;
+    'show xochitl.service --property=NeedDaemonReload --value') echo no ;;
+    'show inkbot.service --property=NeedDaemonReload --value')
+        if [ -f "$lab/unit-mtime" ] && [ "$(stat -c %y "$lab/home/inkbot/inkbot.service")" != "$(cat "$lab/unit-mtime")" ]; then echo yes; else echo no; fi ;;
+    'is-active --quiet xochitl.service') [ ! -f "$lab/stopped" ] ;;
+    'is-active --quiet inkbot.service') [ -f "$lab/running" ] ;;
+    'is-active rm-agent.service'|'is-active inkcolumn.service'|'is-active --quiet rm-agent.service'|'is-active --quiet inkcolumn.service') exit 3 ;;
+    'stop inkbot.service') echo bridge-stop >> "$lab/events"; rm -f "$lab/running" ;;
+    'start inkbot.service') echo bridge-start >> "$lab/events"; : > "$lab/running" ;;
+    'start xochitl.service') echo stock-recovery >> "$lab/events"; rm -f "$lab/stopped" ;;
+    daemon-reload) : ;;
+    *) echo unexpected-call >> "$lab/events"; exit 1 ;;
+esac
+MOCK
+cat > "$lab/bin/systemd-run" <<'MOCK'
+#!/bin/sh
+set -eu
+case "$*" in
+    '--quiet --wait --collect --unit=inkbot-setup.service --property=Type=exec --property=RuntimeMaxSec='*' --property=TimeoutStopSec=45 --property=KillMode=control-group --property=StandardOutput=null --property=StandardError=null /bin/sh '*) ;;
+    *) exit 1 ;;
+esac
+while [ "$1" != /bin/sh ]; do shift; done; shift
+[ "$2" = job ]
+: > "$lab/busy"
+trap 'rm -f "$lab/busy"' EXIT
+"$TEST_SH" "$@" > "$lab/job.log" 2>&1
+MOCK
+cat > "$lab/bin/nc" <<'MOCK'
+#!/bin/sh
+[ "$*" = '127.0.0.1 47831' ] || exit 1
+grep -Fq 'GET /health HTTP/1.0' || exit 1
+printf 'HTTP/1.0 200 OK\r\nContent-Type: application/json\r\n\r\n'
+cat "$lab/response"
+MOCK
+chmod 700 "$lab/bin/"*
+mock() {
+    printf '#!%s\n' "$TEST_SH"
+    cat <<'MOCK'
+id() { echo 0; }
+uname() { cat "$lab/arch"; }
+stat() { command stat -c "$(printf '%s' "$2" | sed 's/^%u/0/')" "$3"; }
+sleep() { :; }
+MOCK
+    sed -e '1d' -e "s|/home/root|$home|g" -e "s|/run/systemd/system|$lab/system|g" \
+        -e "s|/etc/systemd/system/xochitl.service.d|$lab/drop|g" -e "s|/usr/bin/xochitl|$lab/xochitl|g" \
+        -e "s|/usr/lib/systemd/system/inkbot.service.d|$lab/override|g" \
+        -e "s|/proc/self/mountinfo|$lab/mountinfo|g" -e "s|/proc/|$lab/proc/|g" -e "s|/tmp/xovi-hashtab|$lab/temporary|g" \
+        -e "s|/sys/devices/soc0/machine|$lab/model|g" -e "s|/etc/os-release|$lab/os-release|g" \
+        -e 's|^export PATH=[^ ]* |export |' -e "s|/bin/bash -e|$(command -v bash) -e|g" \
+        -e "s|systemctl |$lab/bin/systemctl |g" -e "s|systemd-run |$lab/bin/systemd-run |g" -e "s|nc 127|$lab/bin/nc 127|g" "$1"
+}
+
+# Pinned fixture with real archive layout and deliberately no actual XOVI.
+mkdir -p "$fixture/extensions.d" "$fixture/exthome/qt-resource-rebuilder" "$fixture/services/xochitl.service"
+for hook in pre-start post-start pre-stock post-stock; do mkdir -p "$fixture/scripts/$hook"; done
+ln -s "$xovi/extensions.d" "$fixture/services/xochitl.service/extensions.d"
+ln -s "$xovi/exthome" "$fixture/services/xochitl.service/exthome"
+echo shim > "$fixture/xovi.so"
+echo qrr > "$fixture/extensions.d/qt-resource-rebuilder.so"
+echo config > "$fixture/services/xochitl.service/qt-resource-rebuilder.conf"
+cat > "$fixture/rebuild_hashtable" <<'MOCK'
+#!/bin/sh
+set -eu
+echo rebuild >> "$lab/events"
+: > "$lab/stopped"
+read -r unused
+if [ -e "$lab/fail" ]; then exit 2; fi
+printf '\000\000\000\0123.28.0.172\000/qml/device/view/documentview/DocumentView.qml\000' > "$HOME/xovi/exthome/qt-resource-rebuilder/hashtab"
+MOCK
+cat > "$fixture/start" <<'MOCK'
+#!/bin/bash
+echo activate >> "$lab/events"
+[ "$(type -t umount)" = function ] || exit 1
+umount -q "$lab/drop"
+[ ! -e "$lab/no-runtime" ]
+cp -R "$HOME/xovi/services/xochitl.service" "$lab/drop"
+echo runtime > "$lab/drop/00-xovi.conf"
+echo "1 2 3 4 $lab/drop 6 - tmpfs tmpfs rw" > "$lab/mountinfo"
+printf '1 2 3 4 5 %s\n' "$HOME/xovi/xovi.so" "$HOME/xovi/extensions.d/qt-resource-rebuilder.so" > "$lab/proc/123/maps"
+MOCK
+cat > "$fixture/stock" <<'MOCK'
+#!/bin/sh
+echo stock >> "$lab/events"
+rm -rf "$lab/drop"; : > "$lab/mountinfo"; : > "$lab/proc/123/maps"
+MOCK
+chmod 700 "$fixture/rebuild_hashtable" "$fixture/stock" "$fixture/start"
+tar -czf "$lab/xovi.tar.gz" -C "$lab/fixture" xovi
+sha() { sha256sum | cut -c1-64; }
+hashes() { for path do sha < "$path"; done | sha; }
+runtime=$(cd "$fixture" && hashes xovi.so extensions.d/qt-resource-rebuilder.so start stock rebuild_hashtable services/xochitl.service/qt-resource-rebuilder.conf)
+
+# Exercise the production manual install, stage and preflight; use a stub for
+# the independently tested wizard handoff and interrupted-upgrade failure.
+mock tablet/inkbot.sh > "$lab/helper"
+{
+    printf '#!%s\n' "$TEST_SH"
+    cat <<'MOCK'
+case ${1-} in
+    setup|resume)
+        printf '%s\n' "$*" >> "$lab/events"
+        [ ! -e "$lab/cancel" ] || exit 1
+        ln -sf "$lab/home/inkbot/inkbot.service" "$lab/system/inkbot.service"
+        if [ "$1" = setup ]; then ln -sf "$lab/home/inkbot/demo.env" "$lab/home/inkbot/mode.env"; fi
+        : > "$lab/running"; echo demo; exit ;;
+    preflight) if [ -f "$lab/rollback" ] && [ "$0" = "$lab/home/inkbot/inkbot.sh" ]; then exit 1; fi ;;
+esac
+MOCK
+    tail -n +2 "$lab/helper"
+} > "$bundle/inkbot.sh"
+chmod 700 "$bundle/inkbot.sh"
+cp tablet/inkbot.service tablet/inkbot.qmd LICENSE "$bundle/"
+for name in ChatOverlay DocumentAccess InkPad KeyButton PageContext RmShot TextKeyboard Transcript; do echo "$name" > "$bundle/ui/$name.qml"; done
+for arch in arm64 armv7; do echo new > "$bundle/inkbot-$arch"; echo pdf > "$bundle/inkbot-pdf-$arch"; done
+digest() { (cd "$bundle" && hashes inkbot-arm64 inkbot-pdf-arm64 inkbot.sh inkbot.service LICENSE inkbot.qmd ui/*.qml); }
+new=$(digest)
+tar -czf "$lab/app.tar.gz" -C "$lab" inkbot-bundle
+echo old > "$bundle/inkbot-arm64"
+old=$(digest)
+mock installer/tablet.sh | sed -e "s/@APP_SHA256@/$(sha < "$lab/app.tar.gz")/" \
+    -e "s/@ARM64_SHA256@/$new/" -e "s/@ARMV7_SHA256@/$new/" -e "s/previous=.*/previous=$old/" \
+    -e "s/release=.*/release=$(sha < "$lab/xovi.tar.gz")/" -e "s/runtime=[0-9a-f]*/runtime=$runtime/" \
+    -e "s/709b65cd[0-9a-f]*/$(echo runtime | sha)/" > "$lab/tablet.sh"
+
+remote() { "$TEST_SH" -s -- "$@" < "$lab/tablet.sh"; }
+action() { "$TEST_SH" "$stage/tablet.sh" "$@"; }
+reject() { if "$@" > "$lab/out" 2>&1; then echo "unexpected success: $*" >&2; exit 1; fi; }
+stage() {
+    stage=$(remote stage)
+    cp "$lab/tablet.sh" "$stage/tablet.sh"
+    cp "$lab/app.tar.gz" "$stage/inkbot.tar.gz"
+    cp "$lab/xovi.tar.gz" "$stage/xovi.tar.gz"
+}
+clean() { remote clean "$stage"; [ ! -e "$stage" ]; }
+[ "$(remote probe)" = 'arm64 absent absent stock' ]
+echo armv7l > "$lab/arch"; reject remote probe
+echo 'reMarkable 2.0' > "$lab/model"
+[ "$(remote probe)" = 'armv7 absent absent stock' ]
+echo aarch64 > "$lab/arch"; echo 'reMarkable Ferrari' > "$lab/model"
+ln -s "$lab/foreign" "$app"; reject remote probe; rm "$app"
+mkdir -p "$home/.vellum/share/inkbot"; reject remote probe; rmdir "$home/.vellum/share/inkbot"
+: > "$home/rm-agent"; reject remote probe; rm "$home/rm-agent"
+mkdir "$lab/override"; reject remote probe; rmdir "$lab/override"
+reject remote clean "$home"
+stage
+: > "$lab/busy"; reject remote clean "$stage"; rm "$lab/busy"
+: > "$stage/unknown"; reject remote clean "$stage"; rm "$stage/unknown"
+reject action install absent absent active
+echo corrupt >> "$stage/inkbot.tar.gz"; reject action install absent absent stock; clean
+stage; echo corrupt >> "$stage/xovi.tar.gz"; reject action install absent absent stock; clean
+[ ! -s "$lab/events" ]
+stage; : > "$lab/fail"; reject action install absent absent stock; clean; rm "$lab/fail"
+[ ! -e "$lab/stopped" ] && [ ! -e "$xovi" ] && [ ! -e "$app" ]
+stage; action install absent absent stock
+[ "$(remote probe)" = 'arm64 0.5.0 ready stock' ]
+: > "$lab/cancel"; reject action setup; rm "$lab/cancel"
+[ "$(action setup --cli)" = demo ]
+echo '{"demo":false,"ok":true,"provider":"chatgpt","session":"abc123"}' > "$lab/response"
+reject action health; reject action activate
+if grep -Fq abc123 "$lab/out"; then exit 1; fi
+for mode in chatgpt openai openrouter custom anthropic; do
+    envfile=$app/$mode.env
+    case $mode in
+        anthropic) envfile=$home/.config/inkbot.env ;; # no actual key file
+        chatgpt) echo 'INKBOT_FLAGS=-chatgpt' > "$envfile" ;;
+        *) echo "INKBOT_FLAGS=-provider $mode" > "$envfile" ;;
+    esac
+    ln -sf "$envfile" "$app/mode.env"
+    printf '{"demo":false,"documents":true,"ok":true,"provider":"%s","session":"abc123","streaming":true}\n' "$mode" > "$lab/response"
+    [ "$(action health)" = "$mode" ]
+done
+ln -sf "$app/demo.env" "$app/mode.env"
+echo '{"demo":true,"ok":true,"provider":"demo","session":"abc123"}' > "$lab/response"
+[ "$(action health)" = demo ]
+: > "$lab/no-runtime"; reject action activate; rm "$lab/no-runtime"; [ ! -e "$lab/drop" ]
+: > "$lab/crash"; reject action activate; rm "$lab/crash"; [ ! -e "$lab/drop" ]
+action activate
+[ "$(remote probe)" = 'arm64 0.5.0 ready active' ]
+reject action activate
+[ "$(action resume)" = demo ]
+[ "$(action setup)" = demo ]
+: > "$qrr/foreign.qmd"; reject action setup; rm "$qrr/foreign.qmd"
+: > "$xovi/scripts/pre-stock/unsafe.sh"; reject remote probe; rm "$xovi/scripts/pre-stock/unsafe.sh"
+ln -s "$lab/foreign" "$xovi/services/another.service"; reject remote probe; rm "$xovi/services/another.service"
+mv "$qrr/hashtab" "$lab/good"; echo stale > "$qrr/hashtab"; reject remote probe; mv "$lab/good" "$qrr/hashtab"
+chmod 777 "$app/inkbot"; reject remote probe; chmod 700 "$app/inkbot"
+clean
+
+# The upgrade returns to stock before swapping; a failed postflight restores
+# the working app + bridge, a successful retry keeps a separate old copy.
+echo old > "$app/inkbot"
+stat -c %y "$app/inkbot.service" > "$lab/unit-mtime"
+[ "$(remote probe)" = 'arm64 0.4.0 ready active' ]
+mkdir "$backup"; reject remote probe; rmdir "$backup"
+stage; : > "$lab/rollback"; reject action install 0.4.0 ready active; rm "$lab/rollback"
+[ "$(remote probe)" = 'arm64 0.4.0 ready stock' ]
+[ -f "$lab/running" ] && [ ! -e "$backup" ]; clean
+stage; action install 0.4.0 ready stock
+[ "$(remote probe)" = 'arm64 0.5.0 ready stock' ]
+[ "$(cat "$backup/inkbot")" = old ]
+[ "$(readlink "$app/mode.env")" = "$app/demo.env" ]
+[ "$(action resume)" = demo ]; clean
+printf '%s\n' rebuild stock-recovery rebuild stock-recovery setup 'setup --cli' activate activate stock activate resume setup stock bridge-stop bridge-start bridge-stop resume | diff -u - "$lab/events"
+# Also install on ARMv7 with an existing clean XOVI table and no UI restart.
+mv "$app" "$lab/archived"; rm "$qrr/inkbot.qmd" "$lab/system/inkbot.service" "$lab/running"
+echo armv7l > "$lab/arch"; echo 'reMarkable 2.0' > "$lab/model"; : > "$lab/events"
+stage; action install absent ready stock; clean
+[ "$(remote probe)" = 'armv7 0.5.0 ready stock' ]
+[ ! -s "$lab/events" ]
+echo 'Standalone tablet probe, consent boundaries, archive checks, recovery, upgrade, health and cleanup passed.'

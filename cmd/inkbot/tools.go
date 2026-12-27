@@ -40,6 +40,7 @@ type modelTurn struct {
 	rounds   []toolBatch
 	pending  toolBatch
 	last     bool
+	stream   func(streamEvent) bool // nil for a legacy, non-streaming /v1/chat
 }
 
 type providerStep func(context.Context, *modelTurn) (string, *problem)
@@ -118,6 +119,11 @@ func toolProblem() *problem {
 
 func runQuestion(ctx context.Context, messages []apiMessage, grant toolGrant, step providerStep) (string, *problem) {
 	t := modelTurn{messages: messages, grant: grant}
+	return t.run(ctx, step)
+}
+
+func (t *modelTurn) run(ctx context.Context, step providerStep) (string, *problem) {
+	grant := t.grant
 	seen := make(map[string]bool)
 	var textBytes, imageBytes int
 	imageUsed := false
@@ -127,7 +133,10 @@ func runQuestion(ctx context.Context, messages []apiMessage, grant toolGrant, st
 		}
 		t.last = len(t.rounds) >= maxToolRounds || len(seen) >= maxDocumentCalls
 		t.pending = toolBatch{}
-		text, issue := step(ctx, &t)
+		text, issue := step(ctx, t)
+		if ctx.Err() != nil {
+			return "", &problem{504, "Request timed out. Try a narrower question."}
+		}
 		if issue != nil {
 			return "", issue
 		}
@@ -148,6 +157,11 @@ func runQuestion(ctx context.Context, messages []apiMessage, grant toolGrant, st
 				return "", toolProblem()
 			}
 			seen[call.id] = true
+		}
+		// Tool-round prose is provisional. A reset never contains call names,
+		// arguments or results. If the panel went away, don't open a document.
+		if t.stream != nil && !t.stream(streamEvent{Reset: true}) {
+			return "", streamInterrupted()
 		}
 		for i := range calls {
 			if ctx.Err() != nil {

@@ -17,8 +17,19 @@ import (
 const listenAddr = "127.0.0.1:47831"
 
 func main() {
+	if len(os.Args) > 1 && os.Args[1] == "setup" {
+		if err := runSetup(os.Args[2:]); err != nil {
+			log.Fatal(err)
+		}
+		return
+	}
 	if len(os.Args) == 2 {
 		switch os.Args[1] {
+		case "claude-status":
+			if !setupModeSaved("live") {
+				log.Fatal("Claude settings missing or unsafe. Run InkBot setup.")
+			}
+			return
 		case "chatgpt-login", "chatgpt-status", "chatgpt-logout":
 			if err := runPlanCommand(os.Args[1]); err != nil {
 				log.Fatal(err)

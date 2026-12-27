@@ -105,6 +105,7 @@ func TestProfileDecodingAndSafeErrors(t *testing.T) {
 			`{"model":"test","api_key":"` + strings.Repeat("x", 4097) + `"}`,
 			`{` + fields + `,"base_url":"https://private-fixture.invalid"}`,
 			`{` + fields + `,"allow_http":true}`, `{` + fields + `,"private-fixture":0}`,
+			`{` + fields + `,"disable_streaming":true}`, `{` + fields + `,"disable_streaming":false}`,
 			`{` + fields + `,"API_KEY":"private-fixture"}`, `{` + fields + `,"tools":null}`,
 			`{` + fields + `,"tools":false,"tools":true}`, `{` + fields + `,"tools":"false"}`,
 			`{` + fields + `,"model":[]}`, `{` + fields + `} {}`, `{` + fields + `,`, `[]`, `null`,

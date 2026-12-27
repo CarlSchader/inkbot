@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"strings"
 	"time"
@@ -81,7 +82,8 @@ func chatCompletionsMessages(t *modelTurn) []any {
 }
 
 func (c *completionsClient) step(ctx context.Context, t *modelTurn) (string, *problem) {
-	payload := map[string]any{"model": c.profile.Model, "messages": chatCompletionsMessages(t), "stream": false}
+	stream := t.stream != nil && !c.profile.DisableStreaming
+	payload := map[string]any{"model": c.profile.Model, "messages": chatCompletionsMessages(t), "stream": stream}
 	if c.profile.Provider == "openai" {
 		payload["max_completion_tokens"] = 1024
 		payload["store"] = false
@@ -99,6 +101,9 @@ func (c *completionsClient) step(ctx context.Context, t *modelTurn) (string, *pr
 	}
 	req.GetBody = nil
 	req.Header.Set("Content-Type", "application/json")
+	if stream {
+		req.Header.Set("Accept", "text/event-stream")
+	}
 	if c.profile.APIKey != "" {
 		req.Header.Set("Authorization", "Bearer "+c.profile.APIKey)
 	}
@@ -113,12 +118,21 @@ func (c *completionsClient) step(ctx context.Context, t *modelTurn) (string, *pr
 	if resp.StatusCode != 200 {
 		return "", completionsProblem(resp.StatusCode)
 	}
+	if stream {
+		return readCompletionsStream(resp, t, c.profile.Provider == "custom")
+	}
+	return readCompletionsJSON(resp.Body, t)
+}
+
+func readCompletionsJSON(r io.Reader, t *modelTurn) (string, *problem) {
 	var out struct {
 		Error   json.RawMessage
 		Choices []struct {
+			Error   json.RawMessage
 			Finish  string `json:"finish_reason"`
 			Message struct {
 				Role, Content, Refusal string
+				Error                  json.RawMessage
 				Calls                  []struct {
 					ID, Type string
 					Function struct{ Name, Arguments string }
@@ -127,16 +141,17 @@ func (c *completionsClient) step(ctx context.Context, t *modelTurn) (string, *pr
 		}
 	}
 	invalid := &problem{502, "Invalid or incomplete response from the selected provider."}
-	if !readProviderJSON(resp.Body, &out) || len(out.Choices) != 1 || (out.Error != nil && string(out.Error) != "null") {
+	if !readProviderJSON(r, &out) || len(out.Choices) != 1 || hasProviderError(out.Error) {
 		return "", invalid
 	}
 	choice := out.Choices[0]
 	m := choice.Message
-	if (m.Role != "" && m.Role != "assistant") || (choice.Finish != "" && choice.Finish != "stop" && choice.Finish != "tool_calls") {
+	if hasProviderError(choice.Error) || hasProviderError(m.Error) || (m.Role != "" && m.Role != "assistant") ||
+		(choice.Finish != "" && choice.Finish != "stop" && choice.Finish != "tool_calls") {
 		return "", invalid
 	}
 	for _, fn := range m.Calls {
-		if fn.Type != "function" || m.Refusal != "" {
+		if fn.Type != "function" || m.Refusal != "" || choice.Finish != "tool_calls" {
 			return "", toolProblem()
 		}
 		t.pending.calls = append(t.pending.calls, toolCall{id: fn.ID, name: fn.Function.Name, args: json.RawMessage(fn.Function.Arguments)})

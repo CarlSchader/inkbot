@@ -18,34 +18,37 @@ import (
 // A profile is selected at process startup, never by a chat request or tool.
 // The only settings with a configurable destination belong to custom.
 type providerProfile struct {
-	Provider, Model string
-	APIKey          string `json:"-"`
-	Endpoint        string `json:"-"`
-	Tools           bool
+	Provider, Model  string
+	APIKey           string `json:"-"`
+	Endpoint         string `json:"-"`
+	Tools            bool
+	DisableStreaming bool
 }
 
 type providerSettings struct {
-	Model     string `json:"model"`
-	APIKey    string `json:"api_key,omitempty"`
-	BaseURL   string `json:"base_url,omitempty"`
-	AllowHTTP bool   `json:"allow_http,omitempty"`
-	Tools     bool   `json:"tools"`
+	Model            string `json:"model"`
+	APIKey           string `json:"api_key,omitempty"`
+	BaseURL          string `json:"base_url,omitempty"`
+	AllowHTTP        bool   `json:"allow_http,omitempty"`
+	Tools            bool   `json:"tools"`
+	DisableStreaming bool   `json:"disable_streaming,omitempty"`
 }
 
 const maxProfileBytes = 16 << 10
 
 var (
-	errProfileName    = errors.New("select openai, openrouter or custom")
-	errProfileMissing = errors.New("profile not found; run inkbot.sh configure for this provider first")
-	errProfileStorage = errors.New("cannot use ~/.config/inkbot-providers; check ownership, permissions (directory 700, profile 600), links and free space")
-	errProfileJSON    = errors.New("invalid provider settings; check JSON field names, types and duplicates")
-	errProfileModel   = errors.New("enter a model ID of up to 256 characters without spaces")
-	errProfileURL     = errors.New("enter a valid API base URL without credentials, query, fragment or /chat/completions suffix")
-	errProfileHTTP    = errors.New("HTTP requires a private, loopback or Tailscale IP literal and explicit allow_http consent")
-	modelID           = regexp.MustCompile(`^[a-zA-Z0-9_@./:+~-]{1,256}$`)
-	hostLabel         = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$`)
-	baseSegment       = regexp.MustCompile(`^[a-zA-Z0-9_.~-]+$`)
-	tailnetIPv4       = netip.MustParsePrefix("100.64.0.0/10")
+	errProfileName     = errors.New("select openai, openrouter or custom")
+	errProfileMissing  = errors.New("profile not found; run inkbot.sh setup first")
+	errProfileStorage  = errors.New("cannot use InkBot settings; check ownership, permissions (private directory 700, file 600), links and free space")
+	errProfileExisting = errors.New("existing settings are not recognized; check the private file before replacing it")
+	errProfileJSON     = errors.New("invalid provider settings; check JSON field names, types and duplicates")
+	errProfileModel    = errors.New("enter a model ID of up to 256 characters without spaces")
+	errProfileURL      = errors.New("enter a valid API base URL without credentials, query, fragment or /chat/completions suffix")
+	errProfileHTTP     = errors.New("HTTP requires a private, loopback or Tailscale IP literal and explicit allow_http consent")
+	modelID            = regexp.MustCompile(`^[a-zA-Z0-9_@./:+~-]{1,256}$`)
+	hostLabel          = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$`)
+	baseSegment        = regexp.MustCompile(`^[a-zA-Z0-9_.~-]+$`)
+	tailnetIPv4        = netip.MustParsePrefix("100.64.0.0/10")
 )
 
 func validProfileName(name string) bool {
@@ -68,8 +71,8 @@ func (s providerSettings) profile(name string) (providerProfile, error) {
 	default:
 		return providerProfile{}, errProfileName
 	}
-	if name != "custom" && (s.BaseURL != "" || s.AllowHTTP) {
-		return providerProfile{}, errors.New("only custom accepts a base URL or HTTP setting")
+	if name != "custom" && (s.BaseURL != "" || s.AllowHTTP || s.DisableStreaming) {
+		return providerProfile{}, errors.New("only custom accepts server or streaming settings")
 	}
 	if !modelID.MatchString(s.Model) {
 		return providerProfile{}, errProfileModel
@@ -80,7 +83,10 @@ func (s providerSettings) profile(name string) (providerProfile, error) {
 	if len(s.APIKey) > 4096 || strings.IndexFunc(s.APIKey, func(r rune) bool { return r < '!' || r > '~' }) >= 0 {
 		return providerProfile{}, errors.New("invalid API key format; use one token without spaces or line breaks")
 	}
-	return providerProfile{Provider: name, Model: s.Model, APIKey: s.APIKey, Endpoint: endpoint, Tools: s.Tools}, nil
+	return providerProfile{
+		Provider: name, Model: s.Model, APIKey: s.APIKey, Endpoint: endpoint,
+		Tools: s.Tools, DisableStreaming: s.DisableStreaming,
+	}, nil
 }
 
 func customEndpoint(base string, allowHTTP bool) (string, error) {
@@ -141,7 +147,7 @@ func customEndpoint(base string, allowHTTP bool) (string, error) {
 // The file format is a single flat object. Reject duplicate keys (particularly
 // tools/allow_http), nulls and unknown options. Never propagate decoder errors:
 // they can quote a secret copied into the wrong place.
-func decodeProfile(data []byte) (providerSettings, error) {
+func decodeProfile(name string, data []byte) (providerSettings, error) {
 	s := providerSettings{Tools: true}
 	d := json.NewDecoder(bytes.NewReader(data))
 	if t, err := d.Token(); err != nil || t != json.Delim('{') {
@@ -167,6 +173,8 @@ func decodeProfile(data []byte) (providerSettings, error) {
 			s.AllowHTTP, ok = value.(bool)
 		case "tools":
 			s.Tools, ok = value.(bool)
+		case "disable_streaming":
+			s.DisableStreaming, ok = value.(bool)
 		default:
 			ok = false
 		}
@@ -177,39 +185,55 @@ func decodeProfile(data []byte) (providerSettings, error) {
 	if t, err := d.Token(); err != nil || t != json.Delim('}') || len(bytes.TrimSpace(data[d.InputOffset():])) != 0 {
 		return providerSettings{}, errProfileJSON
 	}
+	if name != "custom" && (seen["base_url"] || seen["allow_http"] || seen["disable_streaming"]) {
+		return providerSettings{}, errProfileJSON
+	}
 	return s, nil
 }
 
 // Trusted HOME is fixed by the tablet service. Check each parent before
 // descending; don't follow links, use a shared writable directory or adopt a
 // foreign profile. Only an explicit configuration command creates directories.
-func providerProfilePath(name string, create bool) (string, error) {
-	if !validProfileName(name) {
-		return "", errProfileName
-	}
+func profileConfigDir(create bool) (string, error) {
 	home, err := os.UserHomeDir()
 	if err != nil || !filepath.IsAbs(home) {
 		return "", errProfileStorage
 	}
 	home = filepath.Clean(home)
 	config := filepath.Join(home, ".config")
-	private := filepath.Join(config, "inkbot-providers")
-	for _, dir := range []string{home, config, private} {
-		if create && dir != home {
-			if err := os.Mkdir(dir, 0700); err != nil && !os.IsExist(err) {
-				return "", errProfileStorage
-			}
-		}
-		st, err := os.Lstat(dir)
-		if !create && os.IsNotExist(err) {
-			return "", errProfileMissing
-		}
-		if err != nil || !st.IsDir() || st.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) ||
-			st.Mode().Perm()&0022 != 0 || (dir == private && st.Mode() != os.ModeDir|0700) {
-			return "", errProfileStorage
+	if err := checkProfileDir(home, false, false); err != nil {
+		return "", err
+	}
+	return config, checkProfileDir(config, create, false)
+}
+
+func checkProfileDir(dir string, create, private bool) error {
+	if create {
+		if err := os.Mkdir(dir, 0700); err != nil && !os.IsExist(err) {
+			return errProfileStorage
 		}
 	}
-	return filepath.Join(private, name+".json"), nil
+	st, err := os.Lstat(dir)
+	if !create && os.IsNotExist(err) {
+		return errProfileMissing
+	}
+	if err != nil || !st.IsDir() || st.Sys().(*syscall.Stat_t).Uid != uint32(os.Geteuid()) ||
+		st.Mode().Perm()&0022 != 0 || (private && st.Mode() != os.ModeDir|0700) {
+		return errProfileStorage
+	}
+	return nil
+}
+
+func providerProfilePath(name string, create bool) (string, error) {
+	if !validProfileName(name) {
+		return "", errProfileName
+	}
+	config, err := profileConfigDir(create)
+	if err != nil {
+		return "", err
+	}
+	private := filepath.Join(config, "inkbot-providers")
+	return filepath.Join(private, name+".json"), checkProfileDir(private, create, true)
 }
 
 func privateProfileFile(st os.FileInfo) bool {
@@ -217,28 +241,36 @@ func privateProfileFile(st os.FileInfo) bool {
 	return st.Mode() == 0600 && stat.Uid == uint32(os.Geteuid()) && stat.Nlink == 1
 }
 
+func readPrivateProfile(path string) ([]byte, error) {
+	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		if os.IsNotExist(err) {
+			return nil, errProfileMissing
+		}
+		return nil, errProfileStorage
+	}
+	defer f.Close()
+	st, err := f.Stat()
+	if err != nil || !privateProfileFile(st) || st.Size() > maxProfileBytes {
+		return nil, errProfileStorage
+	}
+	data, err := io.ReadAll(io.LimitReader(f, maxProfileBytes+1))
+	if err != nil || len(data) > maxProfileBytes {
+		return nil, errProfileStorage
+	}
+	return data, nil
+}
+
 func loadProviderProfile(name string) (providerProfile, error) {
 	path, err := providerProfilePath(name, false)
 	if err != nil {
 		return providerProfile{}, err
 	}
-	f, err := os.OpenFile(path, os.O_RDONLY|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0)
+	data, err := readPrivateProfile(path)
 	if err != nil {
-		if os.IsNotExist(err) {
-			return providerProfile{}, errProfileMissing
-		}
-		return providerProfile{}, errProfileStorage
+		return providerProfile{}, err
 	}
-	defer f.Close()
-	st, err := f.Stat()
-	if err != nil || !privateProfileFile(st) || st.Size() > maxProfileBytes {
-		return providerProfile{}, errProfileStorage
-	}
-	data, err := io.ReadAll(io.LimitReader(f, maxProfileBytes+1))
-	if err != nil || len(data) > maxProfileBytes {
-		return providerProfile{}, errProfileStorage
-	}
-	settings, err := decodeProfile(data)
+	settings, err := decodeProfile(name, data)
 	if err != nil {
 		return providerProfile{}, err
 	}
@@ -253,12 +285,28 @@ func saveProviderProfile(name string, settings providerSettings) error {
 	if err != nil {
 		return err
 	}
-	if st, err := os.Lstat(path); !os.IsNotExist(err) && (err != nil || !privateProfileFile(st)) {
-		return errProfileStorage
-	}
 	data, err := json.MarshalIndent(settings, "", "  ")
 	if err != nil || len(data)+1 > maxProfileBytes {
 		return errProfileStorage
+	}
+	return savePrivateProfile(path, append(data, '\n'), func(old []byte) bool {
+		previous, err := decodeProfile(name, old)
+		if err != nil {
+			return false
+		}
+		_, err = previous.profile(name)
+		return err == nil
+	})
+}
+
+func savePrivateProfile(path string, data []byte, recognized func([]byte) bool) error {
+	old, err := readPrivateProfile(path)
+	if err == nil {
+		if !recognized(old) {
+			return errProfileExisting
+		}
+	} else if !errors.Is(err, errProfileMissing) {
+		return err
 	}
 	// Keep the previous settings intact on cancellation, invalid input or
 	// failed writes. Never write through the old file, even for a rotation.
@@ -267,7 +315,7 @@ func saveProviderProfile(name string, settings providerSettings) error {
 		return errProfileStorage
 	}
 	defer os.Remove(f.Name())
-	if _, err = f.Write(append(data, '\n')); err == nil {
+	if _, err = f.Write(data); err == nil {
 		err = f.Sync()
 	}
 	if closeErr := f.Close(); err != nil || closeErr != nil || os.Rename(f.Name(), path) != nil {

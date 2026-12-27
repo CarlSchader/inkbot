@@ -16,24 +16,34 @@ var (
 	errProfileCancel = errors.New("configuration canceled; previous settings unchanged")
 )
 
-// Only the one-shot CLI uses a terminal. No key in argv, output, environment
-// or shell input; never fall back to echoing a key if stty isn't available.
-func configureProviderProfile(name string) error {
-	if !validProfileName(name) {
-		return errProfileName
-	}
+type profilePrompt func(label string, hidden bool) (string, error)
+
+// Never accept piped answers or fall back to echoing a key if stty isn't
+// available. Only the one-shot configuration commands use a terminal.
+func newProfilePrompt() (profilePrompt, error) {
 	state, err := profileStty("-g")
 	if err != nil || state == "" {
-		return errProfileTTY
+		return nil, errProfileTTY
 	}
-	fmt.Fprintf(os.Stderr, "Configure %s (replaces this saved profile only). Ctrl+C cancels.\n", name)
 	input := bufio.NewReaderSize(os.Stdin, 8192)
-	settings, err := promptProviderSettings(name, func(label string, hidden bool) (string, error) {
+	return func(label string, hidden bool) (string, error) {
 		if hidden {
 			return hiddenProfileInput(input, label, state)
 		}
 		return profileLine(input, label)
-	})
+	}, nil
+}
+
+func configureProviderProfile(name string) error {
+	if !validProfileName(name) {
+		return errProfileName
+	}
+	ask, err := newProfilePrompt()
+	if err != nil {
+		return err
+	}
+	fmt.Fprintf(os.Stderr, "Configure %s (replaces this saved profile only). Ctrl+C cancels.\n", name)
+	settings, err := promptProviderSettings(name, ask)
 	if err != nil {
 		return err
 	}
@@ -44,8 +54,17 @@ func configureProviderProfile(name string) error {
 	return nil
 }
 
-func promptProviderSettings(name string, ask func(string, bool) (string, error)) (providerSettings, error) {
+func promptProviderSettings(name string, ask profilePrompt) (providerSettings, error) {
 	var s providerSettings
+	if name == "live" {
+		model, err := ask("Claude model ID (Enter for default): ", false)
+		if err != nil {
+			return s, err
+		}
+		s.Model = model
+		s.APIKey, err = ask("Anthropic API key (hidden): ", true)
+		return s, err
+	}
 	model, err := ask("Model ID: ", false)
 	if err != nil {
 		return s, err
@@ -54,16 +73,9 @@ func promptProviderSettings(name string, ask func(string, bool) (string, error))
 		return s, errProfileModel
 	}
 	s.Model = model
-	tools, err := ask("Enable document tools for a tool-capable model? [Y/n] ", false)
+	s.Tools, err = profileToggle(ask, "Enable document tools for a tool-capable model?")
 	if err != nil {
 		return s, err
-	}
-	switch strings.ToLower(tools) {
-	case "", "y", "yes":
-		s.Tools = true
-	case "n", "no":
-	default:
-		return s, errors.New("answer yes or no for document tools")
 	}
 	label := "Provider API key (hidden): "
 	if name == "custom" {
@@ -87,6 +99,20 @@ func promptProviderSettings(name string, ask func(string, bool) (string, error))
 	return s, err
 }
 
+func profileToggle(ask profilePrompt, label string) (bool, error) {
+	answer, err := ask(label+" [Y/n] ", false)
+	if err != nil {
+		return false, err
+	}
+	switch strings.ToLower(answer) {
+	case "", "y", "yes":
+		return true, nil
+	case "n", "no":
+		return false, nil
+	}
+	return false, errors.New("answer yes or no")
+}
+
 func profileStty(option string) (string, error) {
 	cmd := exec.Command("stty", option)
 	cmd.Stdin = os.Stdin
@@ -96,7 +122,9 @@ func profileStty(option string) (string, error) {
 }
 
 func profileLine(input *bufio.Reader, label string) (string, error) {
-	fmt.Fprint(os.Stderr, label)
+	if _, err := fmt.Fprint(os.Stderr, label); err != nil {
+		return "", errProfileCancel
+	}
 	line, err := input.ReadSlice('\n')
 	if err != nil {
 		return "", errProfileCancel

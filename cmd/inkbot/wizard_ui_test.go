@@ -1,0 +1,132 @@
+package main
+
+import (
+	"net/http/httptest"
+	"regexp"
+	"strings"
+	"testing"
+)
+
+func wizardMarkup(t *testing.T, v wizardView) string {
+	t.Helper()
+	w := httptest.NewRecorder()
+	renderWizard(w, v)
+	s := w.Body.String()
+	if !strings.HasPrefix(s, "<!doctype html>") || !strings.Contains(s, "</html>") ||
+		w.Header().Get("Content-Type") != "text/html; charset=utf-8" || w.Header().Get("X-DNS-Prefetch-Control") != "off" {
+		t.Fatal("incomplete setup page")
+	}
+	for _, forbidden := range []string{"<script", "<iframe", "<img", "<link", " src=", "@import", "url(", "javascript:", "ZgotmplZ"} {
+		if strings.Contains(strings.ToLower(s), strings.ToLower(forbidden)) {
+			t.Errorf("unexpected active content or resource: %s", forbidden)
+		}
+	}
+	for _, link := range regexp.MustCompile(`<a [^>]+>`).FindAllString(s, -1) {
+		if !strings.Contains(link, `href="https://`) || !strings.Contains(link, `target="_blank" rel="noopener noreferrer"`) {
+			t.Error("external link without privacy guards")
+		}
+	}
+	return s
+}
+
+func TestWizardUIForms(t *testing.T) {
+	for _, tc := range []struct {
+		step, mode string
+		actions    string
+	}{
+		{"pick", "", "cancel select"},
+		{"settings", "custom", "cancel reuse save back"},
+		{"chatgpt", "chatgpt", "cancel reuse authorize back"},
+		{"models", "chatgpt", "cancel activate back"},
+		{"done", "live", ""},
+		{"canceled", "", ""},
+	} {
+		t.Run(tc.step, func(t *testing.T) {
+			v := wizardView{Step: tc.step, Mode: tc.mode, Saved: map[string]bool{tc.mode: true}, Form: "fixture-only"}
+			s := wizardMarkup(t, v)
+			forms := regexp.MustCompile(`(?s)<form method="post" action="/([a-z]+)"[^>]*>(.*?)</form>`).FindAllStringSubmatch(s, -1)
+			if len(forms) != strings.Count(s, "<form") || len(forms) != strings.Count(s, v.Form) {
+				t.Fatal("expected only same-origin POST forms with private form fields")
+			}
+			var actions []string
+			for _, f := range forms {
+				if strings.Count(f[2], `<input type="hidden" name="form" value="fixture-only">`) != 1 {
+					t.Error("missing or repeated form token")
+				}
+				actions = append(actions, f[1])
+			}
+			if strings.Join(actions, " ") != tc.actions {
+				t.Errorf("got actions %q, expected %q", actions, tc.actions)
+			}
+			if tc.step == "pick" {
+				for _, mode := range []string{"demo", "chatgpt", "live", "openai", "openrouter", "custom"} {
+					if strings.Count(s, `name="mode" value="`+mode+`"`) != 1 {
+						t.Errorf("expected one explicit choice for %s", mode)
+					}
+				}
+				if !strings.Contains(s, "separately from your ChatGPT plan") || strings.Contains(s, `type="password"`) {
+					t.Error("provider choice should distinguish billing before collecting a key")
+				}
+			}
+			if tc.step == "done" && !strings.Contains(s, "until it confirms startup") {
+				t.Error("browser cannot claim a successful bridge start")
+			}
+		})
+	}
+}
+
+func TestWizardUISettings(t *testing.T) {
+	for _, mode := range []string{"live", "openai", "openrouter", "custom"} {
+		t.Run(mode, func(t *testing.T) {
+			v := wizardView{Step: "settings", Mode: mode, Form: "fixture"}
+			s := wizardMarkup(t, v)
+			key := regexp.MustCompile(`<input type="password"[^>]+>`).FindString(s)
+			if !strings.Contains(key, `name="api_key"`) || strings.Contains(key, "value=") ||
+				!strings.Contains(key, `autocomplete="section-`+mode+` new-password"`) ||
+				strings.Contains(key, "required") != (mode != "custom") {
+				t.Error("wrong password field or key prefilled")
+			}
+			if !strings.Contains(s, `name="model"`) || strings.Contains(s, `action="/reuse"`) ||
+				strings.Contains(s, `name="tools" value="yes" checked`) != (mode != "live") {
+				t.Error("unexpected model or document settings")
+			}
+			for _, field := range []string{`name="base_url"`, `name="allow_http" value="yes">`, `name="disable_streaming" value="yes">`, "unencrypted HTTP"} {
+				if strings.Contains(s, field) != (mode == "custom") {
+					t.Errorf("wrong custom-only option: %s", field)
+				}
+			}
+			if strings.Contains(s, "<a href=") != (mode != "custom") {
+				t.Error("unexpected provider links")
+			}
+			v.Saved = map[string]bool{mode: true}
+			v.Error = `<script>unsafe & private</script>`
+			s = wizardMarkup(t, v)
+			if !strings.Contains(s, `action="/reuse"`) || !strings.Contains(s, "Replace saved settings") ||
+				!strings.Contains(s, `role="alert"`) || !strings.Contains(s, "&lt;script&gt;") {
+				t.Error("expected separate reuse/replace choices and escaped error")
+			}
+		})
+	}
+}
+
+func TestWizardUIPlanConsent(t *testing.T) {
+	v := wizardView{Step: "chatgpt", Mode: "chatgpt", Form: "fixture", Selected: "registration",
+		Accounts: []registration{{ClientID: "registration", Email: "<b>example</b>"}}}
+	s := wizardMarkup(t, v)
+	if strings.Contains(s, `name="api_key"`) || !strings.Contains(s, "Continue with ChatGPT") ||
+		!strings.Contains(s, `name="consent" value="yes">`) || !strings.Contains(s, "&lt;b&gt;example&lt;/b&gt;") {
+		t.Fatal("ChatGPT must use browser authorization and escape registration labels")
+	}
+	v.Step = "models"
+	v.Models = []planModel{{Slug: "only-model", Name: `<i>model</i>`}}
+	s = wizardMarkup(t, v)
+	if !strings.Contains(s, `<option value="only-model" selected>`) || !strings.Contains(s, "&lt;i&gt;model&lt;/i&gt;") ||
+		!strings.Contains(s, `>Use ChatGPT plan</button>`) || !strings.Contains(s, "permitted credits") {
+		t.Error("single choice must be visible but still require consent")
+	}
+	v.Models = append(v.Models, planModel{Slug: "another"})
+	s = wizardMarkup(t, v)
+	if !strings.Contains(s, `<option value="" disabled selected>`) || strings.Contains(s, `value="only-model" selected`) {
+		t.Error("do not silently choose between eligible models")
+	}
+}

@@ -1,0 +1,380 @@
+#!/bin/sh
+# Embedded by build.sh. The desktop supplies only fixed commands and checked
+# archives. probe/stage/clean run from stdin; everything else runs from stage.
+# Each guard below rejects the action if *any* condition is false.
+# shellcheck disable=SC2015
+set -eu
+umask 077
+unset BASH_ENV ENV
+export PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/home/root LC_ALL=C
+cd "$HOME"
+app=$HOME/inkbot
+backup=$HOME/.inkbot-previous-0.4.0
+xovi=$HOME/xovi
+qrr=$xovi/exthome/qt-resource-rebuilder
+unit=/run/systemd/system/inkbot.service
+drop=/etc/systemd/system/xochitl.service.d
+service=inkbot-setup.service
+components='ChatOverlay DocumentAccess InkPad KeyButton PageContext RmShot TextKeyboard Transcript'
+
+fail() { echo "InkBot: $*" >&2; exit 1; }
+exists() { [ -e "$1" ] || [ -L "$1" ]; }
+link() { [ -L "$1" ] && [ "$(readlink "$1")" = "$2" ]; }
+dir() {
+    [ -d "$1" ] && [ ! -L "$1" ] || return 1
+    case $(stat -c '%u:%a' "$1") in 0:7[0145][0145]) ;; *) return 1 ;; esac
+}
+file() {
+    [ -f "$1" ] && [ ! -L "$1" ] || return 1
+    case $(stat -c '%u:%h:%a' "$1") in 0:1:[4567][0145][0145]) ;; *) return 1 ;; esac
+}
+# Names are compared as literals, including hidden files. Never list unknown
+# contents (which might identify private user files) in diagnostics.
+only() {
+    here=$1; shift
+    for entry in "$here"/* "$here"/.[!.]* "$here"/..?*; do
+        exists "$entry" || continue
+        for allowed do [ "${entry##*/}" != "$allowed" ] || continue 2; done
+        return 1
+    done
+}
+sha() { sha256sum | cut -c1-64; }
+prop() { systemctl show "$1" --property="$2" --value; }
+idle() { [ "$(prop "$service" LoadState)" = not-found ] || fail 'A setup job is still present. Wait for it to finish.'; }
+
+# No probing of the library, user settings, service environment or logs.
+[ "$(id -u)" = 0 ] && [ -x /usr/bin/xochitl ] && dir "$HOME" || fail 'Expected root on a reMarkable.'
+case "$(uname -m):$(cat /sys/devices/soc0/machine)" in
+    armv7l:*'reMarkable 1.0'*|armv7l:*'reMarkable 2.0'*)
+        arch=armv7
+        current=@ARMV7_SHA256@
+        previous=655d7d3388a7f08206e489e552576e92854c789bb8d317c6b29ebd764cd84960
+        release=9aa00537ad41e9be0c3151992bfc25106465318cf5bb4c41cf59b3ddd4866377
+        runtime=858758121b2dcb1e5d1690a82264bcdbbaffaa3afd14c81147bff023d986b5fd ;;
+    aarch64:*Ferrari*|aarch64:*Chiappa*|aarch64:*Tatsu*)
+        arch=arm64
+        current=@ARM64_SHA256@
+        previous=793f4d6b00063c4273c44ab8aab4d81872b0b658250c1ea1ab4ad687eba71721
+        release=32d64d1262ddc984e3235c7d0340a398fe6d5b3efa6a979865f5977b32630d27
+        runtime=7bd9e13c3c6bdf635e7aa1940e55a9cea3e6b7bd8b15b662c430eb93961127d0 ;;
+    *) fail 'Unsupported tablet model or architecture.' ;;
+esac
+version=$(awk -F= '$1=="IMG_VERSION" {gsub(/"/,"",$2); print $2; exit}' /etc/os-release)
+printf '%s\n' "$version" | grep -Eq '^3\.(2[4-9]|30)\.[0-9]+\.[0-9]+$' || fail 'Expected firmware 3.24 through 3.30.'
+
+# build.sh hashes the same fourteen files, before the VERSION pin is added.
+app_digest() {
+    for f in inkbot inkbot-pdf inkbot.sh inkbot.service LICENSE; do sha < "$1/$f"; done
+    tail -n +2 "$1/inkbot.qmd" | sha
+    for f in $components; do sha < "$1/ui/$f.qml"; done
+}
+check_app() {
+    provider=''
+    if ! exists "$app"; then
+        ! exists "$unit" && ! exists "$qrr/inkbot.qmd" || fail 'Found leftover InkBot links; check the manual guide.'
+        installed=absent
+        return
+    fi
+    dir "$app" && dir "$app/ui" && only "$app" inkbot inkbot-pdf inkbot.sh inkbot.service LICENSE inkbot.qmd ui \
+        demo.env chatgpt.env openai.env openrouter.env custom.env mode.env || fail 'Expected a standalone InkBot install. Use the original installation method.'
+    set --
+    for name in $components; do set -- "$@" "$name.qml"; done
+    only "$app/ui" "$@" || fail 'Unexpected InkBot UI files.'
+    for name in "$@"; do file "$app/ui/$name" || fail 'Unexpected InkBot UI file.'; done
+    for name in inkbot inkbot-pdf inkbot.sh inkbot.service LICENSE inkbot.qmd demo.env; do
+        file "$app/$name" || fail 'Unexpected InkBot file.'
+    done
+    [ -x "$app/inkbot" ] && [ -x "$app/inkbot-pdf" ] && [ -x "$app/inkbot.sh" ] &&
+        link "$qrr/inkbot.qmd" "$app/inkbot.qmd" && [ "$(head -n 1 "$app/inkbot.qmd")" = "VERSION \"$version\"" ] ||
+        fail 'Unexpected app layout or firmware change. Follow the manual upgrade guide.'
+    case $(app_digest "$app" | sha) in
+        "$current") installed=0.5.0 ;;
+        "$previous") installed=0.4.0; if exists "$backup"; then fail 'Existing 0.4.0 backup; refusing to overwrite.'; fi ;;
+        *) fail 'Modified or unsupported app. Use the original installation method.' ;;
+    esac
+    # Only generated non-secret selectors may be carried across an upgrade.
+    for mode in demo chatgpt openai openrouter custom; do
+        flag=$app/$mode.env
+        exists "$flag" || continue
+        case $mode in demo|chatgpt) arg=-$mode ;; *) arg="-provider $mode" ;; esac
+        file "$flag" && printf 'INKBOT_FLAGS=%s\n' "$arg" | cmp -s "$flag" - || fail 'Unrecognized bridge selector.'
+        if link "$app/mode.env" "$flag"; then provider=$mode; fi
+    done
+    if link "$app/mode.env" "$HOME/.config/inkbot.env"; then provider=anthropic; fi
+    if exists "$app/mode.env" && [ -z "$provider" ]; then fail 'Unrecognized mode link.'; fi
+}
+
+# The pinned upstream start/stock scripts iterate services and execute hook
+# scripts. Check every active input before running them, not just xovi.so.
+service_layout() {
+    dir "$1" && link "$1/extensions.d" "$xovi/extensions.d" && link "$1/exthome" "$xovi/exthome" &&
+        file "$1/qt-resource-rebuilder.conf" && only "$1" extensions.d exthome qt-resource-rebuilder.conf "$2"
+}
+check_xovi() {
+    for sub in . exthome exthome/qt-resource-rebuilder extensions.d services scripts; do dir "$xovi/$sub" || return 1; done
+    [ ! -L "$xovi" ] && [ -x "$xovi/start" ] && [ -x "$xovi/stock" ] && [ -x "$xovi/rebuild_hashtable" ] &&
+        only "$xovi/extensions.d" qt-resource-rebuilder.so && only "$xovi/services" xochitl.service &&
+        service_layout "$xovi/services/xochitl.service" '' && only "$qrr" hashtab inkbot.qmd || return 1
+    for sub in pre-start post-start pre-stock post-stock; do
+        dir "$xovi/scripts/$sub" && only "$xovi/scripts/$sub" || return 1
+    done
+    set -- xovi.so extensions.d/qt-resource-rebuilder.so start stock rebuild_hashtable services/xochitl.service/qt-resource-rebuilder.conf
+    for f do file "$xovi/$f" || return 1; done
+    [ "$(for f do sha < "$xovi/$f"; done | sha)" = "$runtime" ]
+}
+check_table() {
+    file "$qrr/hashtab" && [ -s "$qrr/hashtab" ] || return 1
+    key=$(printf '%08x' "${#version}")$(printf '%s' "$version" | hexdump -v -e '1/1 "%02x"')
+    hexdump -v -n 128 -e '1/1 "%02x"' "$qrr/hashtab" | grep -Fq "$key" &&
+        tr '\000' '\n' < "$qrr/hashtab" | grep -Fq '/qml/device/view/documentview/DocumentView.qml'
+}
+runtime_mount() {
+    awk -v d="$drop" '$5==d {n++; if (/ - tmpfs /) t++} END {exit !(n==1 && t==1)}' /proc/self/mountinfo
+}
+check_ui() {
+    systemctl is-active --quiet xochitl.service && [ "$(prop xochitl.service NeedDaemonReload)" = no ] &&
+        [ "$(prop xochitl.service NRestarts)" = 0 ] || return 1
+    pid=$(prop xochitl.service MainPID)
+    case $pid in ''|0|*[!0-9]*) return 1 ;; esac
+    link "/proc/$pid/exe" /usr/bin/xochitl || return 1
+    paths=$(prop xochitl.service DropInPaths) || return 1
+    # Stock firmware may also have its own vendor override.
+    paths=${paths%/usr/lib/systemd/system/xochitl.service.d/xochitl-service-override.conf}
+    case ${paths% } in
+        '')
+            if exists "$drop"; then dir "$drop" && only "$drop" || return 1; fi
+            awk -v d="$drop" '$5==d {exit 1}' /proc/self/mountinfo || return 1
+            ui=stock ;;
+        "$drop/00-xovi.conf $drop/qt-resource-rebuilder.conf")
+            service_layout "$drop" 00-xovi.conf && file "$drop/00-xovi.conf" &&
+                [ "$(sha < "$drop/00-xovi.conf")" = 709b65cd44766e98763e00577bfbe7d8f36f55c0f34894bfdbf0663d56b12a7a ] &&
+                cmp -s "$drop/qt-resource-rebuilder.conf" "$xovi/services/xochitl.service/qt-resource-rebuilder.conf" || return 1
+            runtime_mount || return 1
+            ui=active ;;
+        *) return 1 ;;
+    esac
+    awk -v root="$xovi" -v ui="$ui" '
+        /\/(xovi|qt-resource-rebuilder)\.so/ {
+            if ($6==root "/xovi.so" && NF==6) x=1
+            else if ($6==root "/extensions.d/qt-resource-rebuilder.so" && NF==6) q=1
+            else bad=1
+        }
+        END {exit (bad || (ui=="stock" ? x || q : !x || !q))}' "/proc/$pid/maps"
+}
+probe() {
+    # Some stock firmware ships /etc/systemd/system as root:root 0775.
+    dir "${unit%/*}" || fail 'Unexpected runtime service directory.'
+    if ! dir "${drop%/*}"; then
+        [ -d "${drop%/*}" ] && [ ! -L "${drop%/*}" ] && [ "$(stat -c '%u:%g:%a' "${drop%/*}")" = 0:0:775 ] ||
+            fail 'Unexpected UI service directory.'
+    fi
+    for path in "$unit.d" "${drop%/*}/inkbot.service.d" /usr/lib/systemd/system/inkbot.service.d; do
+        if exists "$path"; then fail 'Found an InkBot service override. Use the original installation method.'; fi
+    done
+    for name in rm-agent inkcolumn; do
+        if systemctl is-active --quiet "$name.service"; then fail 'Stop the old chat bridge first.'; fi
+        for path in "$HOME/$name" "$HOME/.vellum/share/$name" "$qrr/$name.qmd" "/run/systemd/system/$name.service"; do
+            if exists "$path"; then fail 'Remove legacy rm-agent or InkColumn first.'; fi
+        done
+    done
+    for path in "$HOME/.vellum/share/inkbot" "$HOME/.vellum/share/xovi" "$app/inkbot-hm.service"; do
+        if exists "$path"; then fail 'Use Vellum or Home Manager for this installation.'; fi
+    done
+    if exists "$xovi"; then
+        check_xovi || fail 'Need unmodified standalone XOVI v19-23052026 with only qt-resource-rebuilder enabled. Use the manual guide.'
+        check_table || fail 'Missing or stale XOVI table. Save work, rebuild manually and check firmware.'
+        framework=ready
+    else
+        framework=absent
+    fi
+    check_app
+    if exists "$unit"; then
+        link "$unit" "$app/inkbot.service" && [ "$(prop inkbot.service FragmentPath)" = "$unit" ] &&
+            [ -z "$(prop inkbot.service DropInPaths)" ] && [ "$(prop inkbot.service NeedDaemonReload)" = no ] || fail 'Conflicting runtime unit.'
+    else
+        [ "$(prop inkbot.service LoadState)" = not-found ] || fail 'An existing service owns inkbot.service.'
+    fi
+    check_ui || fail 'Unsupported or inactive notebook UI. Return to stock and check the manual guide.'
+    [ "$ui" = stock ] || [ "$framework" = ready ] || fail 'Inconsistent XOVI state.'
+}
+
+# Check the actual service, not just a socket. Neither raw headers, the
+# random bridge session nor any response bytes ever go to the SSH client.
+healthy() {
+    [ -n "$provider" ] && link "$unit" "$app/inkbot.service" && systemctl is-active --quiet inkbot.service || return 1
+    pid=$(prop inkbot.service MainPID)
+    case $pid in ''|0|*[!0-9]*) return 1 ;; esac
+    link "/proc/$pid/exe" "$app/inkbot" || return 1
+    printf 'GET /health HTTP/1.0\r\nHost: 127.0.0.1:47831\r\n\r\n' | nc 127.0.0.1 47831 | awk -v p="$provider" '
+        NR==1 {ok=($0 ~ /^HTTP\/1\.[01] 200 /)}
+        body {
+            n++; sub(/,"documents":true/, ""); sub(/,"rmShot":true/, ""); sub(/,"streaming":true/, "")
+            sub(/,"session":"[0-9a-f]+"/, "")
+            good=($0=="{\"demo\":" (p=="demo"?"true":"false") ",\"ok\":true,\"provider\":\"" p "\"}")
+        }
+        /^\r?$/ {body=1}
+        END {exit !(ok && n==1 && good)}'
+}
+
+stage_dir() {
+    work=$1
+    case $work in "$HOME"/.inkbot-setup.????????) ;; *) fail 'Invalid staging path.' ;; esac
+    case ${work##*.} in *[!a-zA-Z0-9]*) fail 'Invalid staging path.' ;; esac
+    dir "$work" && [ "$(stat -c %a "$work")" = 700 ] && file "$work/.owner" &&
+        [ "$(cat "$work/.owner")" = inkbot-0.5.0 ] || fail 'Not a private InkBot staging directory.'
+}
+cleanup() {
+    idle
+    stage_dir "$1"
+    only "$work" .owner tablet.sh inkbot.tar.gz xovi.tar.gz inkbot-bundle xovi candidate || fail 'Unexpected staging files; leaving them alone.'
+    awk -v d="$work" '$5==d || index($5,d"/")==1 {exit 1}' /proc/self/mountinfo || fail 'Mounted staging directory.'
+    rm -rf "$work"
+}
+
+# Only the approved transition runs in a bounded transient unit, independent
+# of the SSH connection. Recover stock even when rebuilding fails/times out.
+recover() {
+    trap - EXIT INT TERM HUP
+    set +e
+    if [ "$rebuilding" = yes ]; then systemctl start xochitl.service; fi
+    # The official stock script may have detached its tmpfs before a
+    # daemon-reload/start failure. Never retry while the bad mount remains.
+    if [ "$restoring" = yes ] && ! runtime_mount; then
+        systemctl daemon-reload && systemctl start xochitl.service
+    fi
+    if [ "$switching" = yes ]; then
+        if exists "$backup"; then
+            if exists "$app"; then mv "$app" "$work/candidate" || exit 1; fi
+            mv "$backup" "$app" || exit 1
+        fi
+        if [ "$running" = yes ]; then systemctl start inkbot.service; fi
+    fi
+    if [ "$added" = yes ] && ! exists "$app"; then mv "$xovi" "$work/xovi"; fi
+}
+install() {
+    probe
+    [ "$installed $framework $ui" = "$*" ] && [ "$installed" != 0.5.0 ] || fail 'Installation changed. Run setup again.'
+    file "$work/inkbot.tar.gz" && [ "$(sha < "$work/inkbot.tar.gz")" = @APP_SHA256@ ] || fail 'Invalid InkBot archive.'
+    ! exists "$work/inkbot-bundle" && ! exists "$work/candidate" || fail 'Already extracted.'
+    tar -xzf "$work/inkbot.tar.gz" -C "$work"
+    helper=$work/inkbot-bundle/inkbot.sh
+    rebuilding=no switching=no added=no running=no restoring=no
+    trap recover EXIT
+    trap 'exit 1' INT TERM HUP
+    if [ "$framework" = absent ]; then
+        file "$work/xovi.tar.gz" && [ "$(sha < "$work/xovi.tar.gz")" = "$release" ] &&
+            ! exists "$work/xovi" && ! exists /tmp/xovi-hashtab || fail 'Check the XOVI archive and temporary directory.'
+        tar -xzf "$work/xovi.tar.gz" -C "$work"
+        ! exists "$xovi" || fail 'XOVI already present.'
+        mv "$work/xovi" "$xovi"
+        added=yes
+        check_xovi || fail 'Unsupported XOVI runtime.'
+        rebuilding=yes
+        printf '\n' | "$xovi/rebuild_hashtable"
+        systemctl start xochitl.service
+        rebuilding=no
+    elif [ "$ui" = active ]; then
+        restoring=yes
+        /bin/bash -e "$xovi/stock"
+    fi
+    check_ui && [ "$ui" = stock ] || fail 'Could not verify stock UI.'
+    restoring=no
+    "$helper" preflight
+    if [ "$installed" = absent ]; then
+        "$helper" install
+    else
+        # Keep existing public links in place. Never copy a key or profile.
+        "$helper" stage "$arch" "$work/candidate"
+        { printf 'VERSION "%s"\n' "$version"; cat "$work/inkbot-bundle/inkbot.qmd"; } > "$work/candidate/inkbot.qmd"
+        [ "$(app_digest "$work/candidate" | sha)" = "$current" ] || fail 'Invalid replacement.'
+        # The existing runtime unit link survives the directory swap. Keep
+        # the identical file's exact mtime so systemd does not see a change.
+        cmp -s "$app/inkbot.service" "$work/candidate/inkbot.service" || fail 'Service definition changed.'
+        touch -r "$app/inkbot.service" "$work/candidate/inkbot.service"
+        [ "$(stat -c %y "$app/inkbot.service")" = "$(stat -c %y "$work/candidate/inkbot.service")" ] || fail 'Could not preserve service timestamp.'
+        for mode in chatgpt openai openrouter custom; do
+            if exists "$app/$mode.env"; then cp "$app/$mode.env" "$work/candidate/"; fi
+        done
+        if [ -n "$provider" ]; then ln -s "$(readlink "$app/mode.env")" "$work/candidate/mode.env"; fi
+        ! exists "$backup" || fail 'Backup path is occupied.'
+        switching=yes
+        if exists "$unit"; then
+            if systemctl is-active --quiet inkbot.service; then running=yes; fi
+            # Cancel a pending automatic restart as well as an active process.
+            systemctl stop inkbot.service
+        fi
+        mv "$app" "$backup"
+        mv "$work/candidate" "$app"
+    fi
+    probe
+    [ "$installed" = 0.5.0 ] && "$app/inkbot.sh" preflight || fail 'Post-install verification failed.'
+    trap - EXIT INT TERM HUP
+}
+require_app() {
+    probe
+    [ "$installed" = 0.5.0 ] && [ "$framework" = ready ] || fail 'Run the installer first.'
+}
+undo_activation() {
+    trap - EXIT INT TERM HUP
+    # Called only after stock was verified. Recheck that the just-created
+    # runtime is a single tmpfs and the pinned stock script is still safe.
+    if runtime_mount && check_xovi; then
+        /bin/bash -e "$xovi/stock"
+    fi
+}
+job() {
+    case $1 in
+        install) shift; install "$@" ;;
+        activate|health)
+            require_app
+            i=0
+            until healthy; do i=$((i+1)); [ "$i" -lt 8 ] || exit 1; sleep 1; done
+            if [ "$1" = activate ]; then
+                [ "$ui" = stock ] || fail 'UI already active.'
+                trap undo_activation EXIT
+                trap 'exit 1' INT TERM HUP
+                # Stock has no drop-in mount to remove. Skip upstream's
+                # unconditional umount and fail *before* copying any files if
+                # its runtime tmpfs mount fails; never write through to disk.
+                /bin/bash -ec 'umount() { :; }; source /home/root/xovi/start'
+                i=0
+                until check_ui && [ "$ui" = active ]; do i=$((i+1)); [ "$i" -lt 15 ] || exit 1; sleep 1; done
+                started=$pid
+                sleep 5
+                check_ui && [ "$ui" = active ] && [ "$pid" = "$started" ] || fail 'Notebook UI did not remain stable.'
+                healthy
+                trap - EXIT INT TERM HUP
+            fi ;;
+        *) exit 1 ;;
+    esac
+}
+run_job() {
+    idle
+    case $1 in install) seconds=240 ;; activate) seconds=75 ;; health) seconds=20 ;; esac
+    systemd-run --quiet --wait --collect --unit="$service" --property=Type=exec \
+        --property=RuntimeMaxSec="$seconds" --property=TimeoutStopSec=45 --property=KillMode=control-group \
+        --property=StandardOutput=null --property=StandardError=null \
+        /bin/sh "$work/tablet.sh" job "$@" || fail "Could not verify $1. Check the tablet and manual recovery guide before retrying."
+}
+
+case ${1-} in
+    probe) [ "$#" = 1 ]; idle; probe; printf '%s %s %s %s\n' "$arch" "$installed" "$framework" "$ui"; exit ;;
+    stage)
+        [ "$#" = 1 ]; idle; probe
+        work=$(mktemp -d "$HOME/.inkbot-setup.XXXXXXXX")
+        printf 'inkbot-0.5.0\n' > "$work/.owner"
+        printf '%s\n' "$work"; exit ;;
+    clean) [ "$#" = 2 ]; cleanup "$2"; exit ;;
+esac
+stage_dir "${0%/*}"
+file "$work/tablet.sh" || fail 'Missing setup helper.'
+case ${1-} in
+    install) [ "$#" = 4 ]; run_job "$@" ;;
+    setup|resume)
+        case "$*" in setup|'setup --cli'|resume) ;; *) exit 1 ;; esac
+        idle; require_app; exec "$app/inkbot.sh" "$@" ;;
+    health) [ "$#" = 1 ]; run_job health; check_app; printf '%s\n' "$provider" ;;
+    activate) [ "$#" = 1 ]; run_job activate ;;
+    job) shift; job "$@" ;;
+    *) fail 'Unknown setup action.' ;;
+esac

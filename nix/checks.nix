@@ -16,7 +16,9 @@ let
       ../Makefile
       ../tests/integration.sh
       ../tests/documents_test.go
+      ../tests/streaming_test.go
       ../tests/tst_Chat.qml
+      ../tests/tst_Streaming.qml
       (pkgs.lib.fileset.fileFilter (file: file.hasExt "qml") ../ui/tests)
     ];
   };

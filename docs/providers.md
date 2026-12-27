@@ -1,6 +1,13 @@
 # Choose an InkBot provider
 
-For a manual or Vellum installation, [get the offline demo working](../README.md#start-the-offline-demo) first. Run the commands below in a **private, interactive SSH shell on the tablet**. Close the chat and save anything you need before switching.
+Start with the **offline demo** in [quick install](../README.md#quick-install-from-macos-or-linux). To change provider later, close the panel, save any draft you need, and run **one** of these commands on your computer from the folder containing `inkbot-setup`:
+
+```sh
+bash inkbot-setup --login        # browser wizard
+bash inkbot-setup --login --cli  # terminal picker
+```
+
+For Vellum or manual installations outside the standalone installer's checks, [open the same wizard through SSH](setup.md#use-the-wizard-without-the-installer). The commands in the table are direct alternatives in a **private tablet SSH shell**, from `/home/root/inkbot`.
 
 | Mode | Destination and account | Setup |
 | --- | --- | --- |
@@ -13,7 +20,14 @@ For a manual or Vellum installation, [get the offline demo working](../README.md
 
 **OpenAI API billing is separate from your ChatGPT plan.** OpenRouter can route data to other model providers. Check the service's costs, routing, retention and privacy settings. InkBot uses just one mode at a time; it never substitutes another provider, key or plan authorization.
 
-## Save settings and start
+## In the wizard
+
+- Pick one connection. **Use saved** restarts the bridge with that provider's saved settings. **Replace saved settings** requires entering the model, key and other options again; the browser doesn't display previously saved secrets or restore rejected form data. Check for unwanted autofill and do not let the browser remember API keys.
+- **ChatGPT plan** uses **Continue with ChatGPT**. Enter login details only on OpenAI's site. Check the account and model before clicking **Use ChatGPT plan**, even if there's only one eligible model. A new sign-in requires a browser even in CLI mode.
+- **Claude API**, **OpenAI API** and **OpenRouter** link to their own key and model pages. Paste only a key for the selected service in the masked field. **Custom server** accepts its own optional key. Use image-capable models for ink. Turn off **Allow document tools** for plain chat models. The CLI asks about streaming separately for custom servers.
+- Selecting a provider is not a live model test. Return to the terminal for startup status, verify the provider in InkBot and choose **New chat** if prompted. If canceled or interrupted, check the running mode before sending anything.
+
+## Save settings and start manually
 
 For example, to use OpenAI API billing:
 
@@ -36,10 +50,12 @@ Run `start` again after edits or a reboot; you don't need to re-enter the key. `
 
 ## Connect to your own server
 
-`custom` uses non-streaming **Chat Completions**. Include the server's API prefix (often `/v1`) but **not** `/chat/completions`; InkBot appends that suffix. For example, `https://model.example.org/v1` sends requests to `https://model.example.org/v1/chat/completions`. The server must support system and user messages. Tool calls and image inputs require additional support. If the server rejects tools, configure the profile again and answer **no**. InkBot won't silently resend a failed question without tools.
+`custom` uses **Chat Completions**. Include the server's API prefix (often `/v1`) but **not** `/chat/completions`; InkBot appends that suffix. For example, `https://model.example.org/v1` sends requests to `https://model.example.org/v1/chat/completions`. The server must support system and user messages. Tool calls and image inputs require additional support. If the server rejects tools, configure the profile again and answer **no**. InkBot won't silently resend a failed question without tools.
 
+- **Streaming:** InkBot normally requests Server-Sent Events (`stream: true`) and shows answer text as it arrives. An ordinary JSON completion is also accepted and appears at the end. If the server rejects streaming, select **Disable streaming** in the browser, answer **no** to the CLI wizard's streaming prompt or set `disable_streaming` in the private JSON profile. The older `configure custom` command keeps streaming on. InkBot never silently resends a failed question in another mode.
+- **Visible content:** InkBot does not display structured reasoning or tool arguments. Anything the server puts in the public `content` field can appear as plain text, including embedded reasoning tags. Configure your server to keep private reasoning out of that field.
 - Prefer **HTTPS** with a certificate trusted by the tablet. Set the tablet clock correctly. Use the final address: no redirects, proxy environment variables, URL credentials, query strings or fragments. Keep the path simple, without escapes or `..` segments.
-- **HTTP is unencrypted.** An observer on the network path can read or change notebook data, conversation history, responses and any server key. The SSH session used to configure InkBot does **not** protect a separate HTTP connection. Only use HTTP on a trusted, protected route. You must type `YES` to opt in.
+- **HTTP is unencrypted.** An observer on the network path can read or change notebook data, conversation history, responses and any server key. The SSH session used to configure InkBot does **not** protect a separate HTTP connection. Only use HTTP on a trusted, protected route. You must check **Allow unencrypted HTTP** in the browser or type `YES` at the terminal prompt to opt in.
 - HTTP requires a numeric loopback, private LAN, IPv6 unique-local or Tailscale-range address. Examples: `http://192.168.1.25:11434/v1`, `http://100.64.0.5:1234/v1`, `http://[::1]:8080/v1`. Loopback means the **tablet**, not your computer. An address in `100.64.0.0/10` alone does not establish a Tailscale connection. HTTP hostnames and public IPs are refused. Don't expose a local model server to the internet.
 
 A custom server need not be local and can log or forward data. As with other live modes, messages can include recent history, ink and available title, page and position. When enabled, document tools can share the logical notebook path and return excerpts on demand. Broader library search and saved-page images need separate permission for that question. Tool rounds can cause multiple billable model requests. Review [what leaves the tablet](../README.md#using-the-panel-and-what-leaves-the-tablet) before using sensitive material.
@@ -76,6 +92,7 @@ Use one JSON object, at most 16 KiB, with unique, case-sensitive fields:
 | `tools` | Optional boolean, defaults to `true`. Set `false` to omit document tools. |
 | `base_url` | Required only for `custom`. Do not set for public API profiles. |
 | `allow_http` | `custom` only: must be `true` to acknowledge plaintext HTTP. Omit for HTTPS. |
+| `disable_streaming` | `custom` only: set `true` for a server that requires non-streaming requests. Default `false`. |
 
 To validate without starting the bridge or contacting a provider, run e.g. `/home/root/inkbot/inkbot -provider custom -check-profile`. Success is silent. The equivalent standalone setup and run flags are `-provider custom -configure` and `-provider custom`.
 

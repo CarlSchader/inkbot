@@ -9,12 +9,16 @@ import (
 	"html/template"
 	"io"
 	"log"
+	"mime"
 	"net"
 	"net/http"
 	"net/url"
+	"os"
+	"os/signal"
 	"regexp"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 )
 
@@ -23,6 +27,7 @@ const (
 	loginBase     = "http://" + loginAddr
 	callbackURL   = loginBase + "/auth/callback"
 	dynamicClient = "dynamic_agent_client"
+	loginTTL      = 10 * time.Minute
 )
 
 // This listener exists only for the duration of a user-initiated SSH login.
@@ -37,6 +42,9 @@ type planLogin struct {
 	identity                     registration
 	tokens                       *planTokens
 	models                       []planModel
+	generation, result           string
+	expires                      time.Time
+	wizard                       *setupState // nil for the dedicated ChatGPT login
 	done                         chan struct{}
 }
 
@@ -50,16 +58,30 @@ type planModel struct {
 	Visibility string `json:"visibility"`
 }
 
+func newBrowserFlow(client *http.Client) *planLogin {
+	return &planLogin{
+		client: client, expires: time.Now().Add(loginTTL),
+		invite: "/connect/" + randomHex(24), cookie: randomHex(32), done: make(chan struct{}),
+	}
+}
+
 func newPlanLogin(path string, client *http.Client) (*planLogin, error) {
-	s, err := openPlanStore(path, true)
-	if err != nil {
+	f := newBrowserFlow(client)
+	if err := f.loadPlan(path, true); err != nil {
 		return nil, err
 	}
+	return f, nil
+}
+
+func (f *planLogin) loadPlan(path string, create bool) error {
+	s, err := openPlanStore(path, create)
+	if err != nil {
+		return err
+	}
 	defer s.dir.Close()
-	return &planLogin{
-		client: client, path: path, hostID: s.HostID, accounts: s.Accounts, selected: s.Active,
-		invite: "/connect/" + randomHex(24), cookie: randomHex(32), done: make(chan struct{}),
-	}, nil
+	f.path, f.hostID, f.generation = path, s.HostID, s.Generation
+	f.accounts, f.selected = s.Accounts, s.Active
+	return nil
 }
 
 func runPlanCommand(command string) error {
@@ -88,37 +110,67 @@ func runPlanCommand(command string) error {
 }
 
 func loginInBrowser(dir string) error {
-	ln, err := net.Listen("tcp4", loginAddr)
-	if err != nil {
-		return errors.New("InkBot sign-in port 47832 is busy. Close the other login first.")
-	}
-	defer ln.Close()
-	flow, err := newPlanLogin(dir, openAIHTTP())
-	if err != nil {
+	if _, err := runBrowser(dir); err != nil {
 		return err
 	}
+	fmt.Fprintln(os.Stderr, "InkBot is authorized to use your ChatGPT plan. Manage usage: "+usageURL)
+	return nil
+}
+
+// An empty plan directory selects the provider wizard, which must not open
+// any provider's settings until that provider is explicitly selected.
+func runBrowser(planDir string) (string, error) {
+	ln, err := net.Listen("tcp4", loginAddr)
+	if err != nil {
+		return "", errors.New("InkBot sign-in port 47832 is busy. Close the other login first.")
+	}
+	defer ln.Close()
+	var flow *planLogin
+	if planDir != "" {
+		flow, err = newPlanLogin(planDir, openAIHTTP())
+		if err != nil {
+			return "", err
+		}
+	} else {
+		flow = newSetupLogin(openAIHTTP())
+	}
+	ctx, cancel := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM, syscall.SIGHUP)
+	defer cancel()
+	return flow.listen(ctx, ln, os.Stderr)
+}
+
+func (f *planLogin) listen(ctx context.Context, ln net.Listener, prompts io.Writer) (string, error) {
+	ctx, cancel := context.WithDeadline(ctx, f.expires)
+	defer cancel()
 	server := http.Server{
-		Handler: flow, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second,
+		Handler: f, ReadHeaderTimeout: 5 * time.Second, ReadTimeout: 10 * time.Second,
 		WriteTimeout: 75 * time.Second, IdleTimeout: 15 * time.Second, MaxHeaderBytes: 16 << 10,
-		ErrorLog: log.New(io.Discard, "", 0), // never log callback URLs
+		BaseContext: func(net.Listener) context.Context { return ctx },
+		ErrorLog:    log.New(io.Discard, "", 0), // never log callback URLs
 	}
 	defer server.Close()
+	link := loginBase + f.invite
 	failed := make(chan error, 1)
 	go func() { failed <- server.Serve(ln) }()
-	fmt.Println("Continue with ChatGPT: open this private link in the browser on your computer (expires in 10 minutes).")
-	fmt.Println(loginBase + flow.invite)
-	select {
-	case <-flow.done:
-		ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
-		defer cancel()
-		_ = server.Shutdown(ctx)
-		fmt.Println("InkBot is authorized to use your ChatGPT plan. Manage usage: " + usageURL)
-		return nil
-	case <-time.After(10 * time.Minute):
-		return errors.New("Sign-in timed out. Run login again.")
-	case <-failed:
-		return errors.New("InkBot sign-in listener stopped.")
+	if _, err := fmt.Fprintln(prompts, "Open this private link on your computer (expires in 10 minutes):\n"+link); err != nil {
+		return "", errors.New("Could not deliver the private setup link.")
 	}
+	select {
+	case <-f.done:
+		shutdown, stop := context.WithTimeout(ctx, 3*time.Second)
+		defer stop()
+		_ = server.Shutdown(shutdown)
+		if ctx.Err() == nil && f.result != "" {
+			return f.result, nil
+		}
+	case <-ctx.Done():
+		if errors.Is(ctx.Err(), context.DeadlineExceeded) {
+			return "", errors.New("InkBot setup timed out. Start again.")
+		}
+	case <-failed:
+		return "", errors.New("InkBot sign-in listener stopped.")
+	}
+	return "", errors.New("InkBot setup canceled. No provider was started.")
 }
 
 var loginPage = template.Must(template.New("connect").Parse(`<!doctype html>
@@ -161,12 +213,18 @@ func (f *planLogin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 	w.Header().Set("X-Content-Type-Options", "nosniff")
 	w.Header().Set("Content-Security-Policy", "default-src 'none'; style-src 'unsafe-inline'; frame-ancestors 'none'; base-uri 'none'")
-	if r.Host != loginAddr {
-		http.Error(w, "Wrong host", 403)
+	origins := r.Header.Values("Origin")
+	if r.Host != loginAddr || r.URL.RawPath != "" || (r.URL.Path != "/auth/callback" && r.URL.RawQuery != "") ||
+		len(origins) > 1 || (len(origins) == 1 && origins[0] != loginBase) || (r.Method == "POST" && len(origins) != 1) {
+		http.Error(w, "Invalid setup request", 403)
 		return
 	}
 	f.mu.Lock()
 	defer f.mu.Unlock()
+	if !time.Now().Before(f.expires) || r.Context().Err() != nil {
+		http.Error(w, "InkBot setup expired. Start again.", http.StatusGone)
+		return
+	}
 	if f.invite != "" && r.URL.Path == f.invite && r.Method == "GET" {
 		f.invite = ""
 		http.SetCookie(w, &http.Cookie{Name: "inkbot_login", Value: f.cookie, Path: "/", HttpOnly: true, SameSite: http.SameSiteLaxMode, MaxAge: 600})
@@ -174,32 +232,28 @@ func (f *planLogin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	cookie, err := r.Cookie("inkbot_login")
-	if err != nil || f.cookie == "" || cookie.Value != f.cookie {
+	if err != nil || f.invite != "" || f.cookie == "" || cookie.Value != f.cookie {
 		http.Error(w, "Use the private link from your InkBot login command.", 403)
 		return
 	}
 	if r.Method == "POST" {
-		r.Body = http.MaxBytesReader(w, r.Body, 4096)
-		if r.Header.Get("Origin") != loginBase || r.ParseForm() != nil {
-			http.Error(w, "Invalid form", 403)
+		media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type"))
+		r.Body = http.MaxBytesReader(w, r.Body, 32<<10)
+		if err != nil || media != "application/x-www-form-urlencoded" || r.ParseForm() != nil ||
+			!time.Now().Before(f.expires) || r.Context().Err() != nil {
+			http.Error(w, "Invalid or expired form", 403)
 			return
 		}
+	}
+	if f.wizard != nil {
+		f.serveSetup(w, r)
+		return
 	}
 	switch {
 	case r.Method == "GET" && r.URL.Path == "/":
 		renderLogin(w, loginView{Accounts: f.accounts, Selected: f.selected})
 	case r.Method == "POST" && r.URL.Path == "/authorize":
-		id := r.PostForm.Get("account")
-		if id != "" && (&planConfig{Accounts: f.accounts}).account(id) == nil {
-			http.Error(w, "Unknown account", 400)
-			return
-		}
-		f.tokens, f.models = nil, nil
-		f.pending = &authorization{
-			clientID: id, state: randomHex(32), nonce: randomHex(32), verifier: randomHex(32),
-			askConsent: r.PostForm.Get("consent") == "yes",
-		}
-		http.Redirect(w, r, f.pending.authorize(f.hostID), http.StatusSeeOther)
+		f.authorize(w, r)
 	case r.Method == "GET" && r.URL.Path == "/auth/callback":
 		if err := f.callback(r.Context(), r.URL.Query()); err != nil {
 			renderLogin(w, loginView{Error: err.Error()})
@@ -213,13 +267,24 @@ func (f *planLogin) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			renderLogin(w, loginView{Error: err.Error()})
 			return
 		}
-		f.cookie = ""
-		http.SetCookie(w, &http.Cookie{Name: "inkbot_login", Path: "/", HttpOnly: true, MaxAge: -1})
-		renderLogin(w, loginView{Done: true})
-		close(f.done)
+		f.finish(w, "chatgpt")
 	default:
 		http.NotFound(w, r)
 	}
+}
+
+func (f *planLogin) authorize(w http.ResponseWriter, r *http.Request) {
+	id := r.PostForm.Get("account")
+	if id != "" && (&planConfig{Accounts: f.accounts}).account(id) == nil {
+		http.Error(w, "Unknown account", 400)
+		return
+	}
+	f.tokens, f.models = nil, nil
+	f.pending = &authorization{
+		clientID: id, state: randomHex(32), nonce: randomHex(32), verifier: randomHex(32),
+		askConsent: r.PostForm.Get("consent") == "yes",
+	}
+	http.Redirect(w, r, f.pending.authorize(f.hostID), http.StatusSeeOther)
 }
 
 func (a *authorization) authorize(hostID string) string {
@@ -265,7 +330,7 @@ func (f *planLogin) callback(ctx context.Context, q url.Values) error {
 	if err != nil {
 		return err
 	}
-	if s.HostID != f.hostID {
+	if s.HostID != f.hostID || s.Generation != f.generation {
 		s.dir.Close()
 		return errIdentity
 	}
@@ -343,7 +408,7 @@ func (f *planLogin) activate(model string) error {
 	}
 	defer s.dir.Close()
 	a := s.account(f.identity.ClientID)
-	if s.HostID != f.hostID || a == nil || (a.Subject != "" && a.Subject != f.identity.Subject) {
+	if s.HostID != f.hostID || s.Generation != f.generation || a == nil || (a.Subject != "" && a.Subject != f.identity.Subject) {
 		return errIdentity
 	}
 	*a = f.identity

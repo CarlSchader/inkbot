@@ -63,7 +63,8 @@ func TestConfigurationAndOfflineMode(t *testing.T) {
 		w := httptest.NewRecorder()
 		b.ServeHTTP(w, httptest.NewRequest("GET", "http://"+listenAddr+"/health", nil))
 		var health map[string]any
-		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &health) != nil || len(health) != 4 || health["ok"] != true || health["demo"] != b.demo || health["provider"] != b.provider() || len(b.session) != 32 || health["session"] != b.session {
+		if w.Code != 200 || json.Unmarshal(w.Body.Bytes(), &health) != nil || health["ok"] != true || health["demo"] != b.demo || health["provider"] != b.provider() || len(b.session) != 32 || health["session"] != b.session ||
+			health["requestId"] != nil || (b.demo && (len(health) != 4 || health["streaming"] != nil)) || (!b.demo && (len(health) != 5 || health["streaming"] != true)) {
 			t.Fatalf("unexpected health response: %d %q", w.Code, w.Body)
 		}
 	}
