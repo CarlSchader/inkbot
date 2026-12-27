@@ -32,6 +32,11 @@ while ! grep -Fq "Hashtab saved to $table" /tmp/build-table.log; do
 done
 kill -TERM "$pid"
 wait "$pid" || :
+if [ -f /opt/rmemu/rm-shot-aarch64.so ]; then
+    grep -q ' /run tmpfs ' /proc/mounts
+    cp xovi/inactive-extensions/framebuffer-spy.so xovi/inactive-extensions/xovi-message-broker.so \
+       /opt/rmemu/rm-shot-aarch64.so xovi/extensions.d/
+fi
 # Supply the installer's model check via the fake hardware tree only.
 mkdir -p /opt/rmemu/root/sys/devices/soc0
 printf 'reMarkable Ferrari\n' > /opt/rmemu/root/sys/devices/soc0/machine

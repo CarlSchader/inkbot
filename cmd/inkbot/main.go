@@ -2,12 +2,15 @@
 package main
 
 import (
+	"context"
 	"errors"
 	"flag"
 	"log"
 	"net/http"
 	"os"
+	"os/signal"
 	"strings"
+	"syscall"
 	"time"
 )
 
@@ -33,12 +36,31 @@ func main() {
 		MaxHeaderBytes:    16 << 10,
 	}
 	log.Printf("InkBot listening on %s (demo=%t)", listenAddr, *demo)
-	log.Fatal(server.ListenAndServe())
+	err = serve(&server)
+	handler.views.close()
+	if err != nil {
+		log.Fatal(err)
+	}
+}
+
+// Return normally on systemd stop so any pending attachment is discarded.
+func serve(server *http.Server) error {
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	go func() {
+		<-ctx.Done()
+		server.Close()
+	}()
+	err := server.ListenAndServe()
+	if errors.Is(err, http.ErrServerClosed) {
+		return nil
+	}
+	return err
 }
 
 func newBridge(demo bool) (*bridge, error) {
 	if demo {
-		return &bridge{demo: true}, nil
+		return &bridge{demo: true, views: newViewServer()}, nil
 	}
 	key := strings.TrimSpace(os.Getenv("ANTHROPIC_API_KEY"))
 	if key == "" {
@@ -48,5 +70,5 @@ func newBridge(demo bool) (*bridge, error) {
 	if model == "" {
 		model = "claude-sonnet-4-6"
 	}
-	return &bridge{api: newClaudeClient(key, model)}, nil
+	return &bridge{api: newClaudeClient(key, model), views: newViewServer()}, nil
 }

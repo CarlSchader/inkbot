@@ -10,7 +10,7 @@ qrr=/home/root/xovi/exthome/qt-resource-rebuilder
 patch=$qrr/inkbot.qmd
 unit=/run/systemd/system/inkbot.service
 src=$(CDPATH='' cd "$(dirname "$0")" && pwd -P)
-ui_files='ChatOverlay InkPad KeyButton PageContext TextKeyboard Transcript'
+ui_files='ChatOverlay InkPad KeyButton PageContext RmShot TextKeyboard Transcript'
 
 die() { echo "inkbot: $*" >&2; exit 1; }
 usage() { die 'usage: inkbot.sh install | start demo|live | stop | uninstall | stage armv7|arm64 NEW_DIR | preflight [--layout-only]'; }

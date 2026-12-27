@@ -167,6 +167,43 @@ Item {
             tryVerify(() => !hasInkAt(pad, 0.5, 0.25))
         }
 
+        function test_review_data() {
+            return ["cancel", "escape", "hide", "stale"].map(tag => ({tag: tag}))
+        }
+
+        function test_review(row) {
+            // Stage a one-pixel preview, not a real capture or bridge. No
+            // current document exists, so even an explicit Send must fail.
+            const page = chat.children.find(child => child instanceof PageContext)
+            chat.draft = "keep this"
+            chat.attachView = true
+            chat.preparing = true
+            page.viewPreview = "data:image/png;base64,iVBORw0KGgoAAAANSUhEUgAAAAEAAAABAQAAAAA3bvkkAAAACklEQVQI12NgAAAAAgAB4iG8MwAAAABJRU5ErkJggg=="
+            const preview = control("viewPreview")
+            const confirm = control("confirmView")
+            tryCompare(preview, "status", Image.Ready)
+            verify(!preview.cache && confirm.visible && confirm.enabled)
+            verify(!control("send").visible && !control("key_q").visible)
+            keyClick(Qt.Key_Return, Qt.ControlModifier)
+            verify(chat.reviewingView && !chat.request)
+
+            let result = ""
+            page.pending = {bounds: {}, callback: function(fields, error) {
+                result = fields ? "sent" : error
+                chat.preparing = false
+            }}
+            if (row.tag === "cancel") mouseClick(control("cancelView"))
+            if (row.tag === "escape") keyClick(Qt.Key_Escape)
+            if (row.tag === "hide") chat.opened = false
+            if (row.tag === "stale") mouseClick(confirm)
+            if (row.tag === "hide") compare(result, "")
+            else verify(result.includes(row.tag === "stale" ? "changed" : "canceled"))
+            tryCompare(preview, "status", Image.Null)
+            verify(!chat.busy && !confirm.visible && !page.pending && !page.viewPreview)
+            compare(chat.messages.length, 0)
+            compare(chat.draft, "keep this")
+        }
+
         function test_longReply() {
             chat.mode = "read"
             chat.messages = [

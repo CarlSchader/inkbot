@@ -12,7 +12,12 @@ Item {
     // but creating a Qt Quick layer can terminate the process before any JS
     // exception or callback. Never probe it on a tablet, even in software mode.
     property bool allowQtGrab: false
-    readonly property bool rendererSupported: allowQtGrab && supportsLayers(GraphicsInfo.api)
+    readonly property bool nativeCapture: allowQtGrab && supportsLayers(GraphicsInfo.api)
+    readonly property bool rendererSupported: nativeCapture || shot.available
+    RmShot {
+        id: shot
+        page: parent
+    }
     function supportsLayers(api) {
         return Number.isInteger(api) && (api === GraphicsInfo.Software || api === GraphicsInfo.OpenGL
                 || api === GraphicsInfo.Vulkan || api === GraphicsInfo.Metal
@@ -138,24 +143,51 @@ Item {
         } catch (e) {
             // Firmware without a usable coordinate mapping: keep known metadata.
         }
-        const capture = active && rendererSupported && doc && info.page && info.viewport
-                        && typeof view.grabToImage === "function"
-        return {context: info, capture: !!capture, rect: rect, view: view, doc: doc, key: documentKey}
+        const bounds = shot.available && info.title && info.pages ? shot.bounds(view, panel, rect) : null
+        const capture = active && doc && info.page && info.viewport
+                        && (bounds || (nativeCapture && typeof view.grabToImage === "function"))
+        return {context: info, capture: !!capture, rect: rect, view: view, doc: doc, key: documentKey,
+                bounds: bounds, rawTitle: doc ? doc.visibleName : undefined}
     }
 
     property var pending: null
+    property string viewPreview: ""
     onCurrentChanged: if (pending) stillCurrent(pending, current)
     Timer {
         id: deadline
-        interval: 8000
-        onTriggered: page.finish(page.pending, null, "Page capture timed out. Retry or turn off Attach view.")
+        interval: page.viewPreview ? 90000 : 8000
+        onTriggered: page.finish(page.pending, null, page.viewPreview
+                                 ? "View confirmation expired. Nothing sent."
+                                 : "Page capture timed out. Retry or turn off Attach view.")
     }
 
     function cancel() {
         deadline.stop()
-        if (pending && pending.canvas)
-            pending.canvas.destroy()
+        const job = pending
         pending = null
+        viewPreview = ""
+        if (job && job.canvas)
+            job.canvas.destroy()
+        if (job && job.bounds)
+            shot.discard(job)
+    }
+
+    function review(job, png) {
+        if (!stillCurrent(job))
+            return
+        viewPreview = png
+        deadline.restart()
+    }
+
+    function confirmView() {
+        const job = pending
+        if (job && job.bounds && viewPreview && stillCurrent(job))
+            finish(job, {context: job.context, pageImage: viewPreview}, "")
+    }
+
+    function cancelView() {
+        if (pending && pending.bounds)
+            finish(pending, null, "View canceled. Nothing sent.")
     }
 
     function finish(job, fields, error) {
@@ -169,6 +201,7 @@ Item {
         if (pending !== job)
             return false
         if (now && now.capture && now.view === job.view && now.doc === job.doc && now.key === job.key
+                && now.rawTitle === job.rawTitle && JSON.stringify(now.bounds) === JSON.stringify(job.bounds)
                 && JSON.stringify(now.context) === JSON.stringify(job.context)
                 && JSON.stringify(now.rect) === JSON.stringify(job.rect))
             return true
@@ -193,6 +226,14 @@ Item {
         job.callback = callback
         pending = job
         deadline.restart()
+        if (job.bounds) {
+            shot.begin(job)
+            return
+        }
+        if (!nativeCapture) {
+            finish(job, null, captureError)
+            return
+        }
         try {
             if (job.view.grabToImage(function(result) {
                 if (!page.stillCurrent(job))

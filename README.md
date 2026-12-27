@@ -1,6 +1,6 @@
 # InkBot — AI chat for reMarkable
 
-Open **InkBot** on the right side of a notebook, PDF or EPUB to chat with Claude. The page on the left stays live: write, pan, zoom or turn the page without closing the chat. Type a question, write in the ink pad, or combine both. On the tablet, InkBot sends available page details with your question, **not an image of the notebook**.
+Open **InkBot** on the right side of a notebook, PDF or EPUB to chat with Claude. The page on the left stays live: write, pan, zoom or turn the page without closing the chat. Type a question, write in the ink pad, or combine both. InkBot includes available page details with each question, **not a notebook image by default**. A separate [Paper Pro experiment](#optional-paper-pro-page-images) lets you review and send one image on a specific firmware and layout.
 
 This is an **experimental, unofficial** extension, not an app from reMarkable or Anthropic. It uses [XOVI and qt-resource-rebuilder](https://github.com/asivery/rm-xovi-extensions) to add a Qt Quick panel to the existing document view. A small Go service on the tablet talks to the Claude Messages API. No companion computer is needed while chatting. **Not tested on physical tablets.** Try the offline demo first.
 
@@ -92,7 +92,7 @@ Check `curl -fsS http://127.0.0.1:47831/health` (or `wget -qO- http://127.0.0.1:
 
 Starting checks the tablet, OS and XOVI hashtable. On a Vellum install, the first explicit `start demo` or `start live` also pins the QMD to this exact OS build and links it into `/home/root/xovi/exthome/qt-resource-rebuilder/`. The bridge uses a **runtime-only** systemd link in `/run/systemd/system/`. InkBot doesn't remount the system, enable boot services or restart the UI automatically.
 
-Test on a disposable notebook first. Check the right-edge launcher, Marker and finger input, page turns, orientation, and that strokes inside the ink pad do not also mark the page. Try sending a message with both text and ink. **View unavailable** is expected on tablets. A desktop preview cannot verify tablet pen routing, palm rejection or e-ink refresh.
+Test on a disposable notebook first. Check the right-edge launcher, Marker and finger input, page turns, orientation, and that strokes inside the ink pad do not also mark the page. Try sending a message with both text and ink. **View unavailable** is expected without the optional setup below. A desktop preview cannot verify tablet pen routing, palm rejection or e-ink refresh.
 
 ### Switch to live Claude
 
@@ -121,11 +121,31 @@ Run `/home/root/inkbot/inkbot.sh start live` and verify `/health` now returns `"
 
 **After a reboot**, unlock the tablet, reconnect over USB, run `/home/root/inkbot/inkbot.sh start demo` or `start live`, verify `/health`, then run `/home/root/xovi/start` again. The bridge and XOVI intentionally do not auto-start.
 
+### Optional Paper Pro page images
+
+InkBot 0.2.0 can use **separately installed** screenshot extensions. It never installs them or attempts a native Qt page grab on a tablet. For a build with no tablet capture support, use the manual archive instructions from the [0.1.1 source checkpoint](https://github.com/CarlSchader/inkbot/tree/8c24c23d568e164bd948a0f18cb680fdf09e28f9).
+
+**Emulator-tested only:** Paper Pro (`Ferrari`), OS **3.27.1.0**, foreground portrait **1404×1872** app and screen coordinates at 1:1 scale. The emulator's framebuffer is larger than its active UI. A device reporting a **1620×2160 UI** does **not** qualify. Neither do other models, versions or rotations. If unavailable, keep using text and ink. Don't force a different crop or downgrade the OS.
+
+Only enable this if you trust the extensions: other local software can also request screenshots through the broker. With documents closed and XOVI stopped, use the [rm-shot v1.2.0 ARM64 release](https://github.com/rmitchellscott/rm-shot/releases/tag/v1.2.0) and the two extensions in `inactive-extensions/` from [XOVI v19-23052026](https://github.com/asivery/rm-xovi-extensions/releases/tag/v19-23052026). Verify the SHA-256s before enabling them. A manual XOVI installation loads these regular files from `/home/root/xovi/extensions.d/`:
+
+| File | SHA-256 |
+| --- | --- |
+| `rm-shot-aarch64.so` or `rm-shot.so` (not both) | `1526fb4a0582c26801afc2861eeafd651286ef0f23bbdb372700dd025f66f786` |
+| `framebuffer-spy.so` | `0a999dffbcb4026b59d6626a15360ef9388747448fdeeb97e4dab155425e3e1e` |
+| `xovi-message-broker.so` | `61c0c7b0d4e2c7623147a87c63d6a4aaec868019e67fb0e1bdb1fcb215f6e155` |
+
+Don't overwrite managed files. Symlinks, group/world-writable files and other builds are refused. Start in demo mode, load XOVI, then reopen InkBot. The bridge checks the **loaded** extensions; `"rmShot":true` in `/health` indicates bridge support, not that the current view qualifies.
+
+1. Type or draw a question. Tap **Attach view → Review**. Inspect the image for private information, including pop-ups or toolbars over the exposed page.
+2. **Send once** submits that image with your message. **Cancel** keeps the draft without sending. Use **Remove view** to send without a picture. Moving to another page or changing the viewport invalidates the preview. **Retry** captures a fresh view if still selected.
+
 ## Using the panel and what leaves the tablet
 
 - **Type** opens the on-screen keyboard. **Ink** opens a separate writing pad with **Undo** and **Clear**. Switch between them to combine a sketch and typed instructions. Ink is sent as an image for Claude to interpret, not converted to text locally. **Read** hides the input area; scroll the conversation for longer answers.
 - **Send** requires text or pen input. In live mode, the bridge sends it over HTTPS to `api.anthropic.com` along with up to **five previous question/answer pairs**, including prior ink. Available **document title, page number/count and visible location** accompany each new request, even without an image. Pages start at 1. The location is the top-left x/y and width/height of the exposed page area in document scene units, not screenshot pixels. The internal document ID is not sent.
-- **Notebook images:** the tablet panel disables page capture because the Qt capture operation can crash the notebook app on unsupported renderers. To share a diagram, draw it in **Ink**. Only the desktop preview enables **Attach view** on supported renderers. That opt-in takes a fresh PNG of the exposed sample page at send time, including on retry. It resets after success, closing, clearing or switching documents; earlier page images are not resent.
+- **Notebook images:** on the optional tablet setup, rm-shot captures only the exposed left rectangle (618×1872). The bridge removes the temporary PNG before showing the 507×1536 preview. The desktop preview instead uses Qt to attach the exposed sample page directly at send time. Neither path resends page images with later turns. The selection resets after success, closing, clearing or switching documents.
+- **Temporary files:** the tablet crop uses a private root-only directory on RAM-backed `/run` (tmpfs). An interrupted or late capture can leave a file there until reboot. Empty private directories can also remain. The third-party plugin may report the random filename in its logs and to other broker clients.
 - **Close** hides the panel; it does not clear the chat or recall a request already sent. Chat and drafts live in memory, not per document. **A new document can inherit the previous chat**, including its text and ink history on the next send. Use **New chat → Clear?** before changing topics or documents. Restarting the UI can lose the conversation. The bridge doesn't save chat, images or keys to logs. Live requests are subject to Anthropic's data policies.
 - The bridge listens only on `127.0.0.1:47831`. Other local processes can still submit requests and spend API credit; only install trusted extensions. A device administrator can read the key file and the running process environment. Don't expose or forward the port. Stop the bridge when not in use.
 

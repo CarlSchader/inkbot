@@ -30,7 +30,9 @@ func TestRmemuObserver(t *testing.T) {
 		WriteTimeout: 30 * time.Second,
 		IdleTimeout:  30 * time.Second,
 	}
-	t.Fatal(server.ListenAndServe())
+	if err := serve(&server); err != nil {
+		t.Fatal(err)
+	}
 }
 
 type observedPage struct {
@@ -63,6 +65,7 @@ func rmemuHandler(t *testing.T) http.Handler {
 	if err != nil {
 		t.Fatal(err)
 	}
+	t.Cleanup(demo.views.close)
 	var mu sync.Mutex
 	records := make([]observation, 0, 8)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

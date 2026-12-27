@@ -16,6 +16,7 @@ Item {
     property var request: null
     property int attempt: 0
     readonly property bool busy: preparing || request !== null
+    readonly property bool reviewingView: opened && preparing && !!pageContext.viewPreview
     readonly property bool hasText: draft.trim().length > 0
     readonly property bool hasInk: ink.pointCount > 0
     readonly property bool tooLong: utf8Length(draft) > 4096
@@ -107,6 +108,8 @@ Item {
     }
 
     function post(current, body, user, includeView) {
+        // Preview time is separate from the bridge request's timeout.
+        timeout.restart()
         const xhr = new XMLHttpRequest()
         request = xhr
         preparing = false
@@ -157,6 +160,11 @@ Item {
         if (!opened)
             return
         event.accepted = true
+        if (reviewingView) {
+            if (event.key === Qt.Key_Escape)
+                pageContext.cancelView()
+            return
+        }
         if (event.key === Qt.Key_Escape)
             opened = false
         else if ((event.modifiers & Qt.ControlModifier)
@@ -238,8 +246,72 @@ Item {
             color: "black"
         }
 
+        // Keep the notebook live, but replace the entire composer while the
+        // one-use page image awaits inspection. No keyboard shortcut sends it.
+        Item {
+            id: review
+            visible: chat.reviewingView
+            anchors.fill: parent
+            anchors.margins: chatPanel.margin
+            Text {
+                id: reviewTitle
+                text: "Review page image"
+                font.pixelSize: Math.round(chat.em * 1.35)
+                font.weight: Font.DemiBold
+            }
+            Text {
+                id: reviewHint
+                width: parent.width
+                anchors.top: reviewTitle.bottom
+                anchors.topMargin: chat.gap
+                text: preview.status === Image.Error ? "Cannot display this image. Cancel and try again." :
+                      "Check for private information before sending this image with your message."
+                wrapMode: Text.WordWrap
+                font.pixelSize: chat.em
+            }
+            Rectangle {
+                width: parent.width
+                anchors.top: reviewHint.bottom
+                anchors.bottom: cancelButton.top
+                anchors.topMargin: chat.gap
+                anchors.bottomMargin: chat.gap
+                color: "#eeeeee"
+                border.color: "#888888"
+                Image {
+                    id: preview
+                    objectName: "viewPreview"
+                    anchors.fill: parent
+                    anchors.margins: chat.gap
+                    source: review.visible ? pageContext.viewPreview : ""
+                    cache: false
+                    fillMode: Image.PreserveAspectFit
+                }
+            }
+            KeyButton {
+                id: cancelButton
+                objectName: "cancelView"
+                text: "Cancel"
+                width: (parent.width - chat.gap) / 2
+                height: chat.buttonHeight
+                anchors.bottom: parent.bottom
+                onClicked: pageContext.cancelView()
+            }
+            KeyButton {
+                objectName: "confirmView"
+                text: "Send once"
+                selected: true
+                enabled: chat.reviewingView && preview.status === Image.Ready
+                width: cancelButton.width
+                height: cancelButton.height
+                anchors.bottom: parent.bottom
+                anchors.right: parent.right
+                onClicked: pageContext.confirmView()
+            }
+        }
+
         Item {
             id: header
+            visible: !chat.reviewingView
             x: chatPanel.margin
             y: chatPanel.margin
             width: chatPanel.innerWidth
@@ -335,15 +407,16 @@ Item {
                 anchors.right: parent.right
                 width: Math.round(chat.em * 7)
                 height: chat.buttonHeight
-                text: !pageContext.rendererSupported ? "View\nunavailable" :
-                      chat.attachView ? "Send view once" : "Attach view"
+                text: chat.attachView ? "Remove view" :
+                      pageContext.rendererSupported ? "Attach view" : "View\nunavailable"
                 selected: chat.attachView
-                enabled: pageContext.rendererSupported && !chat.busy && (pageContext.canCapture || chat.attachView)
+                enabled: !chat.busy && (pageContext.canCapture || chat.attachView)
                 onClicked: chat.attachView = !chat.attachView
             }
         }
         Rectangle {
             id: divider
+            visible: !chat.reviewingView
             x: chatPanel.margin
             y: header.y + header.height + chat.gap
             width: chatPanel.innerWidth
@@ -351,6 +424,7 @@ Item {
             color: "#888888"
         }
         Transcript {
+            visible: !chat.reviewingView
             x: chatPanel.margin
             y: divider.y + divider.height + chat.gap
             width: chatPanel.innerWidth
@@ -372,7 +446,7 @@ Item {
             wrapMode: Text.Wrap
             maximumLineCount: 3
             elide: Text.ElideRight
-            visible: text.length > 0
+            visible: !chat.reviewingView && text.length > 0
             textFormat: Text.PlainText
             text: chat.tooLong ? "Shorten your message to 4,096 UTF-8 bytes." :
                   chat.preparing ? "Preparing message…" : chat.busy ? "Waiting for Claude…" :
@@ -381,6 +455,7 @@ Item {
         }
         Row {
             id: actions
+            visible: !chat.reviewingView
             x: chatPanel.margin
             y: editorArea.y - height - (editorArea.height ? chat.gap : 0)
             height: chat.buttonHeight
@@ -414,7 +489,8 @@ Item {
                 objectName: "send"
                 width: actions.unit
                 height: actions.height
-                text: chat.busy ? "Sending" : chat.errorText ? "Retry" : "Send"
+                text: chat.busy ? "Sending" : chat.errorText ? "Retry" :
+                      chat.attachView && !pageContext.allowQtGrab ? "Review" : "Send"
                 enabled: chat.canSend
                 selected: true
                 onClicked: chat.send()
@@ -422,6 +498,7 @@ Item {
         }
         Item {
             id: editorArea
+            visible: !chat.reviewingView
             x: chatPanel.margin
             y: parent.height - chatPanel.margin - height
             width: chatPanel.innerWidth

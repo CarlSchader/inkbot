@@ -20,9 +20,10 @@ const (
 )
 
 type bridge struct {
-	demo bool
-	api  claudeClient
-	busy atomic.Bool
+	demo  bool
+	api   claudeClient
+	busy  atomic.Bool
+	views *viewServer
 }
 
 type chatRequest struct {
@@ -84,7 +85,13 @@ func (b *bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			fail(w, http.StatusMethodNotAllowed, "Use GET.")
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]bool{"ok": true, "demo": b.demo})
+		health := map[string]bool{"ok": true, "demo": b.demo}
+		if b.views.available() {
+			health["rmShot"] = true
+		}
+		writeJSON(w, http.StatusOK, health)
+	case "/v1/view/reserve", "/v1/view/claim", "/v1/view/discard":
+		b.views.serve(w, r)
 	case "/v1/chat":
 		if r.Method != http.MethodPost {
 			w.Header().Set("Allow", "POST")

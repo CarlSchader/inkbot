@@ -20,6 +20,10 @@ Use a **disposable ARM64 Linux host**, not a tablet. The reference host is NixOS
 
 Setup downloads pinned sources, firmware, container images and compiler dependencies. The runner uses separate Podman storage under the workspace and disposable `/home` and `/data` volumes. The emulator runs without an external network. The Node driver shares its network namespace; no host ports or SSH login are needed. Never supply a key, account, personal notebook or real device. Don't run with `sudo`, publish ports or enable privileged mode.
 
+### Reusing a verified firmware download
+
+By default `start` allows up to 20 minutes per firmware mirror. If you already have the Paper Pro 3.27.1.0 update, prefix either `start` command below with `RMEMU_SWU=/absolute/path/to/remarkable-production-image-3.27.1.0-ferrari-public.swu`. Use a regular file, not a symlink. The runner copies it into the workspace and verifies the same pinned SHA-256. Invalid local input stops the run without trying a mirror. The original is untouched. Other setup downloads still need internet access.
+
 ## Run
 
 From the InkBot checkout root, run the following in one shell. Use a fresh private directory for each run. Stop at the first error and keep `$work` for cleanup. Allow time for the downloads and XOVI's hashtable pass. Don't interact with the simulated screen during the test.
@@ -40,6 +44,23 @@ After the full scenario, leave the synthetic notebook open and run the shorter c
 tests/rmemu/run.sh stock "$work"
 tests/rmemu/run.sh smoke "$work" --stock
 ```
+
+## Optional image review scenario
+
+Finish the base run and [stop it](#evidence-and-cleanup) first. In a **new** workspace, with the same archive, request the [separate rm-shot v1.2.0 and XOVI v19 builds](../../README.md#optional-paper-pro-page-images) inside the emulator. Only this mode adds those extensions, a private `/run` tmpfs and a read-only synthetic model fixture, not host devices. It requires the verified 1404×1872 portrait UI, not a full 1620×2160 layout.
+
+```sh
+work=$(mktemp -d)
+tests/rmemu/run.sh start "$work" dist/inkbot.tar.gz --rm-shot
+CGO_ENABLED=0 GOOS=linux GOARCH=arm64 go test -tags=rmemu -c -trimpath -buildvcs=false \
+  -o "$work/inkbot-observer" ./cmd/inkbot
+tests/rmemu/run.sh observer "$work" "$work/inkbot-observer"
+tests/rmemu/run.sh smoke "$work" --rm-shot
+tests/rmemu/run.sh stock "$work"
+tests/rmemu/run.sh smoke "$work" --stock --rm-shot
+```
+
+The driver checks that a preview or **Cancel** makes no chat request, that new pen marks appear in the review, and that only **Send once** attaches a 507×1536 image. It also changes zoom to invalidate a preview and checks that a retry uses a fresh view. The stock check repeats a reviewed send without the test observer. These are still offline demo requests, not live API calls.
 
 ## What the test observes
 

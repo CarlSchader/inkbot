@@ -3,7 +3,7 @@
 set -euo pipefail
 umask 077
 die() { echo "rmemu: $*" >&2; exit 1; }
-usage() { die 'usage: run.sh {start DIR ARCHIVE | observer DIR TEST_BINARY | stock DIR | smoke DIR [ARGS...] | stop DIR}'; }
+usage() { die 'usage: run.sh {start DIR ARCHIVE [--rm-shot] | observer DIR TEST_BINARY | stock DIR | smoke DIR [ARGS...] | stop DIR}'; }
 (( $# >= 2 )) || usage
 cmd=$1
 work=$(realpath -e "$2")
@@ -13,7 +13,7 @@ src=$(cd "$(dirname "$0")" && pwd -P)
 [[ -d $work && -O $work && $(stat -c %a "$work") == 700 && $work != *:* ]] || die 'use a fresh private mktemp -d directory'
 state=$work/.inkbot-rmemu
 if [[ $cmd == start ]]; then
-    [[ $# == 1 && -f $1 ]] || usage
+    [[ ( $# == 1 || ( $# == 2 && $2 == --rm-shot ) ) && -f $1 ]] || usage
     mkdir "$work/evidence"
     mkdir "$state"
     printf '%s\n' "$state" > "$state/owner"
@@ -43,7 +43,7 @@ limited=(--security-opt=no-new-privileges --cpus=3 --memory=3g --pids-limit=384 
 
 fetch() {
     local url=$1 dst=$state/$2 sha=$3
-    curl -q --proto '=https' --proto-redir '=https' -fsSL --max-time 300 "$url" -o "$dst.part" || return 1
+    curl -q --proto '=https' --proto-redir '=https' -fsSL --max-time "${4:-300}" "$url" -o "$dst.part" || return 1
     printf '%s  %s\n' "$sha" "$dst.part" | sha256sum -c --status || die "checksum mismatch: $2"
     mv "$dst.part" "$dst"
 }
@@ -58,10 +58,16 @@ prepare() {
         index.json 8dcec656d58c50f90bffeac782af4240c901bc00dc2233e7c0c1fdd21a4b481e
     local swu sha mirror
     read -r swu sha < <(jq -r '.remarkablepp["3.27.1.0"] | @tsv' "$state/index.json")
-    while read -r mirror; do
-        if fetch "${mirror/REPLACE_ID/$swu}" firmware.swu "$sha"; then break; fi
-    done < <(jq -r '.["external-provider-urls"][] | select(contains("REPLACE_ID"))' "$state/index.json")
-    [[ -f $state/firmware.swu ]] || die 'no firmware mirror succeeded'
+    if [[ -n ${RMEMU_SWU:-} ]]; then
+        [[ -f $RMEMU_SWU && ! -L $RMEMU_SWU ]] || die 'RMEMU_SWU must name a regular file, not a symlink'
+        cp -- "$RMEMU_SWU" "$state/firmware.swu"
+        printf '%s  %s\n' "$sha" "$state/firmware.swu" | sha256sum -c --status || die 'RMEMU_SWU checksum mismatch'
+    else
+        while read -r mirror; do
+            if fetch "${mirror/REPLACE_ID/$swu}" firmware.swu "$sha" 1200; then break; fi
+        done < <(jq -r '.["external-provider-urls"][] | select(contains("REPLACE_ID"))' "$state/index.json")
+        [[ -f $state/firmware.swu ]] || die 'no firmware mirror succeeded; supply a verified RMEMU_SWU'
+    fi
     mkdir "$state"/{rmemu,payload,build,opt}
     tar -xzf "$state/src.tar.gz" -C "$state/rmemu" --strip-components=1
     cpio -i --quiet --to-stdout "${swu%.swu}.ext4.verity.gz" < "$state/firmware.swu" | gzip -dc > "$state/payload/rootfs.ext4"
@@ -88,6 +94,16 @@ prepare() {
     cp -R "$state/rmemu/docker/root" "$opt/"
     cp "$src/boot.sh" "$state/xovi.tar.gz" "$opt/"
     cp "$1" "$opt/inkbot.tar.gz"
+    local -a view=()
+    if [[ ${2-} == --rm-shot ]]; then
+        fetch https://github.com/rmitchellscott/rm-shot/releases/download/v1.2.0/rm-shot-aarch64.so \
+            opt/rmemu/rm-shot-aarch64.so 1526fb4a0582c26801afc2861eeafd651286ef0f23bbdb372700dd025f66f786
+        # The static Go bridge cannot see a preload shim. Use only a fake
+        # model file on a read-only mount, not the host's real devices.
+        mkdir -p "$state/fixture/soc0"
+        printf 'reMarkable Ferrari\n' > "$state/fixture/soc0/machine"
+        view=(--tmpfs '/run:rw,nosuid,nodev,noexec,size=64m,mode=755' -v "$state/fixture:/sys/devices:ro")
+    fi
     # Reuse the pinned MIT entrypoint. No dropbear; don't retry the optional
     # marker-docking service if the kernel lacks its alarm clock support.
     awk '/^dropbear / {next} /^supervise marker-manager / {sub(/^supervise marker-manager /, "")}
@@ -97,7 +113,7 @@ prepare() {
     # The firmware expects separate partitions. Use private, anonymous
     # Podman volumes, never host /home, /data or an existing named volume.
     p create --name "$name" --network=none --hostname=imx8mm-ferrari "${limited[@]}" \
-        --volume /home --volume /data \
+        --volume /home --volume /data "${view[@]}" \
         --env LD_PRELOAD=/opt/rmemu/rmemu-shim.so --log-driver=k8s-file \
         --log-opt path="$state/emulator.log" --log-opt max-size=8m "$firmware" \
         /bin/sh /opt/rmemu/entrypoint.sh > "$state/cid"
@@ -144,12 +160,14 @@ SH
         p exec "$name" mv /tmp/inkbot-observer.next /tmp/inkbot-observer
     fi
     p exec -d "$name" sh -c 'echo $$ > /run/inkbot.pid; exec "$@"' sh "$@" >/dev/null
+    local mode=standard
+    if [[ -f $state/opt/rmemu/rm-shot-aarch64.so ]]; then mode=view; fi
     client "$node" node --input-type=module -e '
         import { setTimeout as delay } from "node:timers/promises";
         const get = path => fetch("http://127.0.0.1:47831/" + path, {signal: AbortSignal.timeout(1000)});
         for (let i = 0; i < 12; i++) {
             const h = await get("health").then(r => r.json()).catch(() => null);
-            if (h?.ok && h.demo) {
+            if (h?.ok && h.demo && (h.rmShot === true) === (process.argv[2] === "view")) {
                 const test = await get("test/observations");
                 if (test.status === (process.argv[1] === "observer" ? 200 : 404)) {
                     console.log("Offline demo ready"); process.exit(0);
@@ -157,13 +175,13 @@ SH
             }
             await delay(200);
         }
-        throw Error("expected InkBot demo bridge unavailable");' "$cmd"
+        throw Error("expected InkBot demo bridge unavailable");' "$cmd" "$mode"
 }
 if [[ $cmd != start && $cmd != stop ]]; then
     [[ $(p inspect --format '{{.Id}} {{.State.Status}} {{.HostConfig.NetworkMode}}' "$name") == "$(<"$state/cid") running none" ]] || die 'emulator stopped or isolation changed'
 fi
 case $cmd in
-    start) prepare "$1"; bridge /home/root/inkbot/inkbot -demo ;;
+    start) prepare "$@"; bridge /home/root/inkbot/inkbot -demo ;;
     observer)
         [[ $# == 1 && -f $1 ]] || usage
         p cp "$1" "$name:/tmp/inkbot-observer.next"

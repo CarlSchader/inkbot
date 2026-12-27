@@ -7,9 +7,11 @@ import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
 
-const [source, evidence, mode] = process.argv.slice(2);
-assert(source && evidence && [undefined, '--stock', '--capture-only'].includes(mode),
-  'usage: node smoke.mjs RMEMU_DIR EVIDENCE_DIR [--stock|--capture-only]');
+const [source, evidence, ...options] = process.argv.slice(2);
+const stock = options.includes('--stock');
+const views = options.includes('--rm-shot');
+assert(source && evidence && options.every(x => ['--stock', '--rm-shot', '--capture-only'].includes(x)),
+  'usage: node smoke.mjs RMEMU_DIR EVIDENCE_DIR [--stock] [--rm-shot] [--capture-only]');
 const host = name => import(pathToFileURL(resolve(source, 'host', `${name}.mjs`)));
 const { Device } = await host('device');
 const { play } = await host('gestures');
@@ -76,12 +78,17 @@ async function draw(points, rect) {
 }
 
 let attempts = 0;
-async function send(text, page, strokes = 0) {
+const observations = async () => (await api('/test/observations')).json();
+const noSubmission = async () => assert.equal((await observations()).length, attempts, 'Premature submission');
+
+async function send(text, page, strokes = 0, reviewed = false) {
   assert((await (await api('/health')).json()).demo === true, 'Lost the offline demo bridge');
-  await tap(1492, strokes ? 1545 : 1603);
+  if (reviewed) await tap(1386, 2094); // Send once, separate from opening the preview
+  else await tap(1492, strokes ? 1545 : 1603);
   await until(() => selected(1275, 2095), 'No reply: did not return to Read mode');
-  if (mode === '--stock') return;
-  const records = await (await api('/test/observations')).json();
+  assert(!selected(1469, 167), 'View stayed armed');
+  if (stock) return;
+  const records = await observations();
   assert.equal(records.length, ++attempts, 'Expected one request per Send');
   const turn = records.at(-1);
   assert(turn?.status === 200 && turn.text === text, 'Expected typed demo request');
@@ -94,8 +101,13 @@ async function send(text, page, strokes = 0) {
     'Missing or stale document context');
   assert(turn.viewport?.width > 0 && turn.viewport.height > 0, 'Missing viewport');
   assert(turn.reply.startsWith('Offline demo:') && turn.reply.includes('with context'), 'Not a demo reply');
-  assert.equal(turn.image, null, 'Unexpected notebook screenshot');
-  console.log(`Demo turn accepted: page ${page}/${turn.pages}, ${strokes} strokes, viewport width ${Math.round(turn.viewport.width)}`);
+  assert.equal(!!turn.image, reviewed, 'Only confirmed turns should include a page image');
+  if (reviewed) {
+    const { width, height, dark } = turn.image;
+    assert(width === 507 && height === 1536 && dark > 100, 'Expected a scaled 618×1872 page crop');
+    assert(turn.reply.includes('page image'), 'Demo did not acknowledge the attachment');
+  }
+  console.log(`Demo: page ${page}/${turn.pages}, ${strokes} strokes, viewport width ${Math.round(turn.viewport.width)}, image=${reviewed}`);
   return turn;
 }
 
@@ -105,20 +117,71 @@ async function typedTurn(text, page) {
   return send(text, page);
 }
 
+async function review() {
+  if (!selected(1469, 167)) await tap(1469, 167);
+  assert(selected(1469, 167), 'Attachment unavailable');
+  await tap(1492, 1603); // Review
+  await until(() => selected(1386, 2094) && !selected(840, 1603), 'Preview not ready');
+  if (!stock) await noSubmission();
+}
+
+async function checkViews(zoomed) {
+  await tap(840, 2095);
+  await type('look');
+  await review();
+  save('review-blank');
+  const blank = Buffer.from(dev.fb);
+  await tap(947, 2094); // Cancel
+  await until(() => selected(840, 1603), 'Cancel did not restore editor');
+  await noSubmission();
+
+  // Compare the same central preview region to exclude static toolbar pixels.
+  await writeOnPage();
+  await review();
+  save('review-marked');
+  assert(dark(1040, 800, 355, 440, blank) > 60, 'New writing missing from preview');
+  await send('look', 2, 0, true);
+  save('review-sent');
+  await typedTurn('ok', 2); // One-shot; no image
+
+  await tap(840, 2095);
+  await type('see');
+  await review();
+  await gesture({ op: 'pinch', cx: 385, cy: 1170, r0: 245, r1: 65 }, 850);
+  await until(() => selected(840, 1603), 'Stale preview was not dismissed');
+  await noSubmission();
+  save('review-stale');
+  await review(); // Retained draft, but a fresh capture is required
+  const fresh = await send('see', 2, 0, true);
+  assert(fresh.viewport.width > zoomed.viewport.width * 1.1, 'Stale viewport sent');
+}
+
+async function writeOnPage() {
+  await draw([[265, 1080], [423, 820], [580, 1080]], [245, 795, 360, 310]);
+  save('07-written');
+}
+
 async function run() {
   await once(dev, 'rect', { signal: AbortSignal.timeout(15000) });
   assert(dev.width === 1620 && dev.height === 2160, 'Expected portrait Paper Pro');
   await dev.waitIdle(500, 8000);
-  if (mode === '--capture-only') return save('state');
+  if (options.includes('--capture-only')) return save('state');
   const health = await (await api('/health')).json();
   assert(health.ok === true && health.demo === true, 'An offline demo bridge is required');
+  assert.equal(health.rmShot === true, views, 'Unexpected rm-shot capability');
   const observer = await api('/test/observations');
-  if (mode === '--stock') {
+  if (stock) {
     if (!launcher()) scale = 1404 / dev.width;
     assert.equal(observer.status, 404, 'Stock run must not have an observer');
     assert(launcher(), 'Expected an open notebook with chat closed');
     await tap(1495, 408);
-    await typedTurn('ok');
+    await tap(840, 2095);
+    await type('ok');
+    if (views) {
+      await review();
+      save('stock-review');
+    }
+    await send('ok', 2, 0, views);
     save('10-stock-demo');
     await tap(1518, 66);
     await until(launcher, 'Stock demo did not close');
@@ -166,15 +229,14 @@ async function run() {
     if (dark(1200, 125, 130, 41, pageOne) > 20) break;
   }
   await gesture({ op: 'pinch', cx: 385, cy: 1170, r0: 110, r1: 245 }, 850);
-  // Stock xochitl does not support Qt scene grabs. The default tablet view
-  // control must stay inactive, without capturing or blocking normal chat.
-  await tap(1469, 167);
-  assert(!selected(1469, 167), 'Unexpected page capture on base firmware');
+  // Without the optional plugins a tap must leave page capture disabled.
+  if (!views) await tap(1469, 167);
+  assert(!selected(1469, 167), 'Unexpectedly armed page capture');
   save('06-page');
   const zoomed = await typedTurn('page', 2);
   assert(zoomed.viewport.width < first.viewport.width * 0.9, 'Pinch did not narrow the viewport');
-  await draw([[265, 1080], [423, 820], [580, 1080]], [245, 795, 360, 310]);
-  save('07-written');
+  if (views) await checkViews(zoomed);
+  else await writeOnPage();
   await tap(1518, 66);
   assert(launcher(), 'Closing the panel did not restore the launcher');
   save('08-closed');

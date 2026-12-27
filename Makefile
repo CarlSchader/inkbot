@@ -4,7 +4,7 @@ VBUILD ?= vbuild
 VBUILD_KEY_NAME ?= inkbot-dev
 VELLUM_EPOCH = $(or $(SOURCE_DATE_EPOCH),$(shell git log -1 --format=%ct -- packages/inkbot/VELBUILD 2>/dev/null),0)
 BUNDLE := dist/inkbot-bundle
-UI := ui/ChatOverlay.qml ui/InkPad.qml ui/KeyButton.qml ui/PageContext.qml ui/TextKeyboard.qml ui/Transcript.qml
+UI := ui/ChatOverlay.qml ui/InkPad.qml ui/KeyButton.qml ui/PageContext.qml ui/RmShot.qml ui/TextKeyboard.qml ui/Transcript.qml
 TABLET := tablet/inkbot.sh tablet/inkbot.qmd tablet/inkbot.service
 FILES := inkbot-armv7 inkbot-arm64 LICENSE README.md $(UI) $(notdir $(TABLET))
 
