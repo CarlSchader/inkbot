@@ -7,13 +7,15 @@ bash inkbot-setup --login        # browser wizard
 bash inkbot-setup --login --cli  # terminal picker
 ```
 
+**Web search is on by default in live chats with tools, even with a local model.** InkBot can send search terms chosen by the model to DuckDuckGo without a search API key. The terms can reveal details from your chat or notes. Before sending anything sensitive, tap **Web: On → Turn off**. InkBot saves this choice on the tablet across providers. The offline demo never searches the web.
+
 **Local history is on by default** on supported tablets, including demo. InkBot saves recent chat text, pen prompts and replies per document and profile, without encryption. Use **History → Turn off & delete** to stop saving the current chat. Live questions include up to five recent exchanges, including previous ink, even with saving off. [What is saved and how to clear it](manual.md#local-chat-history)
 
 For Vellum or manual installations outside the standalone installer's checks, [open the same wizard through SSH](setup.md#use-the-wizard-without-the-installer). The commands in the table are direct alternatives in a **private tablet SSH shell**, from `/home/root/inkbot`.
 
 | Mode | Destination and account | Setup |
 | --- | --- | --- |
-| `demo` | Offline; no model calls | `./inkbot.sh start demo` |
+| `demo` | Offline; no model calls or web searches | `./inkbot.sh start demo` |
 | `chatgpt` | OpenAI, using an eligible ChatGPT plan | [Sign in through InkBot](manual.md#use-your-chatgpt-plan), then `./inkbot.sh start chatgpt` to reconnect |
 | `live` | Anthropic Claude API | [Set up the Claude key](manual.md#switch-to-live-claude), then `./inkbot.sh start live` |
 | `openai` | OpenAI API at `https://api.openai.com/v1` | `./inkbot.sh configure openai`, then `./inkbot.sh start openai` |
@@ -28,9 +30,17 @@ Even with a local model, an eligible standalone install can contact GitHub for [
 
 - Pick one connection. **Use saved** restarts the bridge with that provider's saved settings. **Replace saved settings** requires entering the model, key and other options again; the browser doesn't display previously saved secrets or restore rejected form data. Check for unwanted autofill and do not let the browser remember API keys.
 - **ChatGPT plan** uses **Continue with ChatGPT**. Enter login details only on OpenAI's site. Check the account and model before clicking **Use ChatGPT plan**, even if there's only one eligible model. A new sign-in requires a browser even in CLI mode.
-- **Claude API**, **OpenAI API** and **OpenRouter** link to their own key and model pages. Paste only a key for the selected service in the masked field. **Custom server** accepts its own optional key. Use image-capable models for ink. Turn off **Allow document tools** for plain chat models. The CLI asks about streaming separately for custom servers.
+- **Claude API**, **OpenAI API** and **OpenRouter** link to their own key and model pages. Paste only a key for the selected service in the masked field. **Custom server** accepts its own optional key. Use image-capable models for ink. Clear **Allow document tools and web search** for plain chat models. This disables both tools for that profile without changing the tablet’s Web setting. The CLI asks about streaming separately for custom servers.
 - Selecting a provider is not a live model test. Return to the terminal for startup status, reopen InkBot and [check the connection](manual.md#choose-a-provider). If canceled or interrupted, check the running mode before sending anything.
 - **Check History after switching.** Changing the account, model, key, endpoint or profile options, or signing in to ChatGPT again, can start a separate history with saving on. Earlier chats aren't erased or copied to the new profile. A matching saved profile can reopen its own conversation.
+
+## Web search and document access
+
+With **Web: On**, the model can ask InkBot to search DuckDuckGo up to twice per question. InkBot sends the search terms, not your provider key or attachments. It returns short results to the model. Each tool round can add a billable model request. If a search fails, the panel says **Web search unavailable**; the model may still answer without web results.
+
+**Document access** is separate. **Saved text** is on by default when available, so the model can request excerpts from the open document. Searching other saved files or sharing saved images requires separate permission for each question. Turning saved text off does **not** turn off web search. Turning web search off does **not** prevent the selected provider from receiving your question, chat context or permitted excerpts.
+
+Check the **Web** label before sending. **Web: Off → Turn on** re-enables search across eligible providers. If a change fails, search stays off for the session. To keep it off after a restart, choose **Retry saving Off** or **Save Off instead**. [GitHub release checks](setup.md#in-app-updates) have their own switch.
 
 ## Save settings and start manually
 
@@ -45,7 +55,7 @@ cd /home/root/inkbot
 For OpenRouter or your own server, replace `openai` in **both** commands with `openrouter` or `custom`.
 
 1. Enter a model ID available to that account or server. OpenRouter typically uses `vendor/model`. Choose a model with image input for handwriting and page images.
-2. Answer **yes** for document tools if the model and endpoint support function calling. Answer **no** for plain chat or to disable saved-document access for this profile. This doesn't turn off local history, ordinary page details, the ink pad or attachments you send yourself.
+2. Answer **yes** for document tools and web search only if the model and endpoint support function calling. **Yes** respects the tablet’s Web setting. **No** disables both tools for this profile. This doesn't turn off local history, ordinary page details, the ink pad or attachments you send yourself.
 3. For `custom`, enter the [API base URL](#connect-to-your-own-server) and review any HTTP warning.
 4. Paste the **selected provider's own API key only at the hidden prompt**. Wait for that prompt; don't paste multiple answers at once. For `custom`, press Enter for no authentication or use a dedicated key issued by that server. Never enter a ChatGPT token or a key for a different server. Don't put keys in URLs, command arguments, chat, shell history or bug reports.
 
@@ -94,7 +104,7 @@ Use one JSON object, at most 16 KiB, with unique, case-sensitive fields:
 | --- | --- |
 | `model` | Required ID, up to 256 ASCII letters, digits or characters from `_@./:+~-`. |
 | `api_key` | Required string for `openai` and `openrouter`; optional for `custom`. A single token, without `Bearer ` or whitespace. |
-| `tools` | Optional boolean, defaults to `true`. Set `false` to omit document tools. |
+| `tools` | Optional boolean, defaults to `true`. Set `false` to disable both document tools and web search for this profile. |
 | `base_url` | Required only for `custom`. Do not set for public API profiles. |
 | `allow_http` | `custom` only: must be `true` to acknowledge plaintext HTTP. Omit for HTTPS. |
 | `disable_streaming` | `custom` only: set `true` for a server that requires non-streaming requests. Default `false`. |

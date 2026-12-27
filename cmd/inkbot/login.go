@@ -182,6 +182,7 @@ body{font:17px/1.5 system-ui,sans-serif;color:#181818;margin:10vh auto;padding:0
 {{else if .Done}}<h1>Using ChatGPT plan</h1><p>Connection saved on your tablet. You can close this tab and check the terminal for the bridge status. Reopen InkBot and check the provider before sending a question.</p>
 {{else if .Models}}<h1>Use your ChatGPT plan?</h1><p>Connected {{if .Email}}as <strong>{{.Email}}</strong>{{end}}. Eligible requests use your plan allowance or permitted credits. There is no API-key fallback.</p>
 <form method="post" action="/activate"><label>Choose a model<select name="model">{{range .Models}}<option value="{{.Slug}}">{{.Name}} · {{.Slug}}</option>{{end}}</select></label>
+<p>` + webSearchNotice + `</p>
 <p>` + localChatNotice + `</p>
 <p>Choose a model with tool support and image input for handwriting. Each question shares recent chat, available document path or title, page and position. Unless you turn off saved text, the model can request excerpts from the open document. Other documents and saved page images require separate permission for each question. A question can use multiple requests against your plan.</p>
 <button type="submit">Use ChatGPT plan</button></form>

@@ -42,7 +42,7 @@ func configureProviderProfile(name string) error {
 	if err != nil {
 		return err
 	}
-	fmt.Fprintf(os.Stderr, "Configure %s (replaces this saved profile only). Ctrl+C cancels.\n", name)
+	fmt.Fprintf(os.Stderr, "Configure %s (replaces this saved profile only). Ctrl+C cancels.\n\n%s\n\n", name, terminalPrivacyNotice)
 	settings, err := promptProviderSettings(name, ask)
 	if err != nil {
 		return err
@@ -73,7 +73,8 @@ func promptProviderSettings(name string, ask profilePrompt) (providerSettings, e
 		return s, errProfileModel
 	}
 	s.Model = model
-	s.Tools, err = profileToggle(ask, "Enable document tools for a tool-capable model?")
+	s.Tools, err = profileToggle(ask, `Allow document tools and web search for this profile?
+Choose n to disable both. Choosing y respects your tablet’s Web setting.`)
 	if err != nil {
 		return s, err
 	}

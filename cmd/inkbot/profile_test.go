@@ -218,6 +218,9 @@ func TestProfilePrompts(t *testing.T) {
 			if i >= len(tc.answers) || hidden != (tc.wantOK && i == len(tc.answers)-1) || strings.Contains(label, "private-fixture") {
 				t.Fatal("unexpected prompt or visible key input")
 			}
+			if i == 1 && (!strings.Contains(label, "document tools and web search") || !strings.Contains(label, "n to disable both")) {
+				t.Error("tools prompt must explain both permissions")
+			}
 			i++
 			return tc.answers[i-1], nil
 		})

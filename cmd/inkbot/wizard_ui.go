@@ -74,10 +74,10 @@ input[type=checkbox]{margin:.24rem .55rem 0 0;flex:none;width:1.18rem;height:1.1
 {{if eq .Step "pick"}}
   <h1>Choose how to chat</h1>
   <p>Use one provider at a time. InkBot never switches to a paid API if your plan runs out.</p>
-  {{template "history" .}}
+  {{template "privacy" .}}
   <form method="post" action="/select" class="choices" aria-label="Choose a provider">
     {{template "stamp" .}}
-    <button class="option" type="submit" name="mode" value="demo"><span>Use offline demo<small>Try the panel without an account or a model request.</small></span></button>
+    <button class="option" type="submit" name="mode" value="demo"><span>Use offline demo<small>No account, model requests or web searches.</small></span></button>
     <button class="option" type="submit" name="mode" value="chatgpt"><span>ChatGPT plan<small>Sign in with OpenAI. Uses plan allowance or permitted credits.</small></span></button>
     <button class="option" type="submit" name="mode" value="live"><span>Claude API<small>Use an Anthropic API key. Separate from a Claude subscription.</small></span></button>
     <button class="option" type="submit" name="mode" value="openai"><span>OpenAI API<small>Pay for API usage separately from your ChatGPT plan.</small></span></button>
@@ -129,7 +129,7 @@ input[type=checkbox]{margin:.24rem .55rem 0 0;flex:none;width:1.18rem;height:1.1
         {{if ne (len .Models) 1}}<option value="" disabled selected>Select a model</option>{{end}}
         {{range .Models}}<option value="{{.Slug}}"{{if eq (len $.Models) 1}} selected{{end}}>{{if .Name}}{{.Name}} · {{end}}{{.Slug}}</option>{{end}}
       </select>
-      <small>Use a model with tools for documents and image input for handwriting.</small>
+      <small>Choose a model with tools for documents and web search, and image input for handwriting.</small>
     </label>
     {{template "sharing" .}}
     <button type="submit">Use ChatGPT plan</button>
@@ -153,8 +153,8 @@ input[type=checkbox]{margin:.24rem .55rem 0 0;flex:none;width:1.18rem;height:1.1
 
 {{define "stamp"}}<input type="hidden" name="form" value="{{.Form}}">{{end}}
 {{define "provider"}}{{if eq . "live"}}Claude API{{else if eq . "chatgpt"}}ChatGPT plan{{else if eq . "openai"}}OpenAI API{{else if eq . "openrouter"}}OpenRouter{{else if eq . "custom"}}Custom server{{else if eq . "demo"}}Offline demo{{end}}{{end}}
-{{define "history"}}<p class="note">` + localChatNotice + `</p>{{end}}
-{{define "sharing"}}{{template "history" .}}<p class="note">Questions include recent chat, ink and available document path or title, page and position. By default, supported models can request saved text from the open document. You can turn this off in Document access. Library search and saved images need permission per question. Tools can use several requests.</p>{{end}}
+{{define "privacy"}}<div class="note"><p>` + webSearchNotice + `</p>` + localChatNotice + `</div>{{end}}
+{{define "sharing"}}{{template "privacy" .}}<p>Questions include recent chat, ink and available document path or title, page and position. By default, supported models can request saved text from the open document. Turn this off in Document access. Library search and saved images each need permission per question.</p>{{end}}
 {{define "plan"}}<p>Requests count against your plan or permitted credits, with no API-key fallback. <a href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer">Manage usage</a></p>{{end}}
 {{define "reuse"}}
   <div class="saved"><strong>Saved on this tablet</strong>
@@ -193,8 +193,8 @@ input[type=checkbox]{margin:.24rem .55rem 0 0;flex:none;width:1.18rem;height:1.1
       <small>Use only a key issued by this provider. {{if eq .Mode "custom"}}Check the URL and clear any autofill. Leave blank for a keyless server. {{end}}Settings are saved on your tablet.</small>
     </label>
     {{if ne .Mode "live"}}
-      <label class="check"><input type="checkbox" name="tools" value="yes" checked><span>Allow document tools
-        <small>Clear this for plain chat or if your model doesn't support function calling.</small></span>
+      <label class="check"><input type="checkbox" name="tools" value="yes" checked><span>Allow document tools and web search
+        <small>Clear to disable both for this profile if your model doesn’t support tools. Checking this box respects the Web setting on your tablet.</small></span>
       </label>
     {{end}}
     {{if eq .Mode "custom"}}
