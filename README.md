@@ -12,14 +12,16 @@ Type or handwrite a question about a notebook, PDF or EPUB. Read the AI’s repl
 
 ## Quick install from macOS or Linux
 
-Already using standalone 0.6.0 or 0.7.0? [Update from the panel][updates] if eligible.
+Already signed in with ChatGPT? [Switch to OpenRouter](#switch-from-chatgpt-to-openrouter) without reinstalling.
+Eligible standalone 0.6.0 or 0.7.0 installs can [update from the panel][updates].
+
 For a new install, an upgrade from 0.4.0 or 0.5.0, or an unregistered official build, use the steps below. No Vellum or build tools needed. Setup offers XOVI if missing.
 
 1. **Back up first.** Enabling Developer Mode on a Paper Pro, Move or Pure **factory-resets it and erases local data**.
    You need [root SSH](https://remarkable.guide/guide/access/ssh.html) and [stock firmware 3.24–3.30][compatibility].
    If Vellum or Home Manager manages InkBot or XOVI, or you use other mods, [use these instructions instead][alternatives].
 
-2. Connect by USB and unlock the tablet. In an empty folder on your **computer**, run this command
+2. Connect with a USB data cable and unlock the tablet. In an empty folder on your **computer**, run this command
    or [verify the download first][verify]. For the terminal wizard, append `--cli`.
 
    ```sh
@@ -28,7 +30,8 @@ For a new install, an upgrade from 0.4.0 or 0.5.0, or an unregistered official b
      -o inkbot-setup && bash inkbot-setup
    ```
 
-3. Verify the SSH host key. Save and close documents before approving the plan and UI restarts.
+3. Verify the SSH host key. If asked, enter the [tablet’s SSH password](#find-the-ssh-password) only at the password prompt.
+   Save and close documents before approving the plan and UI restarts.
    In your browser, choose **Use offline demo** or [connect][provider] your ChatGPT plan, Claude API, OpenAI API, OpenRouter or a compatible server.
    Approve activation in the terminal, open a document and tap **InkBot**.
 
@@ -41,10 +44,57 @@ Keep writing on the page while the reply streams, or tap **Stop**. Drag the side
 the open document. **Search library** and **Saved images** need separate permission for each question.
 Switching documents switches chats and discards unsent drafts. [What gets shared?][privacy]
 
-With the installer matching your InkBot version:
+After a reboot, resume your last choice with `bash inkbot-setup --resume` on your **computer** using the matching standalone installer.
 
-- `bash inkbot-setup --login` — change provider or account. New ChatGPT sign-ins require a browser.
-- `bash inkbot-setup --resume` — after reboot, restart with your previous choice.
+## Switch from ChatGPT to OpenRouter
+
+You don’t need to reinstall InkBot or sign out of ChatGPT. Each profile keeps its own [chat history][history].
+OpenRouter bills separately from your ChatGPT plan and may route requests to other providers.
+
+Copy any draft, close the InkBot panel and connect the unlocked tablet to your computer with a USB data cable.
+
+**Standalone shortcut:** On your **computer**, run `bash inkbot-setup --login` from the folder with the installer matching your InkBot version.
+Choose **OpenRouter** in the browser, finish in the terminal and [check the switch](#check-the-switch). Or use the terminal wizard below.
+
+### Find the SSH password
+
+On the tablet, open **Menu → Settings → Help → Copyright and licenses → GPLv3 Compliance**.
+If **Help** isn’t in the sidebar, try **Settings → General → Help → About → Copyrights and licenses → GPLv3 Compliance** ([reMarkable Support](https://support.remarkable.com/articles/Knowledge/Developer-mode)).
+Use the unique SSH password shown there, not your reMarkable account password or lock PIN.
+
+### Use SSH over USB
+
+1. On your **computer**, open a terminal and run (no Wi-Fi SSH needed):
+
+   ```sh
+   ssh root@10.11.99.1
+   ```
+
+2. If asked to connect, verify the tablet’s host key fingerprint before typing `yes`. Stop if the key changed unexpectedly.
+   Type the SSH password **only at the password prompt** and press Enter. Nothing appears as you type.
+
+3. The same terminal now runs commands **on the tablet**. Start the wizard:
+
+   ```sh
+   /home/root/inkbot/inkbot.sh setup --cli
+   ```
+
+4. Enter `4` for **OpenRouter**. If offered, choose `1` to use saved settings (skip to step 6) or `2` to replace them.
+
+5. For new or replacement settings, wait for each prompt:
+   - Enter the [OpenRouter model ID](https://openrouter.ai/models) (`vendor/model`). Choose a model with image input for **Ink**.
+   - Enable document tools only if the model supports tool calling. Otherwise enter `n`.
+   - Paste your [OpenRouter API key](https://openrouter.ai/settings/keys) only at `Provider API key (hidden):`, never in a command.
+   - Enter `y` to save the profile on the tablet and use it now.
+
+6. When the wizard prints `openrouter`, type `exit` and press Enter to return to your computer.
+
+### Check the switch
+
+Reopen InkBot and look for **Using OpenRouter**. Try a non-sensitive question in a test notebook to confirm model access.
+
+**To switch back**, [connect over USB](#use-ssh-over-usb) and run `/home/root/inkbot/inkbot.sh start chatgpt` in the **tablet shell** instead of the wizard.
+Type `exit` and reopen InkBot. This reuses your saved ChatGPT sign-in; a new sign-in requires a browser.
 
 [Setup and upgrades][setup] · [Troubleshooting][help] · [Uninstall][remove] · [Desktop preview][preview] · [Roadmap](ROADMAP.md)
 
