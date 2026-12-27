@@ -35,7 +35,7 @@ func streamToolRound(provider string) (string, string) {
 			responsesData(`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"one","type":"function","function":{"name":"read_","arguments":"{\"ref\":\"cur"}}]}}]}`) +
 			responsesData(`{"choices":[{"delta":{"tool_calls":[{"index":1,"id":"two","type":"function","function":{"name":"search_documents","arguments":"{\"query\":\"pri"}}]}}]}`) +
 			responsesData(`{"choices":[{"delta":{"tool_calls":[{"index":1,"function":{"arguments":"vate α\"}"}},{"index":0,"function":{"name":"document","arguments":"rent\",\"page\":0}"}}]}}]}`) +
-			responsesData(`{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}`), completionDone
+			responsesData(`{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}`), completionUsage(provider, "tool_calls") + completionDone
 	}
 }
 
@@ -91,7 +91,7 @@ func TestStreamToolFollowup(t *testing.T) {
 }
 
 func TestStreamNoPrematureTools(t *testing.T) {
-	for _, provider := range []string{"anthropic", "chatgpt", "custom"} {
+	for _, provider := range []string{"anthropic", "chatgpt", "openrouter", "custom"} {
 		first, terminal := streamToolRound(provider)
 		cases := map[string]string{
 			"truncated":      first,
@@ -100,7 +100,11 @@ func TestStreamNoPrematureTools(t *testing.T) {
 			"duplicate_id":   strings.Replace(first, `"two"`, `"one"`, 1) + terminal,
 			"oversized_args": strings.Replace(first, "query", strings.Repeat("x", 2048), 1) + terminal,
 		}
-		if provider == "custom" {
+		if provider == "openrouter" {
+			cases["usage_without_done"] = first + completionUsage(provider, "tool_calls")
+			cases["changed_finish"] = first + completionUsage(provider, "stop") + completionDone
+			cases["late_call"] = first + strings.Replace(terminal, `"content":""`, `"tool_calls":[{"index":0}]`, 1)
+		} else if provider == "custom" {
 			cases["wrong_finish"] = strings.Replace(first, `"finish_reason":"tool_calls"`, `"finish_reason":"stop"`, 1) + terminal
 			cases["missing_index"] = strings.Replace(first, `"index":0,`, ``, 1) + terminal
 			cases["changed_id"] = strings.Replace(first, `"index":1,"function"`, `"index":1,"id":"other","function"`, 1) + terminal
@@ -131,7 +135,7 @@ func TestStreamNoPrematureTools(t *testing.T) {
 					case "chatgpt":
 						return readResponsesStream(strings.NewReader(input), turn)
 					default:
-						return readCompletionsStream(testPlanResponse(200, input), turn, true)
+						return readCompletionsStream(testPlanResponse(200, input), turn, provider)
 					}
 				})
 				if text != "" || issue == nil || strings.Contains(issue.message, "private") {

@@ -12,6 +12,7 @@ import (
 type completionChunk struct {
 	Object  string
 	Error   json.RawMessage
+	Usage   json.RawMessage
 	Choices []struct {
 		Index  int
 		Error  json.RawMessage
@@ -78,9 +79,9 @@ func hasProviderError(raw json.RawMessage) bool {
 // Some local Chat Completions servers ignore stream:true and send one normal
 // JSON completion. Accept it on this same request, without replaying a prompt
 // or pretending it streamed. An advertised SSE response must actually finish.
-func readCompletionsStream(resp *http.Response, t *modelTurn, custom bool) (string, *problem) {
+func readCompletionsStream(resp *http.Response, t *modelTurn, provider string) (string, *problem) {
 	var r io.Reader = resp.Body
-	if custom && !strings.HasPrefix(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") {
+	if provider == "custom" && !strings.HasPrefix(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") {
 		peek := bufio.NewReader(r)
 		r = peek
 		for i := 1; i <= peek.Size(); i++ {
@@ -98,7 +99,7 @@ func readCompletionsStream(resp *http.Response, t *modelTurn, custom bool) (stri
 	events := newProviderEvents(r)
 	var reply strings.Builder
 	var finish string
-	var refusal bool
+	var refusal, usageTrailer bool
 	var calls completionCalls
 	invalid := streamProblem(errSSE)
 	for {
@@ -111,6 +112,9 @@ func readCompletionsStream(resp *http.Response, t *modelTurn, custom bool) (stri
 		if events.done() {
 			break
 		}
+		if usageTrailer {
+			return "", invalid // Only [DONE] may follow the repeated finish.
+		}
 		var chunk completionChunk
 		if json.Unmarshal(events.data, &chunk) != nil || hasProviderError(chunk.Error) ||
 			(chunk.Object != "" && chunk.Object != "chat.completion.chunk") || chunk.Choices == nil || len(chunk.Choices) > 1 {
@@ -121,9 +125,19 @@ func readCompletionsStream(resp *http.Response, t *modelTurn, custom bool) (stri
 		}
 		choice := chunk.Choices[0]
 		d := choice.Delta
-		if choice.Index != 0 || hasProviderError(choice.Error) || hasProviderError(d.Error) || hasProviderError(d.Legacy) || finish != "" ||
+		if choice.Index != 0 || hasProviderError(choice.Error) || hasProviderError(d.Error) || hasProviderError(d.Legacy) ||
 			(d.Role != "" && d.Role != "assistant") || (choice.Finish != "" && choice.Finish != "stop" && choice.Finish != "tool_calls") {
 			return "", invalid
+		}
+		if finish != "" {
+			// OpenRouter may repeat the finished choice instead of sending
+			// choices:[] with usage. Never append text or extend a tool call here.
+			if provider != "openrouter" || choice.Finish != finish || len(chunk.Usage) == 0 || chunk.Usage[0] != '{' ||
+				d.Content != "" || d.Refusal != "" || len(d.Calls) != 0 {
+				return "", invalid
+			}
+			usageTrailer = true
+			continue
 		}
 		for _, part := range d.Calls {
 			if !calls.add(part) {
