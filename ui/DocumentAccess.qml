@@ -10,6 +10,8 @@ Item {
     property bool hasMessages: false
     property var makeRequest
     readonly property alias history: memory
+    readonly property alias web: webPanel
+    property bool canChangeWeb: false
     signal historyLoaded(var messages)
     signal historyErased(bool clearDraft)
     signal staleSession()
@@ -17,25 +19,34 @@ Item {
     property bool textEnabled: true
     property bool library: false
     property bool images: false
-    readonly property bool expanded: library || images
+    // This grant must never become a saved-page or library image grant.
+    property bool selectionOnly: false
+    property bool hasSelection: false
+    property bool selectionImages: false
+    readonly property bool expanded: library || images || selectionImages
     readonly property int gap: Math.round(em * 0.5)
     readonly property int buttonHeight: Math.round(em * 2.25)
-    readonly property string summary: !textEnabled ? "Off · no document tools" :
-        library && images ? "Library text + one page image" :
-        library ? "Library text · this question" :
-        images ? "This document + one page image" :
-        hasDocument ? "This document’s text on request" : "Current file unavailable"
+    readonly property string summary: !textEnabled ? "Off · no tools" :
+        selectionOnly ? (!hasSelection ? "Circle again" : selectionImages ? "Box + image · once" : "Box · text only") :
+        library && images ? "Library + image · once" :
+        library ? "Library text · once" :
+        images ? "Document + image · once" :
+        hasDocument ? "This document’s text" : "File unavailable"
 
     function resetGrants() {
         library = false
         images = false
+        selectionImages = false
         editing = false
+        choosing = false
     }
 
     onTextEnabledChanged: if (!textEnabled) {
         library = false
         images = false
+        selectionImages = false
     }
+    onHasSelectionChanged: if (!hasSelection) selectionImages = false
     // Never silently widen a previous image grant to the whole library.
     onLibraryChanged: images = false
 
@@ -43,7 +54,7 @@ Item {
         visible: access.editing
         height: access.buttonHeight
         verticalAlignment: Text.AlignVCenter
-        text: "Document access"
+        text: access.selectionOnly ? "Selection access" : "Document access"
         font.pixelSize: Math.round(access.em * 1.27)
         font.weight: Font.DemiBold
     }
@@ -88,7 +99,9 @@ Item {
             }
             Text {
                 width: parent.width
-                text: "Include the library path and let the model request text from this saved document, including other pages. Off blocks saved-document tools, not local chat history."
+                text: access.selectionOnly ?
+                      "Include the library path and allow access only to the box on this saved page. No other pages, library search or attached view. Turning this off clears the box." :
+                      "Include the library path and let the model request text from this saved document, including other pages. Off blocks saved-document tools, not local chat history."
                 font.pixelSize: Math.round(access.em * 0.9)
                 wrapMode: Text.WordWrap
             }
@@ -100,15 +113,34 @@ Item {
                 font.letterSpacing: access.em * 0.06
             }
             KeyButton {
+                objectName: "selectionImages"
+                visible: access.selectionOnly
+                width: parent.width
+                height: access.buttonHeight
+                text: access.selectionImages ? "Crop image: On" : "Crop image: Off"
+                selected: access.selectionImages
+                enabled: access.textEnabled && access.hasSelection
+                onClicked: access.selectionImages = !access.selectionImages
+            }
+            Text {
+                visible: access.selectionOnly
+                width: parent.width
+                text: "For scans and handwriting, allow one image of the entire outlined box, including its corners. Uses the saved page, not the screen. No preview."
+                font.pixelSize: Math.round(access.em * 0.9)
+                wrapMode: Text.WordWrap
+            }
+            KeyButton {
                 objectName: "searchLibrary"
+                visible: !access.selectionOnly
                 width: parent.width
                 height: access.buttonHeight
                 text: access.library ? "Search library: On" : "Search library: Off"
                 selected: access.library
-                enabled: access.textEnabled
+                enabled: access.textEnabled && !access.selectionOnly
                 onClicked: access.library = !access.library
             }
             Text {
+                visible: !access.selectionOnly
                 width: parent.width
                 text: "Let the model search other saved documents and receive matching names, folder paths and text excerpts."
                 font.pixelSize: Math.round(access.em * 0.9)
@@ -116,20 +148,287 @@ Item {
             }
             KeyButton {
                 objectName: "savedImages"
+                visible: !access.selectionOnly
                 width: parent.width
                 height: access.buttonHeight
                 text: access.images ? "Saved images: On" : "Saved images: Off"
                 selected: access.images
-                enabled: access.textEnabled && (access.hasDocument || access.library)
+                enabled: access.textEnabled && !access.selectionOnly && (access.hasDocument || access.library)
                 onClicked: access.images = !access.images
             }
             Text {
+                visible: !access.selectionOnly
                 width: parent.width
                 text: (access.library ? "Share images of one page from this document or a library match." :
                                         "Share images of one page from this document.") +
                       " Includes scans or handwriting. No preview. Separate from Attach view."
                 font.pixelSize: Math.round(access.em * 0.9)
                 wrapMode: Text.WordWrap
+            }
+        }
+    }
+
+    // Web access is a bridge preference, not a one-question file grant.
+    // A failed or interrupted save stays off here, even on the next health
+    // check. Only a confirmed, deliberate Turn on may release that lock.
+    Item {
+        id: webPanel
+        anchors.fill: parent
+        visible: editing
+        property bool editing: false
+        property string session: ""
+        property bool allowed: false
+        property bool keepOff: false
+        property bool unconfirmed: false
+        property bool requestedOn: false
+        property var request: null
+        readonly property bool available: !!session
+        readonly property bool pending: request !== null
+        readonly property string disclosure: "Even local AI may send DuckDuckGo queries based on chat and notes. API calls can cost extra."
+        readonly property string warning: requestedOn ?
+            "Web is off here. Could not confirm turning it on. Try again or save Off." :
+            "Web is off here. Could not confirm saving Off. Retry before restarting InkBot."
+
+        function identify(info) {
+            if (!info || info.demo || typeof info.webSearch !== "boolean") {
+                hide()
+                session = ""
+                allowed = false
+                return
+            }
+            session = info.session
+            // A bridge can be off in memory after a disk error. A health
+            // response cannot confirm that the preference was saved.
+            if (!info.webSearch)
+                keepOff = true
+            allowed = info.webSearch && !keepOff
+        }
+
+        function detach() {
+            webTimeout.stop()
+            const xhr = request
+            request = null
+            if (xhr && xhr.readyState !== XMLHttpRequest.DONE)
+                xhr.abort()
+        }
+
+        function hide() {
+            editing = false
+            detach()
+        }
+
+        function save(enable) {
+            if (!editing || !available || !access.canChangeWeb || pending)
+                return
+            requestedOn = enable
+            allowed = false
+            keepOff = true
+            unconfirmed = true
+            const xhr = access.makeRequest()
+            request = xhr
+            webTimeout.restart()
+            xhr.onreadystatechange = function() {
+                if (xhr !== request || xhr.readyState !== XMLHttpRequest.DONE)
+                    return
+                detach()
+                if (xhr.status === 409) {
+                    access.staleSession()
+                    return
+                }
+                let result = null
+                if (xhr.status === 200) {
+                    try { result = JSON.parse(xhr.responseText) } catch (e) { /* keep disabled */ }
+                }
+                if (result && Object.keys(result).length === 1 && result.enabled === enable) {
+                    allowed = enable
+                    keepOff = !enable
+                    unconfirmed = false
+                    editing = false
+                }
+            }
+            try {
+                xhr.open("POST", "http://127.0.0.1:47831/v1/web")
+                xhr.setRequestHeader("Content-Type", "application/json")
+                xhr.send(JSON.stringify({session: session, enabled: enable}))
+            } catch (e) {
+                detach()
+            }
+        }
+
+        Component.onDestruction: detach()
+        Timer {
+            id: webTimeout
+            interval: 5000
+            onTriggered: webPanel.detach()
+        }
+        Text {
+            height: access.buttonHeight
+            verticalAlignment: Text.AlignVCenter
+            text: "Web search"
+            font.pixelSize: Math.round(access.em * 1.27)
+            font.weight: Font.DemiBold
+        }
+        KeyButton {
+            id: webBack
+            objectName: "webBack"
+            anchors.right: parent.right
+            width: Math.round(access.em * 4.4)
+            height: access.buttonHeight
+            text: "Back"
+            enabled: !webPanel.pending
+            onClicked: webPanel.hide()
+        }
+        Column {
+            width: parent.width
+            y: webBack.height + 2 * access.gap
+            spacing: 2 * access.gap
+            Text {
+                width: parent.width
+                text: webPanel.disclosure
+                wrapMode: Text.WordWrap
+                font.pixelSize: access.em
+                font.weight: Font.DemiBold
+            }
+            Text {
+                width: parent.width
+                text: "InkBot contacts DuckDuckGo only when the AI requests a search. The AI chooses the search terms, which can include private details. No result page is opened."
+                wrapMode: Text.WordWrap
+                font.pixelSize: access.em
+            }
+            Text {
+                width: parent.width
+                text: "Applies to all supported chats on this tablet, including after restart. Does not change document access."
+                wrapMode: Text.WordWrap
+                font.pixelSize: access.em
+            }
+            KeyButton {
+                objectName: "webToggle"
+                width: parent.width
+                height: access.buttonHeight
+                text: webPanel.pending ? "Saving…" :
+                      webPanel.unconfirmed ? (webPanel.requestedOn ? "Retry turning on" : "Retry saving Off") :
+                      webPanel.allowed ? "Turn off" : "Turn on"
+                enabled: access.canChangeWeb && webPanel.available
+                selected: true
+                onClicked: webPanel.save(webPanel.unconfirmed ? webPanel.requestedOn : !webPanel.allowed)
+            }
+            Text {
+                objectName: "webError"
+                visible: webPanel.unconfirmed && !webPanel.pending
+                width: parent.width
+                text: webPanel.warning
+                wrapMode: Text.WordWrap
+                font.pixelSize: access.em
+                font.weight: Font.DemiBold
+            }
+            KeyButton {
+                objectName: "webKeepOff"
+                visible: webPanel.unconfirmed && webPanel.requestedOn && !webPanel.pending
+                width: parent.width
+                height: access.buttonHeight
+                text: "Save Off instead"
+                onClicked: webPanel.save(false)
+            }
+        }
+    }
+
+    // Edit the language separately. Back must leave the draft (including
+    // its caret, handwriting and any one-question grants) untouched.
+    property bool choosing: false
+    property bool translating: false
+    property string subject
+    signal addPrompt(string action, string language)
+    onChoosingChanged: translating = false
+    function quickKey(event) {
+        if (event.key === Qt.Key_Escape && !event.isAutoRepeat)
+            quickBack.clicked()
+        else if (language.editor && !(event.modifiers & Qt.ControlModifier))
+            language.editor.hardwareKey(event)
+    }
+
+    Item {
+        visible: access.choosing
+        anchors.fill: parent
+        Text {
+            height: access.buttonHeight
+            verticalAlignment: Text.AlignVCenter
+            text: access.translating ? "Translate into" : "Quick actions"
+            font.pixelSize: Math.round(access.em * 1.27)
+            font.weight: Font.DemiBold
+        }
+        KeyButton {
+            id: quickBack
+            objectName: "quickBack"
+            anchors.right: parent.right
+            width: Math.round(access.em * 4.4)
+            height: access.buttonHeight
+            text: "Back"
+            onClicked: {
+                if (access.translating)
+                    access.translating = false
+                else
+                    access.choosing = false
+            }
+        }
+        Column {
+            width: parent.width
+            y: access.buttonHeight + 2 * access.gap
+            spacing: 2 * access.gap
+            Text {
+                width: parent.width
+                text: "For " + access.subject
+                font.pixelSize: Math.round(access.em * 1.1)
+                font.weight: Font.DemiBold
+                wrapMode: Text.WordWrap
+            }
+            Text {
+                width: parent.width
+                text: access.translating ? "Type a language below or keep English. You can edit the prompt before sending." :
+                      "Add a prompt above your draft. Text and ink stay in place. Nothing is sent until you choose Send."
+                font.pixelSize: access.em
+                wrapMode: Text.WordWrap
+            }
+            Repeater {
+                model: ["Summarize", "Translate", "Explain", "Proofread"]
+                KeyButton {
+                    required property string modelData
+                    objectName: "quick" + modelData
+                    visible: !access.translating
+                    width: parent.width
+                    height: Math.round(access.em * 3)
+                    text: modelData === "Translate" ? "Translate…" : modelData
+                    onClicked: {
+                        if (modelData === "Translate")
+                            access.translating = true
+                        else
+                            access.addPrompt(modelData, "")
+                    }
+                }
+            }
+        }
+        KeyButton {
+            objectName: "addTranslation"
+            visible: access.translating
+            width: parent.width
+            height: access.buttonHeight
+            anchors.bottom: language.top
+            anchors.bottomMargin: access.gap
+            selected: true
+            readonly property string target: language.editor ? language.editor.text.trim() : ""
+            enabled: target.length <= 64 && !/[\x00-\x1f\x7f]/.test(target)
+            text: !enabled ? "Use a shorter, single-line name" : target ? "Add to draft" : "Use English"
+            onClicked: access.addPrompt("Translate", target || "English")
+        }
+        Loader {
+            id: language
+            objectName: "languageEditor"
+            readonly property TextKeyboard editor: item as TextKeyboard
+            active: access.translating
+            width: parent.width
+            anchors.bottom: parent.bottom
+            sourceComponent: TextKeyboard {
+                em: access.em
+                placeholder: "Language, e.g. French"
             }
         }
     }

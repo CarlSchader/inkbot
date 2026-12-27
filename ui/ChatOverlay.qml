@@ -36,10 +36,18 @@ Item {
     property bool reviewDraft: false
     property bool showUsage: false
     property bool documentsAvailable: false
+    property bool documentActions: false
+    // This lock belongs to the draft, not the page. A stale box or a failed
+    // turn must never turn Retry into a wider, ordinary document request.
+    property bool needsSelection: false
+    property string actionNote: ""
+    property var submission: null
+    onPreparingChanged: if (!preparing) submission = null
     property bool historySupported: false
     property string conversationKey: ""
     property bool initialized: false
     readonly property var history: access.history
+    readonly property var web: access.web
     readonly property bool checking: healthRequest !== null
     readonly property bool changed: bridgeState === "changed"
     readonly property var providers: ({
@@ -51,25 +59,36 @@ Item {
         demo: {name: "Offline demo", status: "Offline demo · No live AI"}
     })
     readonly property string assistant: provider ? providers[provider].name : "InkBot"
-    readonly property bool busy: preparing || request !== null || cancelRequest !== null || updates.installing || history.pending
+    readonly property bool busy: preparing || request !== null || cancelRequest !== null || updates.installing
+                                 || history.pending || web.pending
     readonly property bool reviewingView: opened && preparing && !!pageContext.viewPreview
-    readonly property bool composing: !reviewingView && !access.editing && !updates.editing && !history.editing
+    readonly property bool composing: !reviewingView && !access.editing && !access.choosing && !updates.editing
+                                      && !history.editing && !web.editing
     // Reserve at most two drafts. If a failed turn is already parked, the
     // next submission can still be stopped without overwriting either draft.
     readonly property bool canEdit: !preparing && !changed && !(request && otherDraft)
     readonly property bool hasText: draft.trim().length > 0
     readonly property bool hasInk: ink.pointCount > 0
     readonly property bool tooLong: utf8Length(draft) > 4096
-    readonly property bool sendAvailable: opened && composing && !busy && !checking && !changed
-                                         && !chatPanel.resizing && !tooLong && (hasText || hasInk)
-    readonly property bool canSend: sendAvailable && !ink.writing
+    readonly property bool actionsAvailable: opened && !busy && !checking && !changed && !chatPanel.resizing
+    readonly property bool selectionReady: !pageContext.selecting && (!needsSelection ||
+        (pageContext.hasSelection && documentActions && access.textEnabled && !access.library && !access.images && !attachView))
+    readonly property bool sendAvailable: actionsAvailable && composing && selectionReady && !tooLong && (hasText || hasInk)
+    readonly property bool penDown: ink.writing || pageContext.selectionContact
+    readonly property bool canSend: sendAvailable && !penDown
 
     // Pen contact locks input, not appearance. Keep real disabled states
     // (including a disabled parent) visible without repainting every stroke.
     component InkAction: KeyButton {
         required property bool available
-        enabled: available && !ink.writing
+        signal activated()
+        enabled: available && !chat.penDown
         visuallyEnabled: available && !!parent && parent.enabled
+        // A held tap can outlive a second contact, even after being disabled.
+        property bool interrupted: false
+        onPressedChanged: if (pressed) interrupted = false
+        onEnabledChanged: if (!enabled && pressed) interrupted = true
+        onClicked: if (visible && enabled && !interrupted) activated()
     }
 
     // Reserve room for provider, permissions and a multi-line error in landscape.
@@ -80,10 +99,80 @@ Item {
     function utf8Length(text) {
         let bytes = 0
         for (let i = 0; i < text.length; i++) {
-            const c = text.charCodeAt(i)
-            bytes += c < 128 ? 1 : c < 2048 ? 2 : c >= 0xd800 && c <= 0xdfff ? 2 : 3
+            const c = text.codePointAt(i)
+            bytes += c < 128 ? 1 : c < 2048 ? 2 : c < 65536 ? 3 : 4
+            if (c >= 65536)
+                ++i
         }
         return bytes
+    }
+
+    function resetAccess() {
+        if (needsSelection)
+            attachView = false
+        access.resetGrants()
+        pageContext.clearSelection()
+    }
+
+    function circle() {
+        if (!composing || !actionsAvailable || penDown)
+            return
+        confirmClear = false
+        if (pageContext.selecting) {
+            pageContext.clearSelection()
+            return
+        }
+        if (!documentActions) {
+            actionNote = "Circle needs saved document tools and a compatible bridge. Quick actions also work with typed text."
+            return
+        }
+        if (!access.textEnabled) {
+            actionNote = "To circle a passage, turn on Saved text in Document access."
+            return
+        }
+        if (!pageContext.canSelect && !pageContext.hasSelection) {
+            actionNote = "Circle needs a saved document and a supported, unrotated page view."
+            return
+        }
+        resetAccess()
+        attachView = false
+        actionNote = ""
+        errorText = ""
+        if (!pageContext.startSelection())
+            actionNote = "Cannot select this page. Check the view and try again."
+    }
+
+    function clearSelection() {
+        if (!actionsAvailable || penDown)
+            return
+        resetAccess()
+        needsSelection = false
+        actionNote = "Selection cleared. Normal document settings apply."
+    }
+
+    readonly property string actionSubject: needsSelection ? "the selection" : hasText ? "this text" :
+        hasInk ? "my sketch" : attachView ? "the attached view" :
+        documentsAvailable && access.textEnabled && documentId() ? "this document" : "the text below"
+
+    function addPrompt(action, language) {
+        if (!access.choosing || !actionsAvailable || penDown || !selectionReady)
+            return
+        const subject = actionSubject
+        const atEnd = !draft.length
+        const suffix = action === "Translate" ? " into " + language :
+                       action === "Summarize" ? " in a few bullet points" :
+                       action === "Explain" ? " in plain language" : " and suggest corrections"
+        const text = action + " " + subject + suffix + "." +
+                     (draft.length || subject === "the text below" ? "\n\n" + draft : "")
+        access.choosing = false
+        if (utf8Length(text) > 4096) {
+            actionNote = "Not added. Shorten your draft to fit the prompt in 4,096 UTF-8 bytes."
+            return
+        }
+        draft = text
+        mode = "type"
+        keyboard.hardwareKey({key: atEnd ? Qt.Key_End : Qt.Key_Home})
+        forceActiveFocus()
     }
 
     function clearConversation() {
@@ -97,7 +186,9 @@ Item {
         keyboard.reset()
         ink.clear()
         mode = "type"
-        access.resetGrants()
+        resetAccess()
+        needsSelection = false
+        actionNote = ""
         reviewDraft = false
         showUsage = false
     }
@@ -121,8 +212,10 @@ Item {
         // history. The fresh bridge must first authenticate its own scope.
         updates.reset()
         history.reset()
+        web.identify(null)
         historySupported = false
         streamingAvailable = false
+        documentActions = false
         provider = ""
         session = ""
         documentsAvailable = false
@@ -155,6 +248,7 @@ Item {
         // Do this synchronously even when the tab is hidden. Neither a late
         // model answer nor a previous visit's local write may reach this view.
         history.reset()
+        web.hide()
         disarmView()
         if (request) {
             const xhr = request
@@ -206,6 +300,8 @@ Item {
         try {
             xhr.open("GET", "http://127.0.0.1:47831/health")
             xhr.setRequestHeader("X-InkBot-History", "1")
+            xhr.setRequestHeader("X-InkBot-Actions", "1")
+            xhr.setRequestHeader("X-InkBot-Web", "1")
             if (preparing)
                 xhr.setRequestHeader("X-InkBot-Cancel", "1")
             else
@@ -227,7 +323,9 @@ Item {
                 || typeof info.session !== "string" || !/^[0-9a-f]{32}$/.test(info.session)) {
             bridgeState = "offline"
             documentsAvailable = false
-            access.resetGrants()
+            documentActions = false
+            web.identify(null)
+            resetAccess()
             reviewDraft = false
             if (updates.installing)
                 updates.unreachable()
@@ -253,6 +351,8 @@ Item {
         bridgeState = "ready"
         streamingAvailable = !info.demo && info.streaming === true
         documentsAvailable = !info.demo && info.documents === true
+        documentActions = documentsAvailable && info.documentActions === true
+        web.identify(info)
         if (!preparing)
             updates.identify(info, opening)
         if (!request && !cancelRequest && !updates.installing) {
@@ -269,6 +369,10 @@ Item {
                 }
                 history.activate(session, id, true)
             }
+        }
+        if (preparing && !wasOffline && submission && submission.web !== web.allowed) {
+            fail("Web access changed. Nothing sent. Review Web before retrying.")
+            return
         }
         if (preparing && !wasOffline && hadDocuments !== documentsAvailable && access.textEnabled) {
             fail("Document access changed. Review the settings before retrying.")
@@ -288,9 +392,11 @@ Item {
     function bridgeChanged() {
         updates.reset()
         history.reset()
+        web.identify(null)
         historySupported = false
         bridgeState = "changed"
         documentsAvailable = false
+        documentActions = false
         confirmClear = false
         attachView = false
         showUsage = false
@@ -299,10 +405,11 @@ Item {
     }
 
     function saveDraft() {
-        return {mode: mode, text: draft, ink: ink.saveDraft()}
+        return {mode: mode, text: draft, ink: ink.saveDraft(), needsSelection: needsSelection}
     }
 
     function loadDraft(saved) {
+        needsSelection = !!(saved && saved.needsSelection)
         keyboard.reset()
         ink.restoreDraft(saved ? saved.ink : null)
         if (saved) {
@@ -318,7 +425,7 @@ Item {
         const saved = otherDraft
         otherDraft = draft.length || hasInk ? saveDraft() : null
         attachView = false
-        access.resetGrants()
+        resetAccess()
         errorText = ""
         loadDraft(saved)
     }
@@ -332,7 +439,7 @@ Item {
     }
 
     function fail(message, disconnected = false) {
-        access.resetGrants()
+        resetAccess()
         timeout.stop()
         if (preparing || changed)
             cancelHealth()
@@ -353,6 +460,8 @@ Item {
                 updates.reset()
                 bridgeState = "offline"
                 documentsAvailable = false
+                documentActions = false
+                web.identify(null)
             }
             if (draft.length || hasInk || ink.writing)
                 otherDraft = saved
@@ -408,7 +517,7 @@ Item {
 
     function disarmView() {
         const hadView = attachView
-        access.resetGrants()
+        resetAccess()
         attachView = false
         if (preparing)
             fail(hadView ? "View changed. Nothing sent. Select Attach view again to include it." :
@@ -417,21 +526,37 @@ Item {
             pageContext.cancel()
     }
 
+    // Capture consent at the tap, not after asynchronous health/capture.
+    function permissions() {
+        return {web: web.allowed, view: attachView, text: access.textEnabled, selection: needsSelection,
+                library: access.library, images: access.images, crop: access.selectionImages}
+    }
+
+    function consentCurrent() {
+        return selectionReady && JSON.stringify(submission) === JSON.stringify(permissions())
+    }
+
     function send() {
         if (!canSend)
             return
         confirmClear = false
-        errorText = ""
+        errorText = actionNote = ""
         reviewDraft = false
+        submission = permissions()
         preparing = true
         checkHealth()
     }
 
     function prepareMessage(requestId) {
+        if (!consentCurrent()) {
+            fail("Document access changed. Nothing sent. Review your settings.")
+            return
+        }
         const current = ++attempt
-        const includeView = attachView
-        const grants = documentsAvailable && access.textEnabled ?
-                       {library: access.library, images: access.images} : null
+        const includeView = submission.view
+        const selected = submission.selection
+        const grants = documentsAvailable && submission.text ?
+                       {library: submission.library, images: selected ? submission.crop : submission.images, selection: selected} : null
         const user = {role: "user", text: draft}
         if (hasInk)
             user.ink = ink.snapshot()
@@ -442,6 +567,14 @@ Item {
                     return
                 if (error || (includeView && (!fields || !fields.pageImage))) {
                     fail(error || "Could not attach this view. Try again or deselect Attach view.")
+                    return
+                }
+                if (!consentCurrent() || (selected && (!fields || !fields.documents || !fields.context
+                        || !fields.context.page || !fields.context.viewport || !fields.documents.region
+                        || fields.documents.selection !== true || fields.documents.id !== documentId()
+                        || fields.documents.library !== false || fields.documents.images !== submission.crop
+                        || fields.pageImage))) {
+                    fail("Selection or document access changed. Nothing sent.")
                     return
                 }
                 // Strip UI-only markers. Previous views and document metadata
@@ -455,11 +588,15 @@ Item {
                 const body = {session: session, messages: history.concat([user])}
                 if (requestId)
                     body.requestId = requestId
+                if (submission.web)
+                    body.webSearch = true
                 if (fields && fields.context)
                     body.context = fields.context
-                if (fields && fields.documents)
+                if (fields && fields.documents) {
                     body.documents = fields.documents
-                else if (access.expanded) {
+                    if (documentActions)
+                        body.documents.sourcePages = true
+                } else if (access.expanded) {
                     fail("Saved document unavailable. Check document access and retry.")
                     return
                 }
@@ -474,17 +611,23 @@ Item {
 
     function post(current, body, user, includeView) {
         // Consume all grants when posting. A retry never reuses an image.
-        access.resetGrants()
+        resetAccess()
         attachView = false
         if (streamingAvailable)
             body.stream = true
         const payload = JSON.stringify(body)
         if (includeView)
             user.includedView = true // UI only; never part of the wire payload.
+        if (body.documents && body.documents.selection)
+            user.includedSelection = true
         const xhr = createRequest()
         tail = null
         turn = {
-            draft: saveDraft(), user: user, usingDocuments: !!body.documents,
+            draft: saveDraft(), user: user, usingDocuments: !!body.documents, webSearch: !!body.webSearch,
+            sourceDocumentKey: body.documents && body.documents.sourcePages ? body.documents.id : null,
+            sourcePage: body.context && body.context.page,
+            sourceCount: body.context && body.context.pages,
+            sourcePageKey: body.documents && body.documents.pageId,
             cancel: body.requestId ? {session: body.session, requestId: body.requestId} : null,
             display: messages.slice(2 - history.limit).concat([user, {role: "assistant", pending: true}]),
             streaming: streamingAvailable, cursor: 0, result: null,
@@ -542,6 +685,24 @@ Item {
         transcript.sawPartial = false
     }
 
+    function knownWebStatus(value) {
+        return value === "empty" || value === "unavailable"
+    }
+
+    function terminalReply(event, fields) {
+        if (typeof event.reply !== "string")
+            return false
+        let count = 1
+        if (Array.isArray(event.sources)) {
+            ++count
+            if (turn.sourceDocumentKey !== null && Array.isArray(event.sourcePages))
+                ++count
+        }
+        if (turn.webSearch && knownWebStatus(event.webStatus))
+            ++count
+        return fields === count // Keep the stream strict, including against mixed error/reply events.
+    }
+
     // Qt exposes the cumulative response while LOADING. Consume only complete
     // lines: even a UTF-8 character may straddle network reads. Update one
     // Text item per batch, not the entire transcript for every provider token.
@@ -573,8 +734,7 @@ Item {
                     next = ""
                     discardPreview(preview)
                     reading = true
-                } else if (typeof event.reply === "string"
-                           && (fields === 1 || (fields === 2 && Array.isArray(event.sources)))) {
+                } else if (terminalReply(event, fields)) {
                     state.result = event
                 } else if (fields === 2 && typeof event.error === "string" && Number.isInteger(event.status)
                            && event.status >= 400 && event.status < 600) {
@@ -602,6 +762,42 @@ Item {
             }
         }
         return !done || (state.cursor === text.length && !!state.result)
+    }
+
+    // Keep malformed or unnegotiated labels passive. Never parse a path,
+    // page number or URL from a source string or from the assistant's prose.
+    function addSources(reply, result) {
+        if ((!turn.usingDocuments && !turn.webSearch) || !Array.isArray(result.sources))
+            return
+        reply.sources = result.sources.slice(0, 6)
+            .filter(label => typeof label === "string" && label.trim())
+            .map(label => Array.from(label).slice(0, 180).join("").replace(/\s+/g, " "))
+        const id = turn.sourceDocumentKey
+        const pages = result.sourcePages
+        if (!id || id !== documentId() || !Array.isArray(pages) || pages.length !== result.sources.length
+                || pages.length !== reply.sources.length || !pages.every(n => Number.isInteger(n) && n >= 0 && n <= 32768)
+                || turn.sourceCount !== pageContext.document.pageCount
+                || (turn.sourcePageKey && turn.sourcePageKey !== pageContext.pageKey(turn.sourcePage)))
+            return
+        const keys = pages.map(n => n && (!turn.user.includedSelection || n === turn.sourcePage) ? pageContext.pageKey(n) : "")
+        if (keys.some(Boolean)) {
+            reply.sourceDocumentKey = id
+            reply.sourcePageKeys = keys
+            reply.sourcePages = pages.map((n, i) => keys[i] ? n : 0)
+        }
+    }
+
+    function openSource(message, index) {
+        if (penDown || !transcript.canJump || !messages.includes(message) || !Number.isInteger(index) || index < 0
+                || !message.sourcePages || index >= message.sourcePages.length || !message.sourcePageKeys
+                || !message.sourcePageKeys[index] || message.sourceDocumentKey !== documentId())
+            return
+        const page = message.sourcePages[index]
+        if (!Number.isInteger(page) || page < 1 || page > transcript.pageCount)
+            return
+        disarmView()
+        actionNote = pageContext.jumpToPage(page, message.sourceDocumentKey, message.sourcePageKeys[index]) ? "" :
+                     "Cannot open that source. The page may have changed."
     }
 
     readonly property string invalidReply: "Invalid response from the InkBot bridge. Please retry."
@@ -635,11 +831,9 @@ Item {
             return
         }
         const reply = {role: "assistant", text: result.reply}
-        if (turn.usingDocuments && Array.isArray(result.sources)) {
-            reply.sources = result.sources.slice(0, 6)
-                .filter(label => typeof label === "string" && label.trim())
-                .map(label => Array.from(label).slice(0, 180).join("").replace(/\s+/g, " "))
-        }
+        if (turn.webSearch && knownWebStatus(result.webStatus))
+            reply.webStatus = result.webStatus
+        addSources(reply, result)
         const user = turn.user
         messages = messages.concat([user, reply]).slice(-history.limit)
         const preview = turn.preview
@@ -664,15 +858,32 @@ Item {
             focus = false
             cancelHealth()
             history.hide()
+            web.hide()
             disarmView()
         }
     }
     onVisibleChanged: if (!visible) opened = false
-    onDraftChanged: if (!busy && !changed) errorText = ""
+    onDraftChanged: if (!busy && !changed) errorText = actionNote = ""
     Keys.onPressed: function(event) {
         if (!opened)
             return
         event.accepted = true
+        if (penDown)
+            return
+        if (pageContext.selecting) {
+            if (event.key === Qt.Key_Escape)
+                pageContext.clearSelection()
+            return
+        }
+        if (web.editing) {
+            if (event.key === Qt.Key_Escape && !event.isAutoRepeat && !web.pending)
+                web.hide()
+            return
+        }
+        if (access.choosing) {
+            access.quickKey(event)
+            return
+        }
         if (history.editing) {
             if (event.key === Qt.Key_Escape && !event.isAutoRepeat)
                 history.back()
@@ -756,8 +967,21 @@ Item {
         active: chat.opened
         onDocumentKeyChanged: chat.documentChanged()
         onDocumentSerialChanged: chat.documentChanged()
+        // Even a close or resize during the first stroke must not silently
+        // restore ordinary (wider) grants when the panel comes back.
+        onSelectionContactChanged: if (selectionContact && selecting) chat.needsSelection = true
+        onHasSelectionChanged: if (hasSelection) chat.needsSelection = true
+        onSelectionError: function(message) {
+            if (chat.preparing)
+                chat.fail(message)
+            else {
+                access.resetGrants()
+                chat.needsSelection = true
+                chat.actionNote = message
+            }
+        }
         onPageTextChanged: {
-            if (access.expanded && chat.preparing)
+            if ((access.expanded || chat.needsSelection) && chat.preparing)
                 chat.fail("Page changed. Check document access before retrying.")
             else
                 access.resetGrants()
@@ -797,6 +1021,8 @@ Item {
         // Keep the compact vertical padding on height-limited layouts.
         readonly property int margin: height < chat.em * 38 ? Math.round(chat.em * 0.7) : chat.em
         readonly property real innerWidth: width - margin * 2
+        // Leave room for the web disclosure and error messages in landscape.
+        readonly property int rowGap: chat.web.available && height < chat.em * 41 ? Math.round(chat.gap / 3) : chat.gap
 
         function boundedWidth(value) {
             return Math.max(minimumWidth, Math.min(maximumWidth, Math.round(value)))
@@ -806,7 +1032,7 @@ Item {
             if (!chat.opened)
                 return
             resizeHandle.cancelGesture()
-            if (chat.attachView || chat.preparing || access.expanded)
+            if (chat.attachView || chat.preparing || access.expanded || pageContext.selecting || chat.needsSelection)
                 chat.disarmView()
             pageContext.refresh()
         }
@@ -844,7 +1070,7 @@ Item {
             width: chatPanel.margin
             height: chatPanel.height
             visible: chat.composing && chatPanel.maximumWidth > chatPanel.minimumWidth
-            enabled: visible && !chat.preparing && !ink.writing
+            enabled: visible && !chat.preparing && !chat.penDown
             preventStealing: true
             cursorShape: Qt.SplitHCursor
             property real origin: 0
@@ -936,9 +1162,20 @@ Item {
             id: access
             anchors.fill: parent
             anchors.margins: chatPanel.margin
-            visible: editing || history.editing
+            visible: editing || choosing || history.editing || web.editing
+            canChangeWeb: chat.actionsAvailable && !chat.penDown
             em: chat.em
             assistant: chat.assistant
+            selectionOnly: chat.needsSelection
+            hasSelection: pageContext.hasSelection
+            subject: chat.actionSubject
+            onAddPrompt: function(action, language) { chat.addPrompt(action, language) }
+            onTextEnabledChanged: {
+                if (!textEnabled)
+                    pageContext.clearSelection()
+                if (chat.preparing)
+                    chat.fail("Document access changed. Nothing sent.")
+            }
             hasDocument: !!pageContext.documentId
             hasMessages: chat.messages.length > 0
             makeRequest: () => chat.createRequest()
@@ -1051,7 +1288,7 @@ Item {
                 available: !chat.busy && !chat.checking && !chat.changed
                 selected: updates.notice
                 text: updates.notice ? "Update\nv" + updates.info.latest : "Updates"
-                onClicked: {
+                onActivated: {
                     chat.confirmClear = false
                     chat.disarmView()
                     updates.editing = true
@@ -1067,7 +1304,7 @@ Item {
                 available: !chat.busy
                 selected: chat.confirmClear
                 text: chat.confirmClear ? "Clear?" : "New chat"
-                onClicked: {
+                onActivated: {
                     if (chat.confirmClear || (chat.history.available && !chat.changed))
                         chat.newChat()
                     else
@@ -1089,7 +1326,10 @@ Item {
                 readonly property string text: pageContext.label
                 readonly property int size: Math.round(chat.em * 0.8)
                 anchors.bottom: parent.bottom
-                width: parent.width - viewButton.width - chat.gap
+                anchors.left: circleButton.right
+                anchors.leftMargin: chat.gap
+                anchors.right: viewButton.left
+                anchors.rightMargin: chat.gap
                 height: chat.buttonHeight
                 Text {
                     id: pageName
@@ -1128,9 +1368,30 @@ Item {
                     color: "#555555"
                 }
             }
-            KeyButton {
+            InkAction {
+                id: circleButton
+                objectName: "circle"
+                anchors.bottom: parent.bottom
+                anchors.left: parent.left
+                width: Math.round(chat.em * 4.5)
+                height: chat.buttonHeight
+                text: pageContext.selecting ? "Cancel" : pageContext.hasSelection ? "Redraw" : "Circle"
+                selected: pageContext.selecting
+                available: chat.actionsAvailable
+                onActivated: chat.circle()
+            }
+            InkAction {
+                objectName: "clearSelection"
+                anchors.fill: viewButton
+                text: "Clear selection"
+                visible: chat.needsSelection
+                available: chat.actionsAvailable && !pageContext.selecting
+                onActivated: chat.clearSelection()
+            }
+            InkAction {
                 id: viewButton
                 objectName: "attachView"
+                visible: !chat.needsSelection
                 anchors.bottom: parent.bottom
                 anchors.right: parent.right
                 width: Math.round(chat.em * 7)
@@ -1138,15 +1399,16 @@ Item {
                 text: chat.attachView ? "Remove view" :
                       pageContext.rendererSupported ? "Attach view" : "View\nunavailable"
                 selected: chat.attachView
-                enabled: !chat.busy && !chat.changed && (pageContext.canCapture || chat.attachView)
-                onClicked: chat.attachView = !chat.attachView
+                available: !chat.busy && !chat.changed && !chat.needsSelection && !pageContext.selecting
+                           && (pageContext.canCapture || chat.attachView)
+                onActivated: chat.attachView = !chat.attachView
             }
         }
         Rectangle {
             id: divider
             visible: chat.composing
             x: chatPanel.margin
-            y: header.y + header.height + chat.gap
+            y: header.y + header.height + chatPanel.rowGap
             width: chatPanel.innerWidth
             height: Math.max(1, Math.round(chat.em * 0.05))
             color: "#888888"
@@ -1155,7 +1417,7 @@ Item {
             id: providerRow
             visible: chat.composing
             x: chatPanel.margin
-            y: divider.y + divider.height + chat.gap
+            y: divider.y + divider.height + chatPanel.rowGap
             width: chatPanel.innerWidth
             height: usageButton.height + (usageUrl.visible ? chat.gap + usageUrl.height : 0)
             Text {
@@ -1186,7 +1448,7 @@ Item {
                 selected: !!chat.history.error
                 text: !chat.history.available ? "Not saved" : chat.history.pending ? "History…" :
                       chat.history.error ? "History !" : chat.history.remember ? "History: On" : "History: Off"
-                onClicked: chat.showHistory(false)
+                onActivated: chat.showHistory(false)
             }
             KeyButton {
                 id: usageButton
@@ -1215,50 +1477,117 @@ Item {
         }
         Item {
             id: accessBar
-            visible: chat.composing && chat.documentsAvailable
+            visible: chat.composing
             x: chatPanel.margin
-            y: providerRow.y + providerRow.height + chat.gap
+            y: providerRow.y + providerRow.height + chatPanel.rowGap
             width: chatPanel.innerWidth
             height: chat.buttonHeight
             InkAction {
                 id: accessButton
                 objectName: "documentAccess"
-                text: "Document access"
-                width: Math.round(chat.em * 9.5)
+                visible: chat.documentsAvailable && !pageContext.selecting
+                text: chat.needsSelection ? "Selection access" : "Document access"
+                width: Math.round(chat.em * 8.8)
                 height: parent.height
-                available: !chat.busy && !chat.checking
+                available: chat.actionsAvailable
                 selected: access.expanded
-                onClicked: access.editing = true
+                onActivated: {
+                    chat.actionNote = ""
+                    access.editing = true
+                }
+            }
+            InkAction {
+                id: quickButton
+                objectName: "quickActions"
+                text: "Quick actions"
+                visible: !pageContext.selecting
+                anchors.right: parent.right
+                width: Math.round(chat.em * 7.1)
+                height: parent.height
+                available: chat.actionsAvailable && chat.selectionReady
+                onActivated: {
+                    chat.confirmClear = false
+                    chat.actionNote = ""
+                    access.choosing = true
+                }
             }
             Text {
                 objectName: "documentAccessSummary"
-                anchors.left: accessButton.right
-                anchors.leftMargin: chat.gap
-                anchors.right: parent.right
+                anchors.left: accessButton.visible ? accessButton.right : parent.left
+                anchors.leftMargin: accessButton.visible ? chat.gap : 0
+                anchors.right: quickButton.visible ? quickButton.left : parent.right
+                anchors.rightMargin: quickButton.visible ? chat.gap : 0
                 height: parent.height
-                text: access.summary
+                text: pageContext.selecting ? "Circle on the left. The whole bounding box will be selected, including the corners." :
+                      chat.documentsAvailable ? access.summary : "Start with a prompt for text or ink."
                 textFormat: Text.PlainText
                 verticalAlignment: Text.AlignVCenter
                 wrapMode: Text.WordWrap
-                font.pixelSize: Math.round(chat.em * 0.78)
-                font.weight: access.expanded ? Font.DemiBold : Font.Normal
+                font.pixelSize: Math.round(chat.em * 0.8)
+                font.weight: access.expanded || pageContext.selecting ? Font.DemiBold : Font.Normal
+                fontSizeMode: Text.Fit
+                minimumPixelSize: Math.round(chat.em * 0.6)
+            }
+        }
+        Item {
+            id: webRow
+            visible: chat.composing && chat.web.available
+            x: chatPanel.margin
+            y: accessBar.y + accessBar.height + chatPanel.rowGap
+            width: chatPanel.innerWidth
+            height: chat.buttonHeight
+            InkAction {
+                id: webButton
+                objectName: "webButton"
+                width: Math.round(chat.em * 5.4)
+                height: parent.height
+                available: chat.actionsAvailable && !pageContext.selecting
+                selected: chat.web.allowed
+                text: chat.web.allowed ? "Web: On" : "Web: Off"
+                onActivated: {
+                    chat.confirmClear = false
+                    chat.web.editing = true
+                }
+            }
+            Text {
+                objectName: "webDisclosure"
+                anchors.left: webButton.right
+                anchors.leftMargin: chat.gap
+                anchors.right: parent.right
+                height: parent.height
+                text: chat.web.unconfirmed ? chat.web.warning : chat.web.allowed ? chat.web.disclosure :
+                      "No DuckDuckGo searches. Tap Web to change this setting."
+                textFormat: Text.PlainText
+                verticalAlignment: Text.AlignVCenter
+                wrapMode: Text.WordWrap
+                font.pixelSize: Math.round(chat.em * 0.82)
+                fontSizeMode: Text.Fit
+                minimumPixelSize: Math.round(chat.em * 0.63)
             }
         }
         Transcript {
             id: transcript
             visible: chat.composing
+            canJump: chat.actionsAvailable && chat.composing && !chat.needsSelection
+                     && !pageContext.selecting && pageContext.canJump
+            documentKey: pageContext.documentId
+            pageCount: pageContext.info.pages || 0
+            onSourceTapped: function(row, index) { chat.openSource(transcript.messages[row], index) }
             onFollowingChanged: if (!following) chat.tail = null
             x: chatPanel.margin
-            y: accessBar.y + (accessBar.visible ? accessBar.height + chat.gap : 0)
+            y: webRow.y + (webRow.visible ? webRow.height + chatPanel.rowGap : 0)
             width: chatPanel.innerWidth
             height: Math.max(0, feedback.y - y - chat.gap)
             em: chat.em
             messages: chat.turn ? chat.turn.display : chat.tail ? chat.tail.display : chat.messages
             partial: chat.tail ? chat.tail.text : chat.partial
+            tailWebStatus: chat.tail && chat.messages.length ? (chat.messages[chat.messages.length - 1].webStatus || "") : ""
             assistant: chat.assistant
             heading: chat.provider === "demo" ? "Try the offline demo" :
                      chat.provider ? "Chat with " + chat.assistant : "Start a conversation"
-            hint: chat.documentsAvailable ?
+            hint: pageContext.selecting ? "Draw one loop around the passage or diagram. This won’t mark your page." :
+                  chat.needsSelection ? "Only the outlined area of the saved page is available for this question." :
+                  chat.documentsAvailable ?
                       "Choose Document access to control saved text, library search and scanned or handwritten pages." :
                       "The title, page and position are sent when available. " +
                       (pageContext.rendererSupported ? "Attach view includes a picture of the exposed page for one message." :
@@ -1279,7 +1608,9 @@ Item {
                 font.pixelSize: Math.round(chat.em * 0.84)
                 font.weight: Font.DemiBold
                 wrapMode: Text.Wrap
-                maximumLineCount: 3
+                // In a short landscape with the usage URL and ink pad open,
+                // keep errors below the grants, never over the Web control.
+                maximumLineCount: Math.max(1, Math.min(3, Math.floor((actions.y - transcript.y - chat.gap) / (1.15 * font.pixelSize))))
                 elide: Text.ElideRight
                 visible: text.length > 0
                 textFormat: Text.PlainText
@@ -1288,13 +1619,18 @@ Item {
                       chat.preparing ? (chat.checking ? "Checking InkBot…" : "Preparing message…") :
                       chat.history.pending ? (chat.history.action === "load" ? "Loading local history…" : "Saving local history…") :
                       chat.cancelRequest ? "Stopping…" :
-                      chat.readingDocuments ? "Reading documents…" :
+                      chat.readingDocuments ? (chat.turn && chat.turn.webSearch ? "Checking sources…" : "Reading documents…") :
                       chat.partial ? chat.assistant + " is replying…" :
                       chat.busy ? "Waiting for " + chat.assistant + "…" :
                       chat.reviewDraft && (chat.hasText || chat.hasInk) ?
                           (chat.attachView ? "Review your draft and attachment" : "Review your draft") +
                           " before sending to " + chat.assistant + "." :
+                      chat.actionNote ? chat.actionNote :
                       chat.errorText ? chat.errorText + (chat.attachView ? "\nRetry captures the current view once." : "") :
+                      chat.needsSelection && !pageContext.selecting ?
+                          (!pageContext.hasSelection ? "Circle again or clear the selection to use normal access." :
+                           access.selectionImages ? "Box only · one saved image allowed, without preview." :
+                           "Box only · for scans or ink, allow a crop in Selection access.") :
                       chat.history.error ? "History unavailable. Chat stays in memory. Tap History for options." :
                       ink.full ? "Ink pad full. Undo a stroke or send what’s here." :
                       chat.otherDraft ? "Another draft saved." : ""
@@ -1308,7 +1644,7 @@ Item {
                 width: Math.round(chat.em * 7.5)
                 height: chat.buttonHeight
                 text: "Other draft"
-                onClicked: chat.swapDrafts()
+                onActivated: chat.swapDrafts()
             }
         }
         Row {
@@ -1319,29 +1655,32 @@ Item {
             height: chat.buttonHeight
             spacing: Math.round(chat.gap * 0.6)
             readonly property real unit: (chatPanel.innerWidth - spacing * 3) / 4
-            KeyButton {
+            InkAction {
                 objectName: "typeMode"
+                available: true
                 width: actions.unit
                 height: actions.height
                 text: chat.hasText && chat.mode !== "type" ? "Type +" : "Type"
                 selected: chat.mode === "type"
-                onClicked: { chat.mode = "type"; chat.forceActiveFocus() }
+                onActivated: { chat.mode = "type"; chat.forceActiveFocus() }
             }
-            KeyButton {
+            InkAction {
                 objectName: "inkMode"
+                available: true
                 width: actions.unit
                 height: actions.height
                 text: chat.hasInk && chat.mode !== "ink" ? "Ink +" : "Ink"
                 selected: chat.mode === "ink"
-                onClicked: chat.mode = "ink"
+                onActivated: chat.mode = "ink"
             }
-            KeyButton {
+            InkAction {
                 objectName: "readMode"
+                available: true
                 width: actions.unit
                 height: actions.height
                 text: "Read"
                 selected: chat.mode === "read"
-                onClicked: chat.mode = "read"
+                onActivated: chat.mode = "read"
             }
             Item {
                 width: actions.unit
@@ -1357,7 +1696,7 @@ Item {
                           chat.attachView && !pageContext.allowQtGrab ? "Review" : "Send"
                     available: chat.sendAvailable
                     selected: true
-                    onClicked: chat.send()
+                    onActivated: chat.send()
                 }
                 KeyButton {
                     objectName: "stop"
@@ -1403,7 +1742,7 @@ Item {
                     height: chat.buttonHeight
                     text: "Undo"
                     available: chat.hasInk
-                    onClicked: ink.undo()
+                    onActivated: ink.undo()
                 }
                 InkAction {
                     id: clearButton
@@ -1413,7 +1752,7 @@ Item {
                     height: chat.buttonHeight
                     text: "Clear"
                     available: chat.hasInk
-                    onClicked: ink.clear()
+                    onActivated: ink.clear()
                 }
                 InkPad {
                     id: ink

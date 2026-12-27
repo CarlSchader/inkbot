@@ -1,0 +1,229 @@
+//go:build linux && integration
+
+package main
+
+import (
+	"bytes"
+	"context"
+	"encoding/base64"
+	"encoding/json"
+	"fmt"
+	"image/png"
+	"io"
+	"net"
+	"net/http"
+	"os"
+	"os/exec"
+	"strings"
+	"sync/atomic"
+	"testing"
+	"time"
+)
+
+// The selected stroke runs horizontally through the middle. A taller stroke
+// is on the very same visible page, but outside the user's loop.
+func actionCropOK(content json.RawMessage) bool {
+	var parts []struct {
+		Image struct{ URL string } `json:"image_url"`
+	}
+	if json.Unmarshal(content, &parts) != nil || len(parts) != 2 {
+		return false
+	}
+	data, err := base64.StdEncoding.DecodeString(strings.TrimPrefix(parts[1].Image.URL, pagePrefix))
+	if err != nil {
+		return false
+	}
+	img, err := png.Decode(bytes.NewReader(data))
+	if err != nil {
+		return false
+	}
+	w, h := img.Bounds().Dx(), img.Bounds().Dy()
+	left, right := false, false
+	for y := 0; y < h; y++ {
+		for x := 0; x < w; x++ {
+			if r, _, _, _ := img.At(x, y).RGBA(); r < 0x8000 {
+				if y < h*2/5 || y > h*3/5 {
+					return false
+				}
+				left, right = left || x < w/3, right || x > w*2/3
+			}
+		}
+	}
+	return left && right
+}
+
+// Exercise the custom provider's JSON tool call and SSE follow-up paths.
+func actionCall(name, args string) *http.Response {
+	return testPlanResponse(200, fmt.Sprintf(`{"choices":[{"finish_reason":"tool_calls","message":{"tool_calls":[{"type":"function","id":"probe","function":{"name":%q,"arguments":%q}}]}}]}`, name, args))
+}
+
+func actionReply(text string) *http.Response {
+	chunk := fmt.Sprintf(`{"choices":[{"delta":{"content":%q}}]}`, text)
+	return testPlanResponse(200, responsesData(chunk)+completionStop+completionDone)
+}
+
+func TestActionsPanel(t *testing.T) {
+	t.Run("selection", testSelectionPanel)
+	t.Run("web", testWebPanel)
+}
+
+func testSelectionPanel(t *testing.T) {
+	var calls atomic.Int32
+	b := streamBridge(t, "custom", func(r *http.Request) (*http.Response, error) {
+		data, err := io.ReadAll(r.Body)
+		var request struct {
+			Stream   bool
+			Messages []struct {
+				Role    string
+				Content json.RawMessage
+			}
+		}
+		if err != nil || json.Unmarshal(data, &request) != nil || !request.Stream || historyLeak.Match(data) ||
+			bytes.Contains(data, []byte("sourcePages")) || !bytes.Contains(data, []byte("EDITED_ACTION")) {
+			t.Error("expected edited prompt without local identifiers or citation metadata")
+			return testPlanResponse(400, ""), nil
+		}
+		m, wire := request.Messages, string(data)
+		images := strings.Count(wire, pagePrefix)
+		switch calls.Add(1) {
+		case 1:
+			if len(m) != 2 || images != 0 || !strings.Contains(wire, "read_document") || strings.Contains(wire, "search_documents") {
+				t.Error("expected a scoped read tool and no unsolicited attachment")
+			}
+			return actionCall("read_document", savedRead), nil
+		case 2:
+			if len(m) != 5 || m[3].Role != "tool" || m[4].Role != "user" || images != 1 || !actionCropOK(m[4].Content) {
+				t.Error("tool response did not contain only the selected handwriting")
+			}
+		case 3:
+			if len(m) != 4 || string(m[2].Content) != `"Selected stroke"` || !bytes.Contains(m[3].Content, []byte("FOLLOW_UP")) ||
+				images != 0 || strings.Contains(wire, `"image"`) || strings.Contains(wire, "Stencil · page") {
+				t.Error("follow-up lost the reply or replayed the image, grant or citation")
+			}
+		default:
+			t.Error("unexpected model call")
+		}
+		return actionReply("Selected stroke"), nil
+	})
+	b.completions.profile.Tools = true
+	threadBridge(t, threadDir(t), b) // private HOME, no tablet profile
+	defer b.history.close()
+	root, id := b.libraryRoot(), fixtureUUID(1)
+	pages := []string{fixtureUUID(2), fixtureUUID(3)}
+	docMetadata(t, root, id, "", "Stencil", "DocumentType")
+	docWrite(t, root, id+".content", []byte(fmt.Sprintf(`{"fileType":"notebook","pages":[%q,%q]}`, pages[0], pages[1])))
+	docWrite(t, root, id+"/"+pages[1]+".rm", v6Join([]byte(sceneHeader),
+		v6Block(13, 1, v6Sub(1, v6ID(1, 2), v6ID(2, -11)), v6Sub(5, v6Word(1404), v6Word(1872))),
+		v6Node(-1, 1), v6Group(-1, -11, -13, 1),
+		v6Line(2, -11, 80, 15, 0, -552, 280, -302, 280),  // view x=150..400
+		v6Line(2, -11, 81, 15, 0, -182, 180, -182, 380))) // view x=520
+
+	chats := runActionsPanel(t, b, "selection", id, pages)
+	saved := loadThread(t, b, id).Messages
+	if chats != 2 || calls.Load() != 3 || len(saved) != 4 || saved[0].Ink != nil || saved[1].Text != "Selected stroke" {
+		t.Fatal("expected two explicit submissions, one tool follow-up and text-only history")
+	}
+}
+
+func actionHome(t *testing.T) string {
+	t.Helper()
+	home := t.TempDir()
+	if err := os.Chmod(home, 0700); err != nil {
+		t.Fatal(err)
+	}
+	return home
+}
+
+// Start without a saved library. Only the private preference survives a
+// fresh bridge/session and a fresh Qt process. Neither transport uses DNS.
+func testWebPanel(t *testing.T) {
+	t.Setenv("HOME", actionHome(t))
+	var calls, searches atomic.Int32
+	model := func(r *http.Request) (*http.Response, error) {
+		data, err := io.ReadAll(r.Body)
+		wire := string(data)
+		n := calls.Add(1)
+		if err != nil || historyLeak.Match(data) || strings.Contains(wire, `"name":"read_document"`) ||
+			strings.Contains(wire, `"name":"search_web"`) != (n <= 2) ||
+			strings.Contains(wire, "WEB_REQUEST") != (n <= 3) ||
+			strings.Contains(wire, "CANOPY_RESULT") != (n == 2) || strings.Contains(wire, "forest canopy") != (n == 2) ||
+			strings.Contains(wire, "canopy.example.org") != (n == 2) {
+			t.Errorf("call %d: unexpected tools, missing context or replayed search data", n)
+		}
+		switch n {
+		case 1:
+			return actionCall("search_web", `{"query":"forest canopy"}`), nil
+		case 3:
+			if !strings.Contains(wire, "AFTER_TOGGLE") {
+				t.Error("missing follow-up after turning web search off")
+			}
+		case 4:
+			if !strings.Contains(wire, "NEW_BRIDGE") {
+				t.Error("expected a new session after restart")
+			}
+		}
+		return actionReply("Forest answer"), nil
+	}
+	for _, phase := range []string{"on", "off"} {
+		b := streamBridge(t, "custom", model)
+		b.session = randomHex(16)
+		b.completions.profile.Tools = true
+		b.search = func(_ context.Context, query string) ([]webResult, error) {
+			if searches.Add(1) != 1 || calls.Load() != 1 || query != "forest canopy" {
+				t.Error("unexpected search or extra context in query")
+			}
+			return []webResult{{Title: "Leaves", URL: "https://canopy.example.org/", Snippet: "CANOPY_RESULT"}}, nil
+		}
+		chats := runActionsPanel(t, b, phase, "", nil)
+		if phase == "on" && chats != 2 || phase == "off" && chats != 1 {
+			t.Fatalf("unexpected number of prompts with web %s: %d", phase, chats)
+		}
+	}
+	if calls.Load() != 4 || searches.Load() != 1 {
+		t.Fatal("expected one authorized search across three questions")
+	}
+}
+
+// Bind before opening Qt. The per-process nonce is checked before the
+// overlay sends anything, even if this file is accidentally run standalone.
+func runActionsPanel(t *testing.T, b *bridge, phase, id string, pages []string) int32 {
+	t.Helper()
+	var chats atomic.Int32
+	ln, err := net.Listen("tcp4", listenAddr)
+	if err != nil {
+		t.Fatal(err)
+	}
+	nonce := "actions-" + randomHex(16)
+	srv := &http.Server{ReadHeaderTimeout: 3 * time.Second, Handler: http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		switch r.URL.Path {
+		case "/fixture":
+			w.Header().Set("Cache-Control", "no-store")
+			writeJSON(w, 200, map[string]any{"token": nonce, "phase": phase, "id": id, "pages": pages, "chats": chats.Load()})
+			return
+		case "/v1/chat":
+			chats.Add(1)
+		}
+		b.ServeHTTP(w, r)
+	})}
+	go srv.Serve(ln)
+	defer srv.Close()
+	runner := os.Getenv("QMLTESTRUNNER")
+	if runner == "" {
+		runner = "qmltestrunner"
+	}
+	ctx, cancel := context.WithTimeout(context.Background(), 25*time.Second)
+	defer cancel()
+	cmd := exec.CommandContext(ctx, runner, "-input", "../../tests/tst_actions.qml", "-file-selector", nonce)
+	home := actionHome(t)
+	cmd.Env = []string{"HOME=" + home, "TMPDIR=" + home, "XDG_RUNTIME_DIR=" + home,
+		"LC_ALL=C.UTF-8", "QT_QPA_PLATFORM=offscreen", "QT_QUICK_BACKEND=software"}
+	for _, key := range []string{"PATH", "QML_IMPORT_PATH", "QML2_IMPORT_PATH", "QT_PLUGIN_PATH", "FONTCONFIG_FILE"} {
+		if value, ok := os.LookupEnv(key); ok {
+			cmd.Env = append(cmd.Env, key+"="+value)
+		}
+	}
+	if out, err := cmd.CombinedOutput(); err != nil {
+		t.Fatalf("actions UI: %v: %s", err, strings.ReplaceAll(string(out), b.session, "fixture"))
+	}
+	return chats.Load()
+}
