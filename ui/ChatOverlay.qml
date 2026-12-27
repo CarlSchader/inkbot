@@ -11,6 +11,9 @@ Item {
     property var messages: []
     property string errorText: ""
     property bool attachView: false
+    property int draftRevision: 0
+    onAttachViewChanged: ++draftRevision
+    onModeChanged: ++draftRevision
     property bool confirmClear: false
     property bool preparing: false
     property var request: null
@@ -84,11 +87,8 @@ Item {
         signal activated()
         enabled: available && !chat.penDown
         visuallyEnabled: available && !!parent && parent.enabled
-        // A held tap can outlive a second contact, even after being disabled.
-        property bool interrupted: false
-        onPressedChanged: if (pressed) interrupted = false
-        onEnabledChanged: if (!enabled && pressed) interrupted = true
-        onClicked: if (visible && enabled && !interrupted) activated()
+        pressScope: () => chat.inputScope()
+        onClicked: if (visible && enabled) activated()
     }
 
     // Reserve room for provider, permissions and a multi-line error in landscape.
@@ -242,7 +242,10 @@ Item {
 
     function documentChanged() {
         const key = currentKey()
-        if (!initialized || key === conversationKey)
+        if (!initialized)
+            return
+        ++access.grantRevision // Even a replacement view of the same book ends a held tap.
+        if (key === conversationKey)
             return
         conversationKey = key
         // Do this synchronously even when the tab is hidden. Neither a late
@@ -526,9 +529,23 @@ Item {
             pageContext.cancel()
     }
 
-    // Capture consent at the tap, not after asynchronous health/capture.
+    // A reorder can change the native page without changing the displayed
+    // number. Resample at press, release and after async health/capture;
+    // keep the local identity out of the payload and completed history.
+    function pageIdentity() {
+        const view = pageContext.sceneView
+        const page = view && Number.isInteger(view.page) ? view.page + 1 : 0
+        return [currentKey(), pageContext.documentSerial, page, pageContext.pageKey(page),
+                pageContext.document ? pageContext.document.pageCount : 0].join(":")
+    }
+
+    function inputScope() {
+        return [session, pageIdentity(), access.grantRevision, draftRevision].join(":")
+    }
+
     function permissions() {
-        return {web: web.allowed, view: attachView, text: access.textEnabled, selection: needsSelection,
+        return {target: pageIdentity(), revision: access.grantRevision,
+                web: web.allowed, view: attachView, text: access.textEnabled, selection: needsSelection,
                 library: access.library, images: access.images, crop: access.selectionImages}
     }
 
@@ -549,7 +566,7 @@ Item {
 
     function prepareMessage(requestId) {
         if (!consentCurrent()) {
-            fail("Document access changed. Nothing sent. Review your settings.")
+            fail("Page or document access changed. Nothing sent. Review your settings.")
             return
         }
         const current = ++attempt
@@ -863,7 +880,10 @@ Item {
         }
     }
     onVisibleChanged: if (!visible) opened = false
-    onDraftChanged: if (!busy && !changed) errorText = actionNote = ""
+    onDraftChanged: {
+        ++draftRevision
+        if (!busy && !changed) errorText = actionNote = ""
+    }
     Keys.onPressed: function(event) {
         if (!opened)
             return
@@ -965,8 +985,12 @@ Item {
         allowQtGrab: !!chat.parent && chat.parent.rmAllowQtGrab === true
         panel: chatPanel
         active: chat.opened
+        readonly property string observedPageKey: pageKey(info.page)
+        onObservedPageKeyChanged: if (chat.initialized) access.resetGrants()
         onDocumentKeyChanged: chat.documentChanged()
         onDocumentSerialChanged: chat.documentChanged()
+        onViewportTextChanged: ++chat.draftRevision
+        onViewPreviewChanged: ++chat.draftRevision
         // Even a close or resize during the first stroke must not silently
         // restore ordinary (wider) grants when the panel comes back.
         onSelectionContactChanged: if (selectionContact && selecting) chat.needsSelection = true
@@ -1032,6 +1056,7 @@ Item {
             if (!chat.opened)
                 return
             resizeHandle.cancelGesture()
+            ++access.grantRevision
             if (chat.attachView || chat.preparing || access.expanded || pageContext.selecting || chat.needsSelection)
                 chat.disarmView()
             pageContext.refresh()
@@ -1164,6 +1189,7 @@ Item {
             anchors.margins: chatPanel.margin
             visible: editing || choosing || history.editing || web.editing
             canChangeWeb: chat.actionsAvailable && !chat.penDown
+            readScope: () => chat.inputScope()
             em: chat.em
             assistant: chat.assistant
             selectionOnly: chat.needsSelection
@@ -1246,6 +1272,7 @@ Item {
             }
             KeyButton {
                 objectName: "confirmView"
+                pressScope: () => chat.inputScope()
                 text: "Send once"
                 selected: true
                 enabled: chat.reviewingView && preview.status === Image.Ready

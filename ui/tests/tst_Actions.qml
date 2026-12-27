@@ -103,6 +103,14 @@ Item {
                    && p.y + item.height <= host.height + 1, name + " off screen")
             mouseClick(item)
         }
+        function hold(name) {
+            const button = control(name)
+            waitForRendering(chat, 50)
+            const finger = touchEvent(button)
+            finger.press(0).commit()
+            verify(button.pressed, name)
+            return finger
+        }
         function selectBox() {
             tap("circle")
             verify(page.selecting && !chat.canSend && !control("attachView").enabled)
@@ -120,6 +128,112 @@ Item {
             tap("selectionImages")
             tap("accessDone")
             verify(access.selectionImages)
+        }
+
+        function test_contactAcrossBooks_data() {
+            return ["savedText", "savedImages", "searchLibrary", "selectionImages", "webOn", "webOff"]
+                .map(tag => ({tag: tag}))
+        }
+        function test_contactAcrossBooks(row) {
+            const web = row.tag.startsWith("web")
+            const allowed = row.tag === "webOff"
+            health({webSearch: allowed})
+            if (row.tag === "selectionImages") selectBox()
+            tap(web ? "webButton" : "documentAccess")
+            if (row.tag === "savedText") tap("savedText") // Begin with access off.
+            const finger = hold(web ? "webToggle" : row.tag)
+            paper.document = {id: second, visibleName: "Notes", pageCount: 2, idForPage: i => paper.ids[i]}
+            verify(!chat.web.editing && !access.editing)
+            if (row.tag === "selectionImages") selectBox()
+            tap(web ? "webButton" : "documentAccess") // Reopen the same control under the finger.
+            finger.release(0).commit()
+            verify(!chat.sent.length && !access.expanded && chat.web.allowed === allowed)
+            compare(access.textEnabled, row.tag !== "savedText")
+            if (!access.textEnabled) compare(access.summary, "Saved text off")
+            tap(web ? "webBack" : "accessDone")
+            chat.draft = "Fresh question"
+            const request = post({webSearch: allowed})
+            const docs = JSON.parse(request.body).documents
+            if (access.textEnabled) verify(!docs.images && !docs.library)
+            else verify(!docs)
+            request.reply({reply: "Done"})
+        }
+
+        function test_heldPermission_data() {
+            return ["done", "page", "library", "reverted", "disabled", "provider"].map(tag => ({tag: tag}))
+        }
+        function test_heldPermission(row) {
+            health()
+            tap("documentAccess")
+            const finger = hold("savedImages")
+            switch (row.tag) {
+            case "done": tap("accessDone"); break
+            case "page": paper.page = 1; break
+            case "library": tap("searchLibrary"); break
+            case "reverted": tap("searchLibrary"); tap("searchLibrary"); break
+            case "disabled": tap("savedText"); tap("savedText"); break
+            case "provider": chat.checkHealth(); health({session: "b".repeat(32)}); break
+            }
+            finger.release(0).commit()
+            compare(access.library, row.tag === "library")
+            verify(!access.images && !chat.sent.length)
+        }
+
+        function test_heldSend_data() {
+            return ["stable", "page", "pageId", "edit", "view", "pageBack", "editBack", "close"].map(tag => ({tag: tag}))
+        }
+        function test_heldSend(row) {
+            health()
+            chat.draft = "Original"
+            const finger = hold("send")
+            switch (row.tag) {
+            case "page": paper.page = 1; break
+            case "pageId": paper.ids = [second, first]; break
+            case "edit": keyClick(Qt.Key_Q); break
+            case "view": tap("attachView"); break
+            case "pageBack": paper.page = 1; paper.page = 0; break
+            case "editBack": chat.draft = "Changed"; chat.draft = "Original"; break
+            case "close": chat.opened = false; chat.opened = true; health(); break
+            }
+            finger.release(0).commit()
+            if (row.tag === "stable") {
+                health()
+                take("/v1/chat").reply({reply: "OK"})
+            } else {
+                verify(chat.canSend && !chat.sent.length && !chat.preparing)
+            }
+        }
+
+        function test_healthTarget_data() {
+            return ["page", "pageId", "image"].map(tag => ({tag: tag}))
+        }
+        function test_healthTarget(row) {
+            health()
+            chat.draft = "Keep"
+            if (row.tag === "image") {
+                tap("documentAccess")
+                tap("savedImages")
+                tap("accessDone")
+            }
+            chat.send()
+            if (row.tag === "page") paper.page = 1
+            else paper.ids = [second, first]
+            health()
+            verify(!chat.sent.length && !access.expanded && !chat.busy)
+            compare(chat.draft, "Keep")
+        }
+
+        function test_heldStop() {
+            health()
+            chat.draft = "One"
+            const firstRequest = post()
+            const finger = hold("stop")
+            firstRequest.reply({reply: "Done"})
+            chat.draft = "Two"
+            const next = post()
+            finger.release(0).commit()
+            verify(!next.aborted && chat.request === next)
+            next.reply({reply: "Done"})
         }
 
         function test_askOnce_data() { return [{tag: "text"}, {tag: "image"}] }

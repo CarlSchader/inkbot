@@ -26,14 +26,20 @@ Item {
     readonly property bool expanded: library || images || selectionImages
     readonly property int gap: Math.round(em * 0.5)
     readonly property int buttonHeight: Math.round(em * 2.25)
-    readonly property string summary: !textEnabled ? "Off · no tools" :
+    readonly property string summary: !textEnabled ? "Saved text off" :
         selectionOnly ? (!hasSelection ? "Circle again" : selectionImages ? "Box + image · once" : "Box · text only") :
         library && images ? "Library + image · once" :
         library ? "Library text · once" :
         images ? "Document + image · once" :
         hasDocument ? "This document’s text" : "File unavailable"
 
+    // A held grant belongs to the scope shown on press, even if a second
+    // gesture changes that scope and changes it back before release.
+    property int grantRevision: 0
+    property var readScope: null
+
     function resetGrants() {
+        ++grantRevision
         library = false
         images = false
         selectionImages = false
@@ -41,14 +47,26 @@ Item {
         choosing = false
     }
 
-    onTextEnabledChanged: if (!textEnabled) {
-        library = false
-        images = false
-        selectionImages = false
+    onEditingChanged: ++grantRevision
+    onImagesChanged: ++grantRevision
+    onSelectionImagesChanged: ++grantRevision
+    onSelectionOnlyChanged: ++grantRevision
+    onTextEnabledChanged: {
+        ++grantRevision
+        if (!textEnabled) {
+            library = false
+            images = false
+            selectionImages = false
+        }
     }
-    onHasSelectionChanged: if (!hasSelection) selectionImages = false
-    // Never silently widen a previous image grant to the whole library.
-    onLibraryChanged: images = false
+    onHasSelectionChanged: {
+        ++grantRevision
+        if (!hasSelection) selectionImages = false
+    }
+    onLibraryChanged: {
+        ++grantRevision
+        images = false // A wider scope always needs a fresh image grant.
+    }
 
     Text {
         visible: access.editing
@@ -91,6 +109,7 @@ Item {
             }
             KeyButton {
                 objectName: "savedText"
+                pressScope: access.readScope
                 width: parent.width
                 height: access.buttonHeight
                 text: access.textEnabled ? "Saved text: On" : "Saved text: Off"
@@ -114,6 +133,7 @@ Item {
             }
             KeyButton {
                 objectName: "selectionImages"
+                pressScope: access.readScope
                 visible: access.selectionOnly
                 width: parent.width
                 height: access.buttonHeight
@@ -131,6 +151,7 @@ Item {
             }
             KeyButton {
                 objectName: "searchLibrary"
+                pressScope: access.readScope
                 visible: !access.selectionOnly
                 width: parent.width
                 height: access.buttonHeight
@@ -148,6 +169,7 @@ Item {
             }
             KeyButton {
                 objectName: "savedImages"
+                pressScope: access.readScope
                 visible: !access.selectionOnly
                 width: parent.width
                 height: access.buttonHeight
@@ -181,6 +203,9 @@ Item {
         property bool keepOff: false
         property bool unconfirmed: false
         property bool requestedOn: false
+        onSessionChanged: ++access.grantRevision
+        onEditingChanged: ++access.grantRevision
+        onAllowedChanged: ++access.grantRevision
         property var request: null
         readonly property bool available: !!session
         readonly property bool pending: request !== null
@@ -303,6 +328,7 @@ Item {
             }
             KeyButton {
                 objectName: "webToggle"
+                pressScope: access.readScope
                 width: parent.width
                 height: access.buttonHeight
                 text: webPanel.pending ? "Saving…" :
@@ -323,6 +349,7 @@ Item {
             }
             KeyButton {
                 objectName: "webKeepOff"
+                pressScope: access.readScope
                 visible: webPanel.unconfirmed && webPanel.requestedOn && !webPanel.pending
                 width: parent.width
                 height: access.buttonHeight

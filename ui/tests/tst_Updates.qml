@@ -284,6 +284,26 @@ Item {
             verify(chat.canSend)
         }
 
+        function test_replacedTicket_data() { return [{tag: "updateSaved"}, {tag: "updateInstall"}] }
+        function test_replacedTicket(row) {
+            offer()
+            download().reply(200, state("ready"))
+            const install = row.tag === "updateInstall"
+            if (install) tap("updateSaved")
+            const button = control(row.tag)
+            waitForRendering(chat, 70)
+            const finger = touchEvent(button)
+            finger.press(0).commit()
+            verify(button.pressed)
+            tap("updateCancel")
+            take("cancel").reply(200, state("available"))
+            download().reply(200, state("ready", {ticket: "c".repeat(32)}))
+            if (install) tap("updateSaved")
+            finger.release(0).commit()
+            verify(panel.ready && !panel.installing && !chat.requests.length)
+            compare(panel.saved, install)
+        }
+
         function test_cancelAndClose() {
             offer()
             download().reply(200, state("downloading"))
