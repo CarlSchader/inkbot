@@ -1,6 +1,6 @@
 # Paper Pro emulator smoke test
 
-This is an optional firmware-level check for InkBot developers. For a quick check without firmware, use the [desktop preview](../../docs/manual.md#try-it-on-a-computer) or `make integration` instead. This workflow is separate from installation on a tablet.
+This is an optional firmware-level check for InkBot developers. For a quick check without firmware, use the [desktop preview](../../docs/manual.md#try-it-on-a-computer) or `make integration` instead. This workflow is separate from installation on a tablet. To record a private, repeatable PDF demonstration instead of running these tests, see [Recording a take](record/README.md).
 
 ## Scope and inputs
 
@@ -16,9 +16,9 @@ Only use firmware you are entitled to run. InkBot does not ship reMarkable softw
 
 ## Host and isolation
 
-Use a **disposable ARM64 Linux host**, not a tablet. The reference host is NixOS on AArch64 with 4 KiB pages and rootless Podman 6.2.1. Allow 8 GiB free on the workspace filesystem. Podman needs `pasta` for the build and support for container resource limits. Install Go 1.22+, Make, Bash, `curl`, `jq`, GNU `cpio`, `gzip`, GNU tar and coreutils (including `sha256sum`), `awk` and `ps`. Node 24, `debugfs` and the shim compiler run in containers.
+Use a **disposable ARM64 Linux host**, not a tablet. The reference host is NixOS on AArch64 with 4 KiB pages and rootless Podman 6.2.1. Allow 8 GiB free on the workspace filesystem. Podman needs `pasta` for the build and support for container resource limits. Install Go 1.22+, Zig 0.16.0 (for `make package`), Make, Bash, `curl`, `jq`, GNU `cpio`, `gzip`, GNU tar and coreutils (including `sha256sum`), `awk` and `ps`. Node 24, `debugfs` and the shim compiler run in containers.
 
-Setup downloads pinned sources, firmware, container images and compiler dependencies. The runner uses separate Podman storage under the workspace and disposable `/home` and `/data` volumes. The emulator runs without an external network. The Node driver shares its network namespace; no host ports or SSH login are needed. Never supply a key, account, personal notebook or real device. Don't run with `sudo`, publish ports or enable privileged mode.
+Setup downloads pinned sources, firmware, container images and compiler dependencies. The runner uses separate Podman storage under the workspace and disposable `/home` and `/data` volumes. The emulator runs without an external network. The Node driver shares its network namespace; no host ports or SSH login are needed. Never supply a key, account, personal notebook or real device to the emulator. The optional recording workflow keeps its own InkBot profile on a trusted workstation outside these containers. Don't run with `sudo`, publish ports or enable privileged mode.
 
 ### Reusing a verified firmware download
 

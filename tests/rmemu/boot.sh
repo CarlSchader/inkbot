@@ -41,5 +41,10 @@ fi
 mkdir -p /opt/rmemu/root/sys/devices/soc0
 printf 'reMarkable Ferrari\n' > /opt/rmemu/root/sys/devices/soc0/machine
 ./inkbot-bundle/inkbot.sh install
+if [ -d /opt/rmemu/fixture ]; then
+    library=/home/root/.local/share/remarkable/xochitl
+    mkdir -p "$library"
+    cp /opt/rmemu/fixture/* "$library/"
+fi
 rm /opt/rmemu/root/sys/devices/soc0/machine
 exec env LD_PRELOAD="$preload" /usr/bin/xochitl --system >/tmp/inkbot-xochitl.log 2>&1

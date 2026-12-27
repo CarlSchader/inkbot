@@ -3,7 +3,7 @@
 set -euo pipefail
 umask 077
 die() { echo "rmemu: $*" >&2; exit 1; }
-usage() { die 'usage: run.sh {start DIR ARCHIVE [--rm-shot] | observer DIR TEST_BINARY | stock DIR | smoke DIR [ARGS...] | stop DIR}'; }
+usage() { die 'usage: run.sh {start DIR ARCHIVE [--rm-shot | --record] | record DIR | observer DIR TEST_BINARY | stock DIR | smoke DIR [ARGS...] | stop DIR}'; }
 (( $# >= 2 )) || usage
 cmd=$1
 work=$(realpath -e "$2")
@@ -13,7 +13,7 @@ src=$(cd "$(dirname "$0")" && pwd -P)
 [[ -d $work && -O $work && $(stat -c %a "$work") == 700 && $work != *:* ]] || die 'use a fresh private mktemp -d directory'
 state=$work/.inkbot-rmemu
 if [[ $cmd == start ]]; then
-    [[ ( $# == 1 || ( $# == 2 && $2 == --rm-shot ) ) && -f $1 ]] || usage
+    [[ ( $# == 1 || ( $# == 2 && ( $2 == --rm-shot || $2 == --record ) ) ) && -f $1 ]] || usage
     mkdir "$work/evidence"
     mkdir "$state"
     printf '%s\n' "$state" > "$state/owner"
@@ -94,15 +94,15 @@ prepare() {
     cp -R "$state/rmemu/docker/root" "$opt/"
     cp "$src/boot.sh" "$state/xovi.tar.gz" "$opt/"
     cp "$1" "$opt/inkbot.tar.gz"
-    local -a view=()
-    if [[ ${2-} == --rm-shot ]]; then
+    if [[ ${2-} == --record ]]; then
+        bash "$src/record/seed.sh" "$opt/fixture"
+    elif [[ ${2-} == --rm-shot ]]; then
         fetch https://github.com/rmitchellscott/rm-shot/releases/download/v1.2.0/rm-shot-aarch64.so \
             opt/rmemu/rm-shot-aarch64.so 1526fb4a0582c26801afc2861eeafd651286ef0f23bbdb372700dd025f66f786
         # The static Go bridge cannot see a preload shim. Use only a fake
         # model file on a read-only mount, not the host's real devices.
         mkdir -p "$state/fixture/soc0"
         printf 'reMarkable Ferrari\n' > "$state/fixture/soc0/machine"
-        view=(--tmpfs '/run:rw,nosuid,nodev,noexec,size=64m,mode=755' -v "$state/fixture:/sys/devices:ro")
     fi
     # Reuse the pinned MIT entrypoint. No dropbear; don't retry the optional
     # marker-docking service if the kernel lacks its alarm clock support.
@@ -110,6 +110,13 @@ prepare() {
          /^supervise xochitl / {print "exec /bin/sh /opt/rmemu/boot.sh"; exit} {print}' \
          "$state/rmemu/docker/entrypoint.sh" > "$opt/entrypoint.sh"
     chmod -R u+rwX,go+rX "$opt"
+}
+
+launch() {
+    local -a view=()
+    if [[ -f $state/opt/rmemu/rm-shot-aarch64.so ]]; then
+        view=(--tmpfs '/run:rw,nosuid,nodev,noexec,size=64m,mode=755' -v "$state/fixture:/sys/devices:ro")
+    fi
     # The firmware expects separate partitions. Use private, anonymous
     # Podman volumes, never host /home, /data or an existing named volume.
     p create --name "$name" --network=none --hostname=imx8mm-ferrari "${limited[@]}" \
@@ -117,6 +124,13 @@ prepare() {
         --env LD_PRELOAD=/opt/rmemu/rmemu-shim.so --log-driver=k8s-file \
         --log-opt path="$state/emulator.log" --log-opt max-size=8m "$firmware" \
         /bin/sh /opt/rmemu/entrypoint.sh > "$state/cid"
+    if [[ $cmd == record ]]; then
+        # A failed copy, boot or readiness check must not strand this take.
+        # Use the ID returned by our own create, never a name or previous ID.
+        record_cid=$(<"$state/cid")
+        [[ $record_cid =~ ^[0-9a-f]{64}$ ]] || die 'invalid recording container ID'
+        trap 'p rm -fv "$record_cid" >/dev/null' EXIT
+    fi
     p cp "$state/opt" "$name:/opt"
     p start "$name" >/dev/null
     echo 'Waiting for XOVI to build its firmware hashtable (~60s)…'
@@ -177,11 +191,34 @@ SH
         }
         throw Error("expected InkBot demo bridge unavailable");' "$cmd" "$mode"
 }
-if [[ $cmd != start && $cmd != stop ]]; then
+isolated() {
     [[ $(p inspect --format '{{.Id}} {{.State.Status}} {{.HostConfig.NetworkMode}}' "$name") == "$(<"$state/cid") running none" ]] || die 'emulator stopped or isolation changed'
+}
+if [[ $cmd != start && $cmd != stop && $cmd != record ]]; then
+    [[ ! -d $state/opt/rmemu/fixture ]] || die 'use a separate workspace for smoke tests'
+    isolated
 fi
 case $cmd in
-    start) prepare "$@"; bridge /home/root/inkbot/inkbot -demo ;;
+    start)
+        prepare "$@"
+        if [[ -d $state/opt/rmemu/fixture ]]; then
+            echo 'Recording workspace ready. Each take boots a fresh Paper Pro.'
+        else
+            launch
+            bridge /home/root/inkbot/inkbot -demo
+        fi ;;
+    record)
+        [[ $# == 0 && -d $state/opt/rmemu/fixture ]] || die 'start with --record first'
+        exec 9>"$state/record.lock"
+        flock -n 9 || die 'recording already in progress'
+        if p container exists "$name"; then die 'interrupted take; stop the workspace first'; fi
+        digest=$(sha256sum < "$state/opt/rmemu/fixture/"*.pdf)
+        # Keep the pinned build, never chat history, ink or first-run UI state.
+        # Only this client's private stdin/stdout connect to the recording host.
+        launch </dev/null >&2
+        isolated
+        client -i -v "$state/rmemu/host:/rmemu/host:ro" -v "$src/record:/record:ro" \
+            "$node" node /record/device.mjs "${digest%% *}" ;;
     observer)
         [[ $# == 1 && -f $1 ]] || usage
         p cp "$1" "$name:/tmp/inkbot-observer.next"
@@ -193,6 +230,10 @@ case $cmd in
         client -v "$state/rmemu/host:/rmemu/host:ro" -v "$state/smoke.mjs:/work/smoke.mjs:ro" \
             -v "$work/evidence:/evidence" "$node" node /work/smoke.mjs /rmemu /evidence "$@" ;;
     stop)
+        if [[ -d $state/opt/rmemu/fixture ]]; then
+            exec 9>"$state/record.lock"
+            flock -n 9 || die 'recording in progress'
+        fi
         if p container exists "$name"; then
             [[ $(p inspect --format '{{.Id}}' "$name") == "$(<"$state/cid")" ]] || die 'unexpected container ID'
             p rm -fv "$name"

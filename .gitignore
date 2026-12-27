@@ -5,3 +5,7 @@
 .env
 .env.*
 *.env
+
+# Private Paper Pro emulator captures
+.inkbot-take-*/
+*.mp4
