@@ -4,6 +4,7 @@ import QtQuick 2.15
 // The faint paper rules and hint are never part of the submitted strokes.
 Item {
     id: pad
+    objectName: preview ? "inkPreview" : "inkSurface"
     property var preview: null
     property var strokes: []
     property int pointCount: 0
@@ -116,7 +117,8 @@ Item {
                 ctx.clearRect(0, 0, width, height)
             }
             ctx.setTransform(width / pad.inkWidth, 0, 0, height / pad.inkHeight, 0, 0)
-            ctx.lineWidth = 5
+            // Keep small transcript previews and isolated dots legible.
+            ctx.lineWidth = Math.max(5, 2 * pad.inkWidth / width)
             ctx.lineJoin = "round"
             ctx.lineCap = "round"
             // Draw only the new segments during writing, not the whole page.
@@ -125,7 +127,7 @@ Item {
                 const start = i === lastStroke ? Math.max(0, lastPoint - 1) : 0
                 ctx.beginPath()
                 if (line.length === 1) {
-                    ctx.arc(line[0][0], line[0][1], 3, 0, Math.PI * 2)
+                    ctx.arc(line[0][0], line[0][1], ctx.lineWidth * 0.6, 0, Math.PI * 2)
                     ctx.fill()
                 } else {
                     ctx.moveTo(line[start][0], line[start][1])
@@ -139,14 +141,15 @@ Item {
         }
     }
 
-    // Take an exclusive grab immediately, including single-pixel dots and
-    // strokes which later cross the edge. Accept Marker, touch and mouse.
-    TapHandler {
+    // xochitl delivers Marker positions as mouse events. Keep the grab
+    // through release even if the pen crosses the edge of the pad.
+    MouseArea {
         id: pen
+        anchors.fill: parent
         enabled: !pad.preview
-        gesturePolicy: TapHandler.ReleaseWithinBounds
-        grabPermissions: PointerHandler.TakeOverForbidden
-        onPressedChanged: pad.addPoint(point.position, pressed)
-        onPointChanged: if (pressed) pad.addPoint(point.position, false)
+        preventStealing: true
+        onPressed: function(mouse) { pad.addPoint(mouse, true) }
+        onPositionChanged: function(mouse) { if (pressed) pad.addPoint(mouse, false) }
+        onReleased: function(mouse) { pad.addPoint(mouse, false) }
     }
 }

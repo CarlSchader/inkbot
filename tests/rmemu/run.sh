@@ -1,0 +1,195 @@
+#!/usr/bin/env bash
+# Disposable arm64 Paper Pro. No SSH, host port mappings, or persistent volumes.
+set -euo pipefail
+umask 077
+die() { echo "rmemu: $*" >&2; exit 1; }
+usage() { die 'usage: run.sh {start DIR ARCHIVE | observer DIR TEST_BINARY | stock DIR | smoke DIR [ARGS...] | stop DIR}'; }
+(( $# >= 2 )) || usage
+cmd=$1
+work=$(realpath -e "$2")
+shift 2
+src=$(cd "$(dirname "$0")" && pwd -P)
+[[ $(uname -sm) == 'Linux aarch64' && $EUID != 0 ]] || die 'use rootless Podman on arm64 Linux'
+[[ -d $work && -O $work && $(stat -c %a "$work") == 700 && $work != *:* ]] || die 'use a fresh private mktemp -d directory'
+state=$work/.inkbot-rmemu
+if [[ $cmd == start ]]; then
+    [[ $# == 1 && -f $1 ]] || usage
+    mkdir "$work/evidence"
+    mkdir "$state"
+    printf '%s\n' "$state" > "$state/owner"
+    mkdir "$state"/{config,cache,data,run,tmp}
+fi
+[[ -d $state && ! -L $state && -O $state && -f $state/owner && ! -L $state/owner && $(<"$state/owner") == "$state" ]] || die 'not an InkBot workspace'
+for dir in store run config cache data tmp; do
+    [[ ! -L $state/$dir ]] || die 'unexpected symlink in Podman workspace'
+done
+
+# Use a separate local Podman store and pause process, even on a host which
+# already runs containers. Never start an API service or mount the host socket.
+unset CONTAINER_HOST CONTAINER_CONNECTION DOCKER_HOST REGISTRY_AUTH_FILE
+export HOME=$state XDG_CONFIG_HOME=$state/config XDG_CACHE_HOME=$state/cache
+export XDG_DATA_HOME=$state/data XDG_RUNTIME_DIR=$state/run TMPDIR=$state/tmp
+p() {
+    podman --root "$state/store" --runroot "$state/run/storage" --storage-driver=vfs \
+        --cgroup-manager=cgroupfs --events-backend=file "$@"
+}
+[[ $(p info --format '{{.Host.Security.Rootless}} {{.Store.GraphRoot}}') == "true $state/store" ]] || die 'expected an isolated rootless store'
+name=inkbot-rmemu
+node=docker.io/library/node@sha256:d113b57989a96e3d0815c7ac54fd3f86d3e65abfb60bba336fd39f9a7db1a31c
+ubuntu=docker.io/library/ubuntu@sha256:90aa95dc2dc1c90f4757324b71c82f19bcafc69e46b22ac44fa3aeef7541a563
+firmware=localhost/inkbot-ferrari:3.27.1.0
+builder=localhost/inkbot-rmemu-builder:local
+limited=(--security-opt=no-new-privileges --cpus=3 --memory=3g --pids-limit=384 --ulimit core=0:0)
+
+fetch() {
+    local url=$1 dst=$state/$2 sha=$3
+    curl -q --proto '=https' --proto-redir '=https' -fsSL --max-time 300 "$url" -o "$dst.part" || return 1
+    printf '%s  %s\n' "$sha" "$dst.part" | sha256sum -c --status || die "checksum mismatch: $2"
+    mv "$dst.part" "$dst"
+}
+
+prepare() {
+    echo 'Fetching pinned rmemu, XOVI and Paper Pro OS 3.27.1.0 for private testing.'
+    fetch https://codeload.github.com/aetherino/rmemu/tar.gz/bdab98106472e1aceab31d633b2dbc18607dd586 \
+        src.tar.gz ff2b3e98f137aabe80a8e8ad27c109b02d54ddd181ce3e4eec52697f5c11da75
+    fetch https://github.com/asivery/rm-xovi-extensions/releases/download/v19-23052026/xovi-aarch64.tar.gz \
+        xovi.tar.gz 32d64d1262ddc984e3235c7d0340a398fe6d5b3efa6a979865f5977b32630d27
+    fetch https://raw.githubusercontent.com/Jayy001/codexctl/590b11077887b3da11253d3bf8fb85aa42d35281/data/version-ids.json \
+        index.json 8dcec656d58c50f90bffeac782af4240c901bc00dc2233e7c0c1fdd21a4b481e
+    local swu sha mirror
+    read -r swu sha < <(jq -r '.remarkablepp["3.27.1.0"] | @tsv' "$state/index.json")
+    while read -r mirror; do
+        if fetch "${mirror/REPLACE_ID/$swu}" firmware.swu "$sha"; then break; fi
+    done < <(jq -r '.["external-provider-urls"][] | select(contains("REPLACE_ID"))' "$state/index.json")
+    [[ -f $state/firmware.swu ]] || die 'no firmware mirror succeeded'
+    mkdir "$state"/{rmemu,payload,build,opt}
+    tar -xzf "$state/src.tar.gz" -C "$state/rmemu" --strip-components=1
+    cpio -i --quiet --to-stdout "${swu%.swu}.ext4.verity.gz" < "$state/firmware.swu" | gzip -dc > "$state/payload/rootfs.ext4"
+    # Only the public upstream compiler stage needs package downloads. Give
+    # it just the two source directories, never firmware or test inputs.
+    p pull -q "$node" >/dev/null
+    p pull -q "$ubuntu" >/dev/null
+    p tag "$ubuntu" docker.io/library/ubuntu:24.04
+    cp -R "$state/rmemu/"{shim,daemon} "$state/build/"
+    p build --jobs=1 --network=pasta --target=build --pull=never --layers=false -t "$builder" \
+        -f "$state/rmemu/docker/Dockerfile" "$state/build" > "$state/build.log" 2>&1
+    p run --rm --network=none "${limited[@]}" -v "$state/payload:/fw:ro" "$ubuntu" sh -ec '
+        mkdir /out
+        debugfs -R "rdump / /out" /fw/rootfs.ext4 >/tmp/debug.log 2>&1
+        test -x /out/usr/bin/xochitl
+        tar -C /out --numeric-owner -cf - .
+    ' | p import --arch=arm64 --os=linux - "$firmware" >/dev/null
+
+    local opt=$state/opt/rmemu f
+    mkdir "$opt"
+    p create --name extract --network=none "$builder" /bin/true >/dev/null
+    for f in rmemud rmemu-shim.so rmemu-pkcs11.so; do p cp "extract:/$f" "$opt/$f"; done
+    p rm extract >/dev/null
+    cp -R "$state/rmemu/docker/root" "$opt/"
+    cp "$src/boot.sh" "$state/xovi.tar.gz" "$opt/"
+    cp "$1" "$opt/inkbot.tar.gz"
+    # Reuse the pinned MIT entrypoint. No dropbear; don't retry the optional
+    # marker-docking service if the kernel lacks its alarm clock support.
+    awk '/^dropbear / {next} /^supervise marker-manager / {sub(/^supervise marker-manager /, "")}
+         /^supervise xochitl / {print "exec /bin/sh /opt/rmemu/boot.sh"; exit} {print}' \
+         "$state/rmemu/docker/entrypoint.sh" > "$opt/entrypoint.sh"
+    chmod -R u+rwX,go+rX "$opt"
+    # The firmware expects separate partitions. Use private, anonymous
+    # Podman volumes, never host /home, /data or an existing named volume.
+    p create --name "$name" --network=none --hostname=imx8mm-ferrari "${limited[@]}" \
+        --volume /home --volume /data \
+        --env LD_PRELOAD=/opt/rmemu/rmemu-shim.so --log-driver=k8s-file \
+        --log-opt path="$state/emulator.log" --log-opt max-size=8m "$firmware" \
+        /bin/sh /opt/rmemu/entrypoint.sh > "$state/cid"
+    p cp "$state/opt" "$name:/opt"
+    p start "$name" >/dev/null
+    echo 'Waiting for XOVI to build its firmware hashtable (~60s)…'
+    # shellcheck disable=SC2016 # The bounded loop runs on the emulated tablet.
+    p exec "$name" sh -ec '
+        for i in $(seq 1 130); do
+            if test -L /home/root/xovi/exthome/qt-resource-rebuilder/inkbot.qmd &&
+               grep -Fq "Loading file inkbot.qmd" /tmp/inkbot-xochitl.log 2>/dev/null &&
+               pidof xochitl >/dev/null; then exit 0; fi
+            sleep 1
+        done
+        exit 1' || die "xochitl or XOVI not ready; check $state/emulator.log privately, then stop the run"
+    client -v "$state/rmemu/host:/rmemu/host:ro" "$node" node --input-type=module -e '
+        import { Device } from "/rmemu/host/device.mjs";
+        const d = new Device();
+        await d.waitIdle(1200, 15000, 4500);
+        if (!d.connected || !d.frames) throw Error("no rmemu display frames after XOVI startup");
+        process.exit(0);'
+}
+
+# Node sees only rmemu's loopback namespace, not the host network.
+client() {
+    p run --rm --network="container:$name" --cap-drop=all "${limited[@]}" "$@"
+}
+bridge() {
+    p exec -i "$name" sh -eu <<'SH'
+if [ -s /run/inkbot.pid ]; then
+    read -r pid < /run/inkbot.pid
+    case "$(readlink /proc/"$pid"/exe)" in
+        /home/root/inkbot/inkbot|/tmp/inkbot-observer) kill "$pid" ;;
+        *) exit 1 ;;
+    esac
+    for i in $(seq 1 30); do
+        if ! kill -0 "$pid" 2>/dev/null; then break; fi
+        sleep 0.1
+    done
+    if kill -0 "$pid" 2>/dev/null; then exit 1; fi
+fi
+SH
+    if [[ $cmd == observer ]]; then
+        p exec "$name" mv /tmp/inkbot-observer.next /tmp/inkbot-observer
+    fi
+    p exec -d "$name" sh -c 'echo $$ > /run/inkbot.pid; exec "$@"' sh "$@" >/dev/null
+    client "$node" node --input-type=module -e '
+        import { setTimeout as delay } from "node:timers/promises";
+        const get = path => fetch("http://127.0.0.1:47831/" + path, {signal: AbortSignal.timeout(1000)});
+        for (let i = 0; i < 12; i++) {
+            const h = await get("health").then(r => r.json()).catch(() => null);
+            if (h?.ok && h.demo) {
+                const test = await get("test/observations");
+                if (test.status === (process.argv[1] === "observer" ? 200 : 404)) {
+                    console.log("Offline demo ready"); process.exit(0);
+                }
+            }
+            await delay(200);
+        }
+        throw Error("expected InkBot demo bridge unavailable");' "$cmd"
+}
+if [[ $cmd != start && $cmd != stop ]]; then
+    [[ $(p inspect --format '{{.Id}} {{.State.Status}} {{.HostConfig.NetworkMode}}' "$name") == "$(<"$state/cid") running none" ]] || die 'emulator stopped or isolation changed'
+fi
+case $cmd in
+    start) prepare "$1"; bridge /home/root/inkbot/inkbot -demo ;;
+    observer)
+        [[ $# == 1 && -f $1 ]] || usage
+        p cp "$1" "$name:/tmp/inkbot-observer.next"
+        bridge env INKBOT_RMEMU=1 /tmp/inkbot-observer '-test.run=^TestRmemuObserver$' -test.timeout=0 ;;
+    stock) bridge /home/root/inkbot/inkbot -demo ;;
+    smoke)
+        [[ -d $work/evidence && ! -L $work/evidence ]] || die 'invalid evidence path'
+        cp "$src/smoke.mjs" "$state/smoke.mjs"
+        client -v "$state/rmemu/host:/rmemu/host:ro" -v "$state/smoke.mjs:/work/smoke.mjs:ro" \
+            -v "$work/evidence:/evidence" "$node" node /work/smoke.mjs /rmemu /evidence "$@" ;;
+    stop)
+        if p container exists "$name"; then
+            [[ $(p inspect --format '{{.Id}}' "$name") == "$(<"$state/cid")" ]] || die 'unexpected container ID'
+            p rm -fv "$name"
+        fi
+        if p container exists extract; then p rm -f extract; fi
+        [[ -z $(p ps -aq) ]] || die 'another command is still active in the test workspace'
+        # VFS layers contain subordinate UIDs; remove only this private store
+        # from its own user namespace. Never run a system-wide Podman reset.
+        ns=$(p unshare readlink /proc/self/ns/user)
+        p unshare rm -rf -- "$state/store"
+        if [[ -e $state/run/libpod/tmp/pause.pid ]]; then
+            pid=$(<"$state/run/libpod/tmp/pause.pid")
+            if [[ $pid =~ ^[0-9]+$ && $(ps -p "$pid" -o comm=) == 'podman pause' &&
+                  $(readlink "/proc/$pid/ns/user") == "$ns" ]]; then kill -TERM "$pid"; fi
+        fi
+        rm -rf -- "$state" ;;
+    *) usage ;;
+esac

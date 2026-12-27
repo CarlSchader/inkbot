@@ -183,6 +183,8 @@ Item {
     PageContext {
         id: pageContext
         sceneView: chat.parent && chat.parent.rmSceneView ? chat.parent.rmSceneView : null
+        // Only the desktop preview and tests opt into native Qt captures.
+        allowQtGrab: !!chat.parent && chat.parent.rmAllowQtGrab === true
         panel: chatPanel
         active: chat.opened
         onDocumentKeyChanged: chat.disarmView()
@@ -333,9 +335,10 @@ Item {
                 anchors.right: parent.right
                 width: Math.round(chat.em * 7)
                 height: chat.buttonHeight
-                text: chat.attachView ? "Send view once" : "Attach view"
+                text: !pageContext.rendererSupported ? "View\nunavailable" :
+                      chat.attachView ? "Send view once" : "Attach view"
                 selected: chat.attachView
-                enabled: !chat.busy && (pageContext.canCapture || chat.attachView)
+                enabled: pageContext.rendererSupported && !chat.busy && (pageContext.canCapture || chat.attachView)
                 onClicked: chat.attachView = !chat.attachView
             }
         }
@@ -354,7 +357,9 @@ Item {
             height: Math.max(0, status.y - y - chat.gap)
             em: chat.em
             messages: chat.messages
-            hint: "The title, page and position are sent when available. Attach view includes a picture of the exposed page for one message."
+            hint: "The title, page and position are sent when available. " +
+                  (pageContext.rendererSupported ? "Attach view includes a picture of the exposed page for one message." :
+                                                   "Page images are unavailable here. Use Ink to share a sketch.")
         }
         Text {
             id: status

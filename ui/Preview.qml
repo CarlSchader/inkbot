@@ -49,6 +49,7 @@ Window {
     Loader {
         anchors.fill: parent
         readonly property var rmSceneView: notebook
+        readonly property bool rmAllowQtGrab: true
         source: "ChatOverlay.qml"
     }
 }

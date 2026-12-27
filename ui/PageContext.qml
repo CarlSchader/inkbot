@@ -8,6 +8,17 @@ Item {
     property Item panel
     property bool active: false
 
+    // Only the desktop preview and tests opt in. xochitl exposes grabToImage
+    // but creating a Qt Quick layer can terminate the process before any JS
+    // exception or callback. Never probe it on a tablet, even in software mode.
+    property bool allowQtGrab: false
+    readonly property bool rendererSupported: allowQtGrab && supportsLayers(GraphicsInfo.api)
+    function supportsLayers(api) {
+        return Number.isInteger(api) && (api === GraphicsInfo.Software || api === GraphicsInfo.OpenGL
+                || api === GraphicsInfo.Vulkan || api === GraphicsInfo.Metal
+                || api === GraphicsInfo.Direct3D11 || api === GraphicsInfo.Direct3D12)
+    }
+
     readonly property var document: sceneView ? sceneView.document || null : null
     property int documentSerial: 0
     onDocumentChanged: ++documentSerial
@@ -127,7 +138,8 @@ Item {
         } catch (e) {
             // Firmware without a usable coordinate mapping: keep known metadata.
         }
-        const capture = active && doc && info.page && info.viewport && typeof view.grabToImage === "function"
+        const capture = active && rendererSupported && doc && info.page && info.viewport
+                        && typeof view.grabToImage === "function"
         return {context: info, capture: !!capture, rect: rect, view: view, doc: doc, key: documentKey}
     }
 
@@ -168,6 +180,10 @@ Item {
         const job = snapshot()
         if (!includeImage) {
             callback(Object.keys(job.context).length ? {context: job.context} : {}, "")
+            return
+        }
+        if (!rendererSupported) {
+            callback(null, "View capture unavailable. Turn off Attach view and retry.")
             return
         }
         if (pending || !job.capture) {
@@ -263,7 +279,8 @@ Item {
                     owner.finish(job, null, "Page image too large. Zoom in or turn off Attach view.")
                     return
                 }
-                owner.finish(job, {context: job.context, pageImage: png}, "")
+                if (owner.stillCurrent(job))
+                    owner.finish(job, {context: job.context, pageImage: png}, "")
             }
         }
     }

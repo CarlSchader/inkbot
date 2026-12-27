@@ -33,6 +33,7 @@ Item {
         Loader {
             id: loader
             property var rmSceneView: scene
+            readonly property bool rmAllowQtGrab: true
             active: false
             anchors.fill: parent
             source: "../ui/ChatOverlay.qml"
@@ -225,11 +226,16 @@ Item {
             tap("key_Space")
             tap("key_q")
             tap("key_Back")
+            // Page switches relabel the same targets; a new frame isn't guaranteed.
+            const firstKey = control("key_q")
+            const switchKey = control("key_123")
             tap("key_123")
-            verify(waitForRendering(page)) // the new rows must be laid out before tapping
+            tryCompare(firstKey, "text", "1")
+            tryCompare(switchKey, "text", "ABC")
             tap("key_1")
             tap("key_ABC")
-            verify(waitForRendering(page))
+            tryCompare(firstKey, "text", "q")
+            tryCompare(switchKey, "text", "123")
             compare(chat.draft, "Q 1")
             tap("inkMode")
             const pad = control("inkSurface")

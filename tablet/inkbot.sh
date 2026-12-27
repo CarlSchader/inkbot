@@ -18,7 +18,8 @@ exists() { [ -e "$1" ] || [ -L "$1" ]; }
 regular() { [ -f "$1" ] && [ ! -L "$1" ]; }
 owned_link() { [ -L "$1" ] && [ "$(readlink "$1")" = "$2" ]; }
 require_free() { if exists "$1"; then die "refusing to overwrite $1; remove the previous installation first"; fi; }
-hex() { od -An -v -tx1 | tr -d '[:space:]'; }
+# The tablet's BusyBox lacks head -c and od -A/-t, but ships hexdump.
+hex() { hexdump -v -e '1/1 "%02x"' "$@"; }
 
 check_xovi() {
     [ -x /usr/bin/xochitl ] && [ -r /sys/devices/soc0/machine ] || die 'expected a reMarkable tablet'
@@ -34,7 +35,7 @@ check_xovi() {
     # QMLDiff loads hashes before evaluating VERSION. Include the header's
     # big-endian byte count so e.g. 3.29.0.12 cannot match 3.29.0.120.
     record=$(printf '%08x' "${#version}")$(printf '%s' "$version" | hex)
-    head -c 128 "$qrr/hashtab" | hex | grep -Fq "$record" ||
+    hex -n 128 "$qrr/hashtab" | grep -Fq "$record" ||
         die 'stale hashtab; run /home/root/xovi/rebuild_hashtable'
     tr '\000' '\n' < "$qrr/hashtab" | grep -Fq '/qml/device/view/documentview/DocumentView.qml' ||
         die 'document hook not found; check firmware and rebuild the hashtable'

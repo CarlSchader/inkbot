@@ -43,6 +43,18 @@ Item {
         }
     }
 
+    // Simulate a DeviceSceneView that exposes the native method despite not
+    // supporting layers. A call is a failure even if its return is ignored.
+    Item {
+        id: tablet
+        anchors.fill: view
+        property var document: view.document
+        property int page: view.page
+        property int attempts: 0
+        function viewToScene(p) { return view.viewToScene(p) }
+        function grabToImage(callback) { ++attempts; return false }
+    }
+
     Item {
         id: host
         width: 640; height: 480
@@ -81,7 +93,16 @@ Item {
             failure = error
             calls++
         }
+        function initTestCase() {
+            // A tablet or an older Loader that omits the flag is safe by default.
+            compare(context.allowQtGrab, false)
+            compare(context.rendererSupported, false)
+            verify(!context.supportsLayers(GraphicsInfo.Unknown))
+            verify(!context.supportsLayers(GraphicsInfo.Null))
+            verify(!context.supportsLayers(-1))
+        }
         function init() {
+            context.allowQtGrab = true
             view.document = {id: "private-id", visibleName: "Notes", pageCount: 12}
             view.scroll.x = -30
             view.page = 2
@@ -121,6 +142,25 @@ Item {
             view.mapping = "skew"
             context.prepare(false, receive)
             compare(fields.context.viewport, {x: 0, y: -75, width: 270, height: 315})
+        }
+        function test_tabletDoesNotGrab() {
+            context.sceneView = tablet
+            context.allowQtGrab = false
+            compare(context.rendererSupported, false)
+            compare(context.canCapture, false)
+            context.prepare(false, receive)
+            compare(fields, {context: {title: "Notes", page: 3, pages: 12,
+                    viewport: {x: -30, y: 10, width: 150, height: 240}}})
+            context.prepare(true, receive)
+            compare(calls, 2, "Reject before scheduling the native grab")
+            compare(fields, null)
+            verify(failure.includes("unavailable"))
+            compare(context.pending, null)
+            compare(tablet.attempts, 0)
+            // Positive control: the same mock would receive the call if opted in.
+            context.allowQtGrab = true
+            context.prepare(true, receive)
+            compare(tablet.attempts, 1)
         }
         function test_noContext() {
             context.sceneView = null
@@ -192,7 +232,7 @@ Item {
             }
         }
         function test_changedWhileGrabbing_data() {
-            return ["page", "document", "geometry", "pan", "flip"].map(tag => ({tag: tag}))
+            return ["page", "document", "geometry", "pan", "flip", "renderer"].map(tag => ({tag: tag}))
         }
         function test_changedWhileGrabbing(row) {
             context.prepare(true, receive)
@@ -201,6 +241,7 @@ Item {
             if (row.tag === "geometry") chatPanel.x -= 20
             if (row.tag === "pan") view.scroll.x += 5
             if (row.tag === "flip") view.mapping = "flip"
+            if (row.tag === "renderer") context.allowQtGrab = false
             tryCompare(test, "calls", 1)
             compare(fields, null)
             verify(failure.includes("changed"))

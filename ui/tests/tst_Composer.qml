@@ -8,6 +8,14 @@ Item {
     height: 768
     ChatOverlay { id: chat }
 
+    // QtTest crops the captured window in physical pixels, even for a
+    // nested item. Request the whole frame and map the test points into it.
+    Item {
+        id: frame
+        width: chat.width * Screen.devicePixelRatio
+        height: chat.height * Screen.devicePixelRatio
+    }
+
     TestCase {
         name: "Composer"
         when: windowShown
@@ -88,6 +96,75 @@ Item {
             pad.undo()
             compare(pad.pointCount, 0)
             compare(pad.lineSteps, 0)
+        }
+
+        function hasInkAt(item, fx, fy) {
+            const image = grabImage(frame)
+            const center = item.mapToItem(chat, fx * item.width, fy * item.height)
+            const x = Math.round(center.x * image.width / chat.width)
+            const y = Math.round(center.y * image.height / chat.height)
+            for (let i = x - 2; i <= x + 2; ++i)
+                for (let j = y - 2; j <= y + 2; ++j)
+                    if (image.pixel(i, j).r < 0.55)
+                        return true
+            return false
+        }
+
+        function test_inkPixels() {
+            chat.mode = "ink"
+            const pad = control("inkSurface")
+            const w = pad.width, h = pad.height
+            mousePress(pad, w / 4, h / 8)
+            mouseMove(pad, 3 * w / 4, 3 * h / 8)
+            mouseRelease(pad, 3 * w / 4, 3 * h / 8)
+            tryVerify(() => hasInkAt(pad, 0.5, 0.25), 1000, "Diagonal missing in the pad")
+            const samples = pad.strokes[0].length
+            mouseClick(pad, w / 4, 3 * h / 4)
+            compare(pad.strokes[0].length, samples, "A tap must start a new stroke")
+            compare(pad.strokes[1].length, 1)
+            tryVerify(() => hasInkAt(pad, 0.25, 0.75), 1000, "Dot missing in the pad")
+            pad.undo()
+            tryVerify(() => !hasInkAt(pad, 0.25, 0.75))
+            verify(hasInkAt(pad, 0.5, 0.25))
+            mouseClick(pad, w / 4, 3 * h / 4)
+            const sketch = pad.snapshot()
+            pad.clear()
+            tryVerify(() => !hasInkAt(pad, 0.5, 0.25) && !hasInkAt(pad, 0.25, 0.75))
+
+            chat.mode = "read"
+            chat.messages = [{role: "user", ink: sketch}]
+            const thumbnail = control("inkPreview")
+            tryVerify(() => hasInkAt(thumbnail, 0.5, 0.25) && hasInkAt(thumbnail, 0.25, 0.75),
+                      1000, "Sent sketch missing in the transcript")
+        }
+
+        function test_fingerInk() {
+            chat.mode = "ink"
+            const pad = control("inkSurface")
+            const w = pad.width, h = pad.height
+            const finger = touchEvent(pad)
+            finger.press(0, pad, w / 4, h / 4).commit()
+            finger.move(0, pad, 3 * w / 4, h / 4).commit()
+            finger.release(0, pad, 3 * w / 4, h / 4).commit()
+            tryVerify(() => hasInkAt(pad, 0.5, 0.25), 1000, "Finger line missing in the pad")
+            verify(pad.strokes[0].length > 1)
+        }
+
+        function test_longStroke() {
+            chat.mode = "ink"
+            const pad = control("inkSurface")
+            // Repeated straight passes exercise the full input limit without
+            // exceeding the bridge's separate per-canvas line-step budget.
+            for (let i = 0; i <= 16384; ++i) {
+                const x = 1 - Math.abs((i % 2880) / 1440 - 1)
+                pad.addPoint(Qt.point(x * pad.width, pad.height / 4), i === 0)
+            }
+            verify(pad.full)
+            compare(pad.snapshot().strokes[0].length, 16384)
+            tryVerify(() => hasInkAt(pad, 0.5, 0.25))
+            pad.undo()
+            verify(!pad.full && !chat.hasInk)
+            tryVerify(() => !hasInkAt(pad, 0.5, 0.25))
         }
 
         function test_longReply() {
