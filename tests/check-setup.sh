@@ -8,9 +8,9 @@ work=$(mktemp -d /tmp/inkbot-host-test.XXXXXXXX)
 trap 'rm -rf "$work"' EXIT
 mkdir -p "$work/inkbot-bundle/ui" "$work/bin" "$work/again"
 files=(README.md inkbot-{arm64,armv7} inkbot-pdf-{arm64,armv7} inkbot.sh inkbot.service LICENSE inkbot.qmd
-       ui/{ChatOverlay,DocumentAccess,InkPad,KeyButton,PageContext,RmShot,TextKeyboard,Transcript}.qml)
+       ui/{ChatOverlay,DocumentAccess,InkPad,KeyButton,PageContext,RmShot,TextKeyboard,Transcript,Updates}.qml)
 for name in "${files[@]}"; do printf 'fixture %s\n' "$name" > "$work/inkbot-bundle/$name"; done
-release=$work/inkbot-0.5.0.tar.gz
+release=$work/inkbot-0.6.0.tar.gz
 tar -czf "$release" -C "$work" "${files[@]/#/inkbot-bundle/}"
 bash installer/build.sh "$release" "$work/inkbot-setup"
 bash installer/build.sh "$release" "$work/again/inkbot-setup"
@@ -45,8 +45,8 @@ if tool in ('sha256sum','shasum'):
 elif tool=='curl':
     assert args[0]=='-q' and args[args.index('--proto')+1]==args[args.index('--proto-redir')+1]=='=https'
     url, dest = args[-1], P(args[args.index('-o')+1])
-    if url=='https://github.com/CarlSchader/inkbot/releases/download/v0.5.0/inkbot-0.5.0.tar.gz':
-        data=(base/'inkbot-0.5.0.tar.gz').read_bytes(); event('app')
+    if url=='https://github.com/CarlSchader/inkbot/releases/download/v0.6.0/inkbot-0.6.0.tar.gz':
+        data=(base/'inkbot-0.6.0.tar.gz').read_bytes(); event('app')
         if case=='bad-app': data+=b'corrupt'
     else:
         arch='arm32' if 'armv7' in os.environ['PROBE'] else 'aarch64'
@@ -122,7 +122,7 @@ else:
         elif op=='health':
             assert not (master.parent/'connect.html').exists()
             print('openai' if case=='mismatch' else 'anthropic')
-        elif op!='activate': raise AssertionError(op)
+        elif op not in ('activate','register'): raise AssertionError(op)
 PY
 chmod 700 "$work/mock"
 for tool in ssh curl uname open xdg-open sha256sum shasum; do ln -s ../mock "$work/bin/$tool"; done
@@ -135,7 +135,13 @@ os.mkfifo(base/'release'); os.mkfifo(base/'launch')
 for line in (base/'SHA256SUMS').read_text().splitlines():
     pin,name=line.split('  '); assert hashlib.sha256((base/name).read_bytes()).hexdigest()==pin
 assert subprocess.run(cmd,env=env,capture_output=True).returncode!=0, 'must require a private terminal'
-current='arm64 0.5.0 ready active'; fresh='arm64 absent absent stock'
+# Derive the enrollment marker independently of installer/build.sh.
+for arch in ['armv7','arm64']:
+    names=['inkbot-'+arch,'inkbot-pdf-'+arch,'inkbot.sh','inkbot.service','LICENSE','inkbot.qmd']
+    names += ['ui/'+part+'.qml' for part in 'ChatOverlay DocumentAccess InkPad KeyButton PageContext RmShot TextKeyboard Transcript Updates'.split()]
+    data=''.join(hashlib.sha256((base/'inkbot-bundle'/n).read_bytes()).hexdigest()+'\n' for n in names)
+    assert 'current='+hashlib.sha256(data.encode()).hexdigest() in (base/'inkbot-setup').read_text()
+current='arm64 0.6.0 ready active'; fresh='arm64 absent absent stock'
 def check(case, args=(), probe=current, answers='yes\n'*6, success=True, required=(), absent=()):
     (base/'events').write_text('')
     env.update(CASE=case,PROBE=probe,TARGET='root@tablet.lan' if case=='mac' else 'root@10.11.99.1')
@@ -183,17 +189,25 @@ check('install-failed',probe=fresh,success=False,required=['clean'],absent=['set
 check('bad-link',success=False,required=['clean'],absent=['xdg-open','health'])
 for case in ('wizard-failed','duplicate-mode'):
     check(case,success=False,required=['clean'],absent=['health','activate'])
-check('mismatch',probe='arm64 0.5.0 ready stock',success=False,required=['health','clean'],absent=['activate'])
+check('mismatch',probe='arm64 0.6.0 ready stock',success=False,required=['health','clean'],absent=['activate'])
 check('clean-failed',success=False,required=['clean'])
-check('decline-activation',probe='arm64 0.5.0 ready stock',answers='no\n',success=False,required=['clean'],absent=['activate'])
+check('decline-activation',probe='arm64 0.6.0 ready stock',answers='no\n',success=False,required=['clean'],absent=['activate'])
 for arch in ('arm64','armv7'):
     events=check('new',probe=fresh.replace('arm64',arch),answers='yes\nyes\n')
     assert events==['master','probe','app','xovi','stage','tablet.sh','inkbot.tar.gz','xovi.tar.gz','install absent absent stock','setup','xdg-open','health','activate','clean','exit'], events
-check('upgrade',probe='arm64 0.4.0 ready active',required=['app','install 0.4.0 ready active','activate'],absent=['xovi'])
+for old in ('0.4.0','0.5.0'):
+    before='arm64 '+old+' ready active'
+    check('upgrade',probe=before,required=['app','install '+old+' ready active','activate'],absent=['xovi'])
+    check('old-login',['--login'],before,success=False,absent=['stage','app'])
+check('newer',probe='arm64 0.7.0 ready active',success=False,absent=['stage','app'])
+manual='arm64 manual ready active'
+check('manual',probe=manual,required=['register','setup','health'],absent=['app','xovi','activate'])
+check('manual-decline',probe=manual,answers='no\n',success=False,absent=['stage','register','app'])
+check('resume-manual',['--resume'],manual,success=False,absent=['stage','register','resume'])
 check('already',required=['setup','health'],absent=['app','xovi','activate'])
-check('resume',['--resume'],probe='armv7 0.5.0 ready stock',required=['resume','activate'],absent=['setup','app','xovi'])
+check('resume',['--resume'],probe='armv7 0.6.0 ready stock',required=['resume','activate'],absent=['setup','app','xovi'])
 check('cli',['--cli'],required=['setup --cli','health'],absent=['xdg-open','app','activate'])
-check('no-open',['--no-open','--login'],probe='arm64 0.5.0 ready stock',required=['setup'],absent=['xdg-open','app','activate'])
+check('no-open',['--no-open','--login'],probe='arm64 0.6.0 ready stock',required=['setup'],absent=['xdg-open','app','activate'])
 check('opener-failed',required=['xdg-open','health'])
 check('blocking',required=['xdg-open','health','exit'])
 (base/'bin/sha256sum').unlink()

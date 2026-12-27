@@ -6,7 +6,7 @@ umask 077
 export LC_ALL=C
 shopt -u nocasematch
 
-version=0.5.0
+version=0.6.0
 app_sha=@APP_SHA256@
 helper_sha=@HELPER_SHA256@
 
@@ -22,7 +22,7 @@ usage() {
     cat <<'HELP'
 Usage: bash inkbot-setup [--host root@10.11.99.1] [--login | --resume] [--cli] [--no-open]
 
-  No action flag  Install or update if needed, then choose a provider.
+  No action flag  Install, update or verify an official manual release, then choose a provider.
   --login         Set up a provider on an existing install. No UI restart.
   --resume        Reuse the previous mode after reboot. No login or download.
   --cli           Choose in the terminal (new ChatGPT login still uses a browser).
@@ -188,18 +188,22 @@ fi
 ssh "${common[@]}" "${master[@]}" "$host" || die 'Could not open SSH. Check USB, the host key and any other sign-in using port 47832.'
 connected=yes
 probe=$(bootstrap probe) || die 'Tablet preflight failed. Resolve the reported problem before retrying.'
-probe_re='^(armv7|arm64) (absent|0\.4\.0|0\.5\.0) (absent|ready) (active|stock)$'
+probe_re='^(armv7|arm64) (absent|0\.4\.0|0\.5\.0|0\.6\.0|manual) (absent|ready) (active|stock)$'
 [[ $probe =~ $probe_re ]] || die 'Unrecognized tablet preflight reply. No install attempted.'
 IFS=' ' read -r arch app xovi ui <<< "$probe"
 say "Tablet: $arch · InkBot: $app · XOVI: $xovi · UI: $ui"
 if [[ $action != install && ( $app != "$version" || $xovi != ready ) ]]; then
-    die 'This action requires a matching installation. Run setup without --login or --resume first.'
+    die 'Use the setup script matching your installed release. For a first install or upgrade, omit --login and --resume.'
 fi
 if [[ $xovi == absent && ( $app != absent || $ui != stock ) ]]; then
     die 'Inconsistent XOVI state; inspect the existing installation manually.'
 fi
 
-if [[ $app != "$version" ]]; then
+if [[ $app == manual ]]; then
+    say "The existing manual installation matches the official InkBot $version release. No files need replacing."
+    say 'Live chat can check GitHub daily; you can turn this off in Updates. Downloads and installs need approval.'
+    confirm 'Register this installation for in-app updates and continue to provider setup?' 'No registration attempted.'
+elif [[ $app != "$version" ]]; then
     say 'Back up your tablet before proceeding. Setup plan:'
     if [[ $app == absent ]]; then
         say " • Install standalone InkBot $version, then choose a provider."
@@ -215,6 +219,7 @@ if [[ $app != "$version" ]]; then
     else
         say ' • Keep the stock UI running until you approve activation.'
     fi
+    say ' • Enable in-app updates. Live chat can check GitHub daily; you can turn this off. No automatic downloads or installs.'
     confirm 'Save and close all documents. Proceed with this plan?' 'No install attempted.'
     fetch inkbot.tar.gz "https://github.com/CarlSchader/inkbot/releases/download/v$version/inkbot-$version.tar.gz" "$app_sha"
     if [[ $xovi == absent ]]; then
@@ -233,7 +238,9 @@ remote_dir=$(bootstrap stage) || die 'Could not create private tablet staging.'
 [[ $remote_dir =~ ^/home/root/\.inkbot-setup\.[a-zA-Z0-9]{8}$ ]] || die 'Unexpected staging directory. Stopping.'
 stage=$remote_dir
 upload tablet.sh "$helper_sha"
-if [[ $app != "$version" ]]; then
+if [[ $app == manual ]]; then
+    run register || die 'Could not register the existing app. Check the installation and use the matching setup script.'
+elif [[ $app != "$version" ]]; then
     upload inkbot.tar.gz "$app_sha"
     if [[ $xovi == absent ]]; then upload xovi.tar.gz "$pin"; fi
     say 'Installing verified files. Stay connected and unlock the tablet if prompted.'

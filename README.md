@@ -10,7 +10,8 @@ Type or handwrite a question about a notebook, PDF or EPUB and read the AI’s r
 
 ## Quick install from macOS or Linux
 
-No Vellum or build tools needed. The installer offers to add XOVI if it’s missing.
+No Vellum or build tools needed. Setup offers XOVI if missing.
+Upgrade from 0.4.0 or 0.5.0 here once to enable [in-app updates][updates].
 
 1. **Back up first.** Enabling Developer Mode on a Paper Pro, Move or Pure **factory-resets it and erases local data**.
    You need [root SSH](https://remarkable.guide/guide/access/ssh.html) and [stock firmware 3.24–3.30][compatibility].
@@ -21,7 +22,7 @@ No Vellum or build tools needed. The installer offers to add XOVI if it’s miss
 
    ```sh
    curl -qfsSL --proto '=https' --proto-redir '=https' \
-     https://github.com/CarlSchader/inkbot/releases/download/v0.5.0/inkbot-setup \
+     https://github.com/CarlSchader/inkbot/releases/download/v0.6.0/inkbot-setup \
      -o inkbot-setup && bash inkbot-setup
    ```
 
@@ -38,7 +39,7 @@ Keep writing on the page while the reply streams, or tap **Stop**.
 the open document. **Search library** and **Saved images** need separate permission for each question.
 Start a **New chat** before switching documents. [What gets shared?][privacy]
 
-From the same folder:
+With the installer matching your InkBot version:
 
 - `bash inkbot-setup --login` — change provider or account. New ChatGPT sign-ins require a browser.
 - `bash inkbot-setup --resume` — after reboot, restart with your previous choice.
@@ -50,6 +51,7 @@ From the same folder:
 [verify]: https://github.com/CarlSchader/inkbot/blob/main/docs/setup.md#verify-the-download
 [provider]: https://github.com/CarlSchader/inkbot/blob/main/docs/providers.md
 [privacy]: https://github.com/CarlSchader/inkbot/blob/main/docs/manual.md#using-the-panel-and-what-leaves-the-tablet
+[updates]: https://github.com/CarlSchader/inkbot/blob/main/docs/setup.md#in-app-updates
 [setup]: https://github.com/CarlSchader/inkbot/blob/main/docs/setup.md
 [help]: https://github.com/CarlSchader/inkbot/blob/main/docs/manual.md#troubleshooting-and-development
 [remove]: https://github.com/CarlSchader/inkbot/blob/main/docs/manual.md#stop-roll-back-or-uninstall

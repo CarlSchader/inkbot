@@ -3,11 +3,11 @@ ZIG ?= zig
 QMLTESTRUNNER ?= qmltestrunner
 VBUILD ?= vbuild
 VBUILD_KEY_NAME ?= inkbot-dev
-SETUP_BUNDLE ?= dist/inkbot-0.5.0.tar.gz
+SETUP_BUNDLE ?= dist/inkbot-0.6.0.tar.gz
 SETUP_OUTPUT ?= dist/inkbot-setup
 VELLUM_EPOCH = $(or $(SOURCE_DATE_EPOCH),$(shell git log -1 --format=%ct -- packages/inkbot/VELBUILD 2>/dev/null),0)
 BUNDLE := dist/inkbot-bundle
-UI := ui/ChatOverlay.qml ui/DocumentAccess.qml ui/InkPad.qml ui/KeyButton.qml ui/PageContext.qml ui/RmShot.qml ui/TextKeyboard.qml ui/Transcript.qml
+UI := ui/ChatOverlay.qml ui/DocumentAccess.qml ui/InkPad.qml ui/KeyButton.qml ui/PageContext.qml ui/RmShot.qml ui/TextKeyboard.qml ui/Transcript.qml ui/Updates.qml
 TABLET := tablet/inkbot.sh tablet/inkbot.qmd tablet/inkbot.service
 FILES := inkbot-armv7 inkbot-arm64 inkbot-pdf-armv7 inkbot-pdf-arm64 LICENSE README.md $(UI) $(notdir $(TABLET))
 
@@ -71,6 +71,8 @@ integration:
 ifeq ($(shell uname -s),Linux)
 	PATH="$$(dirname "$$(command -v "$(GO)")"):$$PATH" CGO_ENABLED=0 GOTOOLCHAIN=local GOPROXY=off \
 		$(GO) test -tags=integration -count=1 ./tests
+	QMLTESTRUNNER="$(QMLTESTRUNNER)" CGO_ENABLED=0 GOTOOLCHAIN=local GOPROXY=off \
+		$(GO) test -tags=integration -run '^TestUpdatePanel$$' -count=1 ./cmd/inkbot
 endif
 
 clean:

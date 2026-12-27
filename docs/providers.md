@@ -1,6 +1,6 @@
 # Choose an InkBot provider
 
-Start with the **offline demo** in [quick install](../README.md#quick-install-from-macos-or-linux). To change provider later, close the panel, save any draft you need, and run **one** of these commands on your computer from the folder containing `inkbot-setup`:
+Start with the **offline demo** in [quick install](../README.md#quick-install-from-macos-or-linux). To change provider later, save any draft you need, close the panel and run **one** of these commands on your computer using the `inkbot-setup` script for the installed version:
 
 ```sh
 bash inkbot-setup --login        # browser wizard
@@ -19,6 +19,8 @@ For Vellum or manual installations outside the standalone installer's checks, [o
 | `custom` | An OpenAI-compatible server you explicitly trust | `./inkbot.sh configure custom`, then `./inkbot.sh start custom` |
 
 **OpenAI API billing is separate from your ChatGPT plan.** OpenRouter can route data to other model providers. Check the service's costs, routing, retention and privacy settings. InkBot uses just one mode at a time; it never substitutes another provider, key or plan authorization.
+
+Even with a local model, an eligible standalone install can contact GitHub for [release checks](setup.md#in-app-updates) when you open InkBot. Turn off **Daily checks** in **Updates** to prevent automatic checks. The offline demo only checks on request.
 
 ## In the wizard
 

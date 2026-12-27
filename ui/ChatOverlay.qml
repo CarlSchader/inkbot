@@ -42,9 +42,9 @@ Item {
         demo: {name: "Offline demo", status: "Offline demo · No live AI"}
     })
     readonly property string assistant: provider ? providers[provider].name : "InkBot"
-    readonly property bool busy: preparing || request !== null || cancelRequest !== null
+    readonly property bool busy: preparing || request !== null || cancelRequest !== null || updates.installing
     readonly property bool reviewingView: opened && preparing && !!pageContext.viewPreview
-    readonly property bool composing: !reviewingView && !access.editing
+    readonly property bool composing: !reviewingView && !access.editing && !updates.editing
     // Reserve at most two drafts. If a failed turn is already parked, the
     // next submission can still be stopped without overwriting either draft.
     readonly property bool canEdit: !preparing && !changed && !(request && otherDraft)
@@ -67,8 +67,9 @@ Item {
     }
 
     function newChat() {
-        if (busy || ink.writing)
+        if (busy || ink.writing || updates.editing)
             return
+        updates.reset()
         confirmClear = false
         pageContext.cancel()
         messages = []
@@ -102,9 +103,9 @@ Item {
             xhr.abort()
     }
 
-    // Check on open and on each explicit submit, never in the background.
-    // Session validation on POST also covers a restart during page review.
-    function checkHealth() {
+    // Health checks are local. Only an actual panel opening can request a
+    // daily release check; a submission never checks for updates.
+    function checkHealth(opening = false) {
         cancelHealth()
         const xhr = createRequest()
         healthRequest = xhr
@@ -116,19 +117,21 @@ Item {
             if (xhr.status === 200) {
                 try { info = JSON.parse(xhr.responseText) } catch (error) { /* unavailable */ }
             }
-            finishHealth(info)
+            finishHealth(info, opening)
         }
         try {
             xhr.open("GET", "http://127.0.0.1:47831/health")
             if (preparing)
                 xhr.setRequestHeader("X-InkBot-Cancel", "1")
+            else
+                xhr.setRequestHeader("X-InkBot-Updates", "1")
             xhr.send()
         } catch (error) {
             finishHealth(null)
         }
     }
 
-    function finishHealth(info) {
+    function finishHealth(info, opening = false) {
         cancelHealth()
         if (changed)
             return // Only New chat can release a stale conversation.
@@ -141,12 +144,21 @@ Item {
             documentsAvailable = false
             access.resetGrants()
             reviewDraft = false
+            if (updates.installing)
+                updates.unreachable()
+            else
+                updates.reset()
             if (preparing)
                 fail("Cannot verify the InkBot bridge. Check that it is running, then retry.")
             return
         }
         if (session && (provider !== info.provider || session !== info.session)) {
+            const recovering = updates.installing
             bridgeChanged()
+            // Reading the new bridge's local receipt is safe; never assign
+            // the new session or provider to the previous conversation.
+            if (recovering)
+                updates.identify(info, false, true)
             return
         }
         const wasOffline = bridgeState === "offline"
@@ -156,6 +168,8 @@ Item {
         bridgeState = "ready"
         streamingAvailable = !info.demo && info.streaming === true
         documentsAvailable = !info.demo && info.documents === true
+        if (!preparing)
+            updates.identify(info, opening)
         if (preparing && !wasOffline && hadDocuments !== documentsAvailable && access.textEnabled) {
             fail("Document access changed. Review the settings before retrying.")
             return
@@ -172,6 +186,7 @@ Item {
     }
 
     function bridgeChanged() {
+        updates.reset()
         bridgeState = "changed"
         documentsAvailable = false
         confirmClear = false
@@ -233,6 +248,7 @@ Item {
                     cancelGeneration(handle)
             }
             if (disconnected && !changed) {
+                updates.reset()
                 bridgeState = "offline"
                 documentsAvailable = false
             }
@@ -478,7 +494,7 @@ Item {
         confirmClear = false
         if (opened) {
             forceActiveFocus()
-            checkHealth()
+            checkHealth(true)
         } else {
             focus = false
             cancelHealth()
@@ -491,6 +507,11 @@ Item {
         if (!opened)
             return
         event.accepted = true
+        if (updates.editing) {
+            if (event.key === Qt.Key_Escape && !event.isAutoRepeat)
+                updates.back()
+            return
+        }
         if (access.editing) {
             if (event.key === Qt.Key_Escape)
                 access.resetGrants()
@@ -618,6 +639,18 @@ Item {
             color: "black"
         }
 
+        Updates {
+            id: updates
+            anchors.fill: parent
+            anchors.margins: chatPanel.margin
+            em: chat.em
+            active: chat.opened
+            makeRequest: () => chat.createRequest()
+            onStaleSession: chat.bridgeChanged()
+            onRecheck: chat.checkHealth()
+            onInstallingChanged: if (installing) chat.disarmView()
+        }
+
         DocumentAccess {
             id: access
             anchors.fill: parent
@@ -702,7 +735,7 @@ Item {
             Text {
                 objectName: "chatTitle"
                 anchors.left: parent.left
-                anchors.right: newButton.left
+                anchors.right: updateButton.visible ? updateButton.left : newButton.left
                 anchors.rightMargin: chat.gap
                 height: chat.buttonHeight
                 verticalAlignment: Text.AlignVCenter
@@ -711,6 +744,23 @@ Item {
                 font.weight: Font.DemiBold
                 fontSizeMode: Text.HorizontalFit
                 minimumPixelSize: chat.em
+            }
+            KeyButton {
+                id: updateButton
+                objectName: "updates"
+                anchors.right: newButton.left
+                anchors.rightMargin: chat.gap
+                width: Math.round(chat.em * 5.4)
+                height: chat.buttonHeight
+                visible: !!updates.version
+                enabled: !chat.busy && !chat.checking && !chat.changed && !ink.writing
+                selected: updates.notice
+                text: updates.notice ? "Update\nv" + updates.info.latest : "Updates"
+                onClicked: {
+                    chat.confirmClear = false
+                    chat.disarmView()
+                    updates.editing = true
+                }
             }
             KeyButton {
                 id: newButton

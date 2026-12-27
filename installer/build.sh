@@ -33,7 +33,7 @@ digest() {
 # Match the tablet helper's ordered digest list. Read only allowlisted
 # regular payloads to stdout; never extract archive members into the host.
 shared=(inkbot.sh inkbot.service LICENSE inkbot.qmd
-        ui/{ChatOverlay,DocumentAccess,InkPad,KeyButton,PageContext,RmShot,TextKeyboard,Transcript}.qml)
+        ui/{ChatOverlay,DocumentAccess,InkPad,KeyButton,PageContext,RmShot,TextKeyboard,Transcript,Updates}.qml)
 printf 'inkbot-bundle/%s\n' README.md inkbot-{arm64,armv7} inkbot-pdf-{arm64,armv7} "${shared[@]}" |
     sort > "$work/expected"
 tar -tzf "$archive" | sort > "$work/actual"
@@ -73,7 +73,7 @@ TABLET="$work/tablet.sh" awk -v app="$app" -v helper="$helper" '
 ' "$source_dir/setup.sh" > "$work/inkbot-setup"
 bash -n "$work/inkbot-setup"
 script=$(digest < "$work/inkbot-setup")
-printf '%s  inkbot-setup\n%s  inkbot-0.5.0.tar.gz\n' "$script" "$app" > "$work/SHA256SUMS"
+printf '%s  inkbot-setup\n%s  inkbot-0.6.0.tar.gz\n' "$script" "$app" > "$work/SHA256SUMS"
 chmod 755 "$work/inkbot-setup"
 chmod 644 "$work/SHA256SUMS"
 mv -f "$work/inkbot-setup" "$output"

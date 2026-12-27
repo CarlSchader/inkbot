@@ -10,6 +10,8 @@ export lab TEST_SH="${TEST_SH:-/bin/sh}" LC_ALL=C
 home=$lab/home
 app=$home/inkbot
 backup=$home/.inkbot-previous-0.4.0
+backup05=$home/.inkbot-previous-0.5.0
+marker=$app/.inkbot-install
 xovi=$home/xovi
 qrr=$xovi/exthome/qt-resource-rebuilder
 bundle=$lab/inkbot-bundle
@@ -31,6 +33,8 @@ set -eu
 case "$*" in
     'show inkbot-setup.service --property=LoadState --value')
         if [ -f "$lab/busy" ]; then echo loaded; else echo not-found; fi ;;
+    'show inkbot-update.service --property=LoadState --value')
+        if [ -f "$lab/updating" ]; then echo loaded; else echo not-found; fi ;;
     'show inkbot.service --property=LoadState --value') echo not-found ;;
     'show inkbot.service --property=FragmentPath --value') echo "$lab/system/inkbot.service" ;;
     'show inkbot.service --property=DropInPaths --value') echo ;;
@@ -151,15 +155,17 @@ MOCK
 } > "$bundle/inkbot.sh"
 chmod 700 "$bundle/inkbot.sh"
 cp tablet/inkbot.service tablet/inkbot.qmd LICENSE "$bundle/"
-for name in ChatOverlay DocumentAccess InkPad KeyButton PageContext RmShot TextKeyboard Transcript; do echo "$name" > "$bundle/ui/$name.qml"; done
+for name in ChatOverlay DocumentAccess InkPad KeyButton PageContext RmShot TextKeyboard Transcript Updates; do echo "$name" > "$bundle/ui/$name.qml"; done
 for arch in arm64 armv7; do echo new > "$bundle/inkbot-$arch"; echo pdf > "$bundle/inkbot-pdf-$arch"; done
 digest() { (cd "$bundle" && hashes inkbot-arm64 inkbot-pdf-arm64 inkbot.sh inkbot.service LICENSE inkbot.qmd ui/*.qml); }
 new=$(digest)
 tar -czf "$lab/app.tar.gz" -C "$lab" inkbot-bundle
-echo old > "$bundle/inkbot-arm64"
-old=$(digest)
+rm "$bundle/ui/Updates.qml"
+echo old04 > "$bundle/inkbot-arm64"; old04=$(digest)
+echo old05 > "$bundle/inkbot-arm64"; old05=$(digest)
 mock installer/tablet.sh | sed -e "s/@APP_SHA256@/$(sha < "$lab/app.tar.gz")/" \
-    -e "s/@ARM64_SHA256@/$new/" -e "s/@ARMV7_SHA256@/$new/" -e "s/previous=.*/previous=$old/" \
+    -e "s/@ARM64_SHA256@/$new/" -e "s/@ARMV7_SHA256@/$new/" \
+    -e "s/old04=.*/old04=$old04/" -e "s/old05=.*/old05=$old05/" \
     -e "s/release=.*/release=$(sha < "$lab/xovi.tar.gz")/" -e "s/runtime=[0-9a-f]*/runtime=$runtime/" \
     -e "s/709b65cd[0-9a-f]*/$(echo runtime | sha)/" > "$lab/tablet.sh"
 
@@ -193,7 +199,26 @@ stage; echo corrupt >> "$stage/xovi.tar.gz"; reject action install absent absent
 stage; : > "$lab/fail"; reject action install absent absent stock; clean; rm "$lab/fail"
 [ ! -e "$lab/stopped" ] && [ ! -e "$xovi" ] && [ ! -e "$app" ]
 stage; action install absent absent stock
-[ "$(remote probe)" = 'arm64 0.5.0 ready stock' ]
+registered() {
+    [ -f "$marker" ] && [ ! -L "$marker" ] && [ "$(stat -c '%a:%h' "$marker")" = 600:1 ] &&
+        printf '0.6.0 %s\n' "$new" | cmp -s - "$marker"
+}
+registered
+[ "$(remote probe)" = 'arm64 0.6.0 ready stock' ]
+: > "$lab/updating"; reject remote probe; reject action setup; rm "$lab/updating"
+chmod 644 "$marker"; reject remote probe; chmod 600 "$marker"
+ln "$marker" "$lab/second"; reject remote probe; rm "$lab/second"
+mv "$marker" "$lab/good-marker"
+ln -s "$lab/good-marker" "$marker"; reject remote probe; rm "$marker"
+printf '0.6.0 %s\n' "$old05" > "$marker"; reject remote probe; rm "$marker"
+# Only an exact unmarked manual payload can be enrolled. Never silently
+# upgrade on login, or accept modified bytes/modes as an official release.
+[ "$(remote probe)" = 'arm64 manual ready stock' ]
+reject action setup; reject action resume; reject action install manual ready stock
+chmod 644 "$app/ui/Updates.qml"; reject action register; chmod 600 "$app/ui/Updates.qml"
+echo tampered >> "$app/ui/Updates.qml"; reject action register
+[ ! -e "$marker" ]; echo Updates > "$app/ui/Updates.qml"
+action register; registered; reject action register
 : > "$lab/cancel"; reject action setup; rm "$lab/cancel"
 [ "$(action setup --cli)" = demo ]
 echo '{"demo":false,"ok":true,"provider":"chatgpt","session":"abc123"}' > "$lab/response"
@@ -216,7 +241,7 @@ echo '{"demo":true,"ok":true,"provider":"demo","session":"abc123"}' > "$lab/resp
 : > "$lab/no-runtime"; reject action activate; rm "$lab/no-runtime"; [ ! -e "$lab/drop" ]
 : > "$lab/crash"; reject action activate; rm "$lab/crash"; [ ! -e "$lab/drop" ]
 action activate
-[ "$(remote probe)" = 'arm64 0.5.0 ready active' ]
+[ "$(remote probe)" = 'arm64 0.6.0 ready active' ]
 reject action activate
 [ "$(action resume)" = demo ]
 [ "$(action setup)" = demo ]
@@ -229,7 +254,10 @@ clean
 
 # The upgrade returns to stock before swapping; a failed postflight restores
 # the working app + bridge, a successful retry keeps a separate old copy.
-echo old > "$app/inkbot"
+echo old04 > "$app/inkbot"
+rm "$app/ui/Updates.qml"
+reject remote probe  # Legacy payloads must not carry a 0.6.0 marker.
+rm "$marker"
 stat -c %y "$app/inkbot.service" > "$lab/unit-mtime"
 [ "$(remote probe)" = 'arm64 0.4.0 ready active' ]
 mkdir "$backup"; reject remote probe; rmdir "$backup"
@@ -237,15 +265,28 @@ stage; : > "$lab/rollback"; reject action install 0.4.0 ready active; rm "$lab/r
 [ "$(remote probe)" = 'arm64 0.4.0 ready stock' ]
 [ -f "$lab/running" ] && [ ! -e "$backup" ]; clean
 stage; action install 0.4.0 ready stock
-[ "$(remote probe)" = 'arm64 0.5.0 ready stock' ]
-[ "$(cat "$backup/inkbot")" = old ]
+[ "$(remote probe)" = 'arm64 0.6.0 ready stock' ]
+registered
+[ "$(cat "$backup/inkbot")" = old04 ] && [ ! -e "$backup/.inkbot-install" ]
 [ "$(readlink "$app/mode.env")" = "$app/demo.env" ]
 [ "$(action resume)" = demo ]; clean
-printf '%s\n' rebuild stock-recovery rebuild stock-recovery setup 'setup --cli' activate activate stock activate resume setup stock bridge-stop bridge-start bridge-stop resume | diff -u - "$lab/events"
+# A 0.5 installation can already have an unrelated 0.4 backup.
+rm "$marker" "$app/ui/Updates.qml"; echo old05 > "$app/inkbot"
+ln -sf "$app/chatgpt.env" "$app/mode.env"
+[ "$(remote probe)" = 'arm64 0.5.0 ready stock' ]
+mkdir "$backup05"; reject remote probe; rmdir "$backup05"
+stage; action install 0.5.0 ready stock; clean
+registered
+[ "$(cat "$backup/inkbot")" = old04 ] && [ "$(cat "$backup05/inkbot")" = old05 ]
+[ "$(readlink "$app/mode.env")" = "$app/chatgpt.env" ]
+[ "$(remote probe)" = 'arm64 0.6.0 ready stock' ]
+printf '%s\n' rebuild stock-recovery rebuild stock-recovery setup 'setup --cli' activate activate stock activate resume setup stock bridge-stop bridge-start bridge-stop resume bridge-stop | diff -u - "$lab/events"
 # Also install on ARMv7 with an existing clean XOVI table and no UI restart.
-mv "$app" "$lab/archived"; rm "$qrr/inkbot.qmd" "$lab/system/inkbot.service" "$lab/running"
+[ ! -e "$lab/running" ]
+mv "$app" "$lab/archived"; rm "$qrr/inkbot.qmd" "$lab/system/inkbot.service"
 echo armv7l > "$lab/arch"; echo 'reMarkable 2.0' > "$lab/model"; : > "$lab/events"
 stage; action install absent ready stock; clean
-[ "$(remote probe)" = 'armv7 0.5.0 ready stock' ]
+registered
+[ "$(remote probe)" = 'armv7 0.6.0 ready stock' ]
 [ ! -s "$lab/events" ]
 echo 'Standalone tablet probe, consent boundaries, archive checks, recovery, upgrade, health and cleanup passed.'

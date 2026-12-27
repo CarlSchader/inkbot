@@ -10,7 +10,7 @@ qrr=/home/root/xovi/exthome/qt-resource-rebuilder
 patch=$qrr/inkbot.qmd
 unit=/run/systemd/system/inkbot.service
 src=$(CDPATH='' cd "$(dirname "$0")" && pwd -P)
-ui_files='ChatOverlay DocumentAccess InkPad KeyButton PageContext RmShot TextKeyboard Transcript'
+ui_files='ChatOverlay DocumentAccess InkPad KeyButton PageContext RmShot TextKeyboard Transcript Updates'
 
 die() { echo "inkbot: $*" >&2; exit 1; }
 usage() { die 'usage: inkbot.sh install | setup [--cli] | resume | login | status | logout | configure openai|openrouter|custom | start demo|live|chatgpt|openai|openrouter|custom | stop | uninstall | stage armv7|arm64 NEW_DIR | preflight [--layout-only]'; }
@@ -61,9 +61,12 @@ copy_bundle() {
     cp "$src/inkbot-$2" "$1/inkbot"
     cp "$src/inkbot-pdf-$2" "$1/inkbot-pdf"
     cp "$src/inkbot.sh" "$src/inkbot.service" "$src/LICENSE" "$1/"
-    chmod 700 "$1/inkbot" "$1/inkbot-pdf" "$1/inkbot.sh"
     flags demo > "$1/demo.env"
     write_patch "$src/inkbot.qmd" "$3" > "$1/inkbot.qmd"
+    # Normalize even a read-only source. Only the release-pinned desktop
+    # setup, not this copy routine, may enroll a standalone installation.
+    chmod 700 "$1" "$1/ui" "$1/inkbot" "$1/inkbot-pdf" "$1/inkbot.sh"
+    chmod 600 "$1/inkbot.service" "$1/inkbot.qmd" "$1/LICENSE" "$1/demo.env" "$1"/ui/*.qml
 }
 
 # A host-side dry run writes only to a new directory, never to system paths.
@@ -164,6 +167,17 @@ case "$1" in
     setup|resume|login|status|logout|configure|start)
         regular "$base/inkbot" && [ -x "$base/inkbot" ] || die 'missing or unexpected InkBot executable' ;;
 esac
+
+# Reject a competing manual lifecycle action while a confirmed in-app
+# update owns this installation. The managed layouts never enroll.
+marker=$app/.inkbot-install
+if [ "$base" = "$app" ] && exists "$marker"; then
+    case "$1" in
+        setup|resume|start|stop|login|logout|configure|uninstall)
+            [ "$(systemctl show inkbot-update.service --property=LoadState --value)" = not-found ] ||
+                die 'an InkBot update is in progress; wait for it to finish' ;;
+    esac
+fi
 
 generated_modes='chatgpt openai openrouter custom'
 selected_mode() {
@@ -366,10 +380,16 @@ case "$1" in
         [ "$#" -eq 1 ] || usage
         [ "$base" = "$app" ] || die 'managed by Vellum; use vellum del inkbot'
         [ ! -L "$app/ui" ] || die 'unexpected UI symlink'
+        if exists "$marker"; then
+            if ! regular "$marker" || [ "$(stat -c '%u:%h:%a:%s' "$marker")" != 0:1:600:71 ] ||
+                ! grep -Eq '^0\.6\.0 [0-9a-f]{64}$' "$marker"; then
+                die 'unexpected update marker; inspect it before uninstalling'
+            fi
+        fi
         stop_bridge
         if owned_link "$patch" "$pin"; then rm "$patch"; fi
         for name in $ui_files; do rm -f "$app/ui/$name.qml"; done
-        rm -f "$app/inkbot" "$app/inkbot-pdf" "$service" "$pin" "$app/inkbot.sh" "$app/demo.env" "$app/LICENSE"
+        rm -f "$app/inkbot" "$app/inkbot-pdf" "$service" "$pin" "$app/inkbot.sh" "$app/demo.env" "$app/LICENSE" "$marker"
         rmdir "$app/ui" "$app"
         echo 'Removed InkBot. Saved provider profiles, Claude key and ChatGPT authorization were kept.'
         ;;

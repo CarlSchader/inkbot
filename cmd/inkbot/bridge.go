@@ -32,6 +32,7 @@ type bridge struct {
 	active      atomic.Pointer[activeChat]
 	handles     chatHandles
 	views       *viewServer
+	updates     *updateManager
 }
 
 func (b *bridge) provider() string {
@@ -130,6 +131,9 @@ func (b *bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				health["streaming"] = true
 			}
 		}
+		if v := r.Header.Values("X-InkBot-Updates"); len(v) == 1 && v[0] == "1" {
+			health["version"], health["updates"] = appVersion, b.updates != nil
+		}
 		if b.views.available() {
 			health["rmShot"] = true
 		}
@@ -139,6 +143,8 @@ func (b *bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, health)
 	case "/v1/view/reserve", "/v1/view/claim", "/v1/view/discard":
 		b.views.serve(w, r)
+	case "/v1/update":
+		b.update(w, r)
 	case "/v1/chat/cancel":
 		b.cancelChat(w, r)
 	case "/v1/chat":
@@ -169,6 +175,10 @@ func (b *bridge) chat(w http.ResponseWriter, r *http.Request) {
 		b.active.Store(nil)
 		close(slot.done)
 	}()
+	if b.updates.installing() {
+		fail(w, http.StatusServiceUnavailable, "InkBot is restarting for an update.")
+		return
+	}
 
 	body, err := io.ReadAll(http.MaxBytesReader(w, r.Body, maxBodyBytes))
 	if err != nil {

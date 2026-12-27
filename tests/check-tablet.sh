@@ -10,6 +10,7 @@ export work HOME="$work/ignored"
 home=$work/home
 bundle=$work/bundle
 app=$home/inkbot
+marker=$app/.inkbot-install
 helper=$app/inkbot.sh
 package=$home/.vellum/share/inkbot
 unit=$work/system/inkbot.service
@@ -32,6 +33,8 @@ check_xovi() { [ ! -f "$work/incompatible" ] || die 'incompatible'; version=3.29
 systemctl() {
     case "$*" in
         'is-active rm-agent.service'|'is-active inkcolumn.service'|'cat inkbot.service') return 1 ;;
+        'show inkbot-update.service --property=LoadState --value')
+            if [ -e "$work/updating" ]; then echo loaded; else echo not-found; fi ;;
         daemon-reload) ;;
         'stop inkbot.service'|'restart inkbot.service')
             printf '%s\n' "$1" >> "$work/log"
@@ -86,6 +89,17 @@ calls() {
 }
 
 "$bundle/inkbot.sh" install >/dev/null
+# Neither manual copy nor stage self-authorizes an arbitrary local build.
+absent "$marker"
+for f in "$app" "$app/ui" "$helper" "$app/inkbot" "$app/inkbot-pdf"; do [ "$(stat -c %a "$f")" = 700 ]; done
+for f in "$app/ui/Updates.qml" "$app/inkbot.service" "$app/LICENSE" "$app/demo.env" "$app/inkbot.qmd"; do
+    [ "$(stat -c %a "$f")" = 600 ]
+done
+printf '0.6.0 %064d\n' 1 > "$marker"
+: > "$work/updating"
+for op in stop uninstall setup resume; do reject "$helper" "$op"; done
+reject "$helper" start demo
+rm "$work/updating"
 reject "$helper" resume
 reject "$helper" resume demo
 reject "$helper" setup extra
@@ -242,12 +256,21 @@ absent "$unit"; absent "$app/mode.env"; absent "$app/chatgpt.env"
 : > "$profile/config.json"
 : > "$providers/custom.json"
 "$bundle/inkbot.sh" stage arm64 "$package"
+absent "$package/.inkbot-install"
+[ -f "$package/ui/Updates.qml" ]
 mv "$package/inkbot.qmd" "$package/inkbot.qmd.in"
 chmod 644 "$package/demo.env"
 managed=$package/inkbot.sh
 reject "$managed" vellum-link
 "$managed" vellum-cleanup purge
+mv "$marker" "$work/marker"
+ln -s "$work/marker" "$marker"; reject "$helper" uninstall; rm "$marker"
+ln "$work/marker" "$marker"; reject "$helper" uninstall; rm "$marker"
+echo unknown > "$marker"; reject "$helper" uninstall; rm "$marker"
+mv "$work/marker" "$marker"
 "$helper" uninstall >/dev/null
+absent "$marker"
+absent "$app"
 [ -f "$profile/config.json" ]; [ -f "$key" ]; [ -f "$providers/custom.json" ]
 "$managed" vellum-link
 printf 'chatgpt\n' > "$work/answer"
@@ -256,6 +279,7 @@ printf 'chatgpt\n' > "$work/answer"
 "$helper" start custom >/dev/null
 [ "$(readlink "$app/mode.env")" = "$package/custom.env" ]
 [ "$("$helper" resume)" = custom ]
+absent "$package/.inkbot-install"
 "$managed" vellum-cleanup
 calls setup chatgpt-status restart check-custom restart check-custom restart stop
 absent "$app"; absent "$package/chatgpt.env"; absent "$package/custom.env"

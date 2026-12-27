@@ -25,6 +25,11 @@ func main() {
 	}
 	if len(os.Args) == 2 {
 		switch os.Args[1] {
+		case "update-job":
+			if runUpdateJob() != nil {
+				log.Fatal("InkBot update did not complete.")
+			}
+			return
 		case "claude-status":
 			if !setupModeSaved("live") {
 				log.Fatal("Claude settings missing or unsafe. Run InkBot setup.")
@@ -58,6 +63,7 @@ func main() {
 	if handler == nil {
 		return // offline profile command
 	}
+	handler.updates = localUpdateManager()
 	server := http.Server{
 		Addr:              listenAddr,
 		Handler:           handler,
@@ -69,6 +75,7 @@ func main() {
 	}
 	log.Printf("InkBot listening on %s (demo=%t, provider=%s)", listenAddr, *demo, handler.provider())
 	err = serve(&server)
+	handler.updates.close()
 	handler.views.close()
 	if err != nil {
 		log.Fatal(err)

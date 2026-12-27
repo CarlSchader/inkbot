@@ -4,9 +4,9 @@ For the standalone installer, see [Quick install](../README.md#quick-install-fro
 
 - [Compatibility and safety](#before-installing-on-a-tablet) · [Installation options](#install-on-the-tablet) · [Offline demo](#start-the-offline-demo)
 - [Providers](#choose-a-provider) · [Saved documents](#ask-about-saved-documents) · [Controls and privacy](#using-the-panel-and-what-leaves-the-tablet)
-- [Stop or uninstall](#stop-roll-back-or-uninstall) · [Troubleshooting and development](#troubleshooting-and-development)
+- [In-app updates](setup.md#in-app-updates) · [Stop or uninstall](#stop-roll-back-or-uninstall) · [Troubleshooting and development](#troubleshooting-and-development)
 
-This is an **experimental, unofficial** extension, not an app from reMarkable, OpenAI or Anthropic. It uses [XOVI and qt-resource-rebuilder](https://github.com/asivery/rm-xovi-extensions) to add a Qt Quick panel to the existing document view. A small Go service on the tablet contacts only the selected provider. No companion computer is needed unless you run your own model there. The offline demo has run on a physical Paper Pro with OS 3.28.0.172; this does not guarantee compatibility with other firmware, hardware, or live services. Try the demo first.
+This is an **experimental, unofficial** extension, not an app from reMarkable, OpenAI or Anthropic. It uses [XOVI and qt-resource-rebuilder](https://github.com/asivery/rm-xovi-extensions) to add a Qt Quick panel to the existing document view. A small Go service on the tablet sends chat requests to the selected provider. Eligible standalone installs also [check GitHub for updates](setup.md#in-app-updates). No companion computer is needed unless you run your own model there. The offline demo has run on a physical Paper Pro with OS 3.28.0.172; this does not guarantee compatibility with other firmware, hardware, or live services. Try the demo first.
 
 ## Try it on a computer
 
@@ -82,7 +82,7 @@ tar -xzf inkbot.tar.gz
 ./inkbot-bundle/inkbot.sh install
 ```
 
-The manual installer creates `/home/root/inkbot/` and the firmware-pinned QMD link. It refuses to overwrite an existing installation. Remove the archive and `inkbot-bundle/` once installation succeeds.
+The manual installer creates `/home/root/inkbot/` and the firmware-pinned QMD link. It refuses to overwrite an existing installation. Remove the archive and `inkbot-bundle/` once installation succeeds. Installing an archive by hand does **not** enable [in-app updates](setup.md#in-app-updates).
 
 ## Start the offline demo
 
@@ -100,7 +100,7 @@ Test on a disposable notebook first. Check the right-edge launcher, Marker and f
 
 ## Choose a provider
 
-On a standalone installation, run `bash inkbot-setup --login` on your **computer**. Pick an existing connection or explicitly replace its settings. For Vellum or a manual setup outside the installer’s checks, use the [wizard over your own SSH tunnel](setup.md#use-the-wizard-without-the-installer) or the individual commands below. Changing the bridge requires a new chat. Save anything you need first.
+On a standalone installation, run `bash inkbot-setup --login` on your **computer** using the setup script for the installed version. Pick an existing connection or explicitly replace its settings. For Vellum or a manual setup outside the installer’s checks, use the [wizard over your own SSH tunnel](setup.md#use-the-wizard-without-the-installer) or the individual commands below. Changing the bridge requires a new chat. Save anything you need first.
 
 ### Use your ChatGPT plan
 
@@ -200,6 +200,7 @@ Don't overwrite managed files. Symlinks, group/world-writable files and other bu
 - **Notebook images:** on the optional tablet setup, rm-shot captures only the exposed left rectangle (618×1872). The bridge removes the temporary PNG before showing the 507×1536 preview. The desktop preview instead uses Qt to attach the exposed sample page directly at send time. Neither path resends page images with later turns. The selection resets after success, closing, clearing or switching documents.
 - **Temporary files:** the tablet crop uses a private root-only directory on RAM-backed `/run` (tmpfs). An interrupted or late capture can leave a file there until reboot. Empty private directories can also remain. The third-party plugin may report the random filename in its logs and to other broker clients.
 - **Chat and drafts live in memory**, not per document. **A new document can inherit the previous chat**, including its text and ink history on the next send. Use **New chat → Clear?** before changing topics or documents. Restarting the UI can lose the conversation. The bridge doesn't save chat, images or keys to logs. Live requests are subject to the selected provider's data policies.
+- **Release checks** are separate from chat. On eligible standalone installs, opening the panel in a live mode can contact GitHub once per 24 hours. Turn off **Daily checks** under [Updates](setup.md#in-app-updates) to check only on request. The offline demo never checks automatically.
 - The bridge listens only on `127.0.0.1:47831`. Other local processes can still submit questions, request document access or spend your plan allowance or API credit. Only install trusted extensions. A device administrator can read local credentials and the running process environment. Don't expose or forward the port. Stop the bridge when not in use.
 
 Limits: 4,096 UTF-8 bytes of user text per turn, 1,024 strokes / 16,384 points per ink pad, a page PNG up to 1,536 pixels per side and 4 MiB, and an 8 MiB total request. One request runs at a time. Replies are plain text, up to 32 KiB. Claude also has a 1,024-token output cap. The ChatGPT plan route does not accept an output-token cap.
@@ -219,7 +220,7 @@ reManager's **Start without mods** is equivalent to `xovi/stock`. Stopping the b
 - **Manual:** `/home/root/inkbot/inkbot.sh uninstall` removes app files and the QMD link. It keeps the key. If no longer needed, delete `/home/root/.config/inkbot.env` separately. Removing a local key doesn't revoke it with Anthropic.
 - **Collision on install:** Vellum may have unpacked private files even if a conflicting manual install blocked activation. If `vellum info -e inkbot` reports it installed, remove the failed package with `vellum del inkbot`, then remove the manual install and retry. Don't force-overwrite files or symlinks.
 
-For an app upgrade, keep the last working package or archive. Upgrade with a newer signed APK or reinstall a fresh manual bundle. Vellum upgrades stop the bridge and remove the old generated QMD; explicitly start the demo again. **Before firmware updates**, return to stock and remove InkBot. Recheck compatibility, follow Vellum's OS recovery prompts if applicable and rebuild the XOVI hashtable before reinstalling.
+For app upgrades, keep the last working package or archive. Use [Updates](setup.md#in-app-updates) on an eligible standalone install, a newer signed APK for Vellum, or reinstall a fresh manual bundle for a custom build. Vellum upgrades stop the bridge and remove the old generated QMD; explicitly start the demo again. **Before firmware updates**, return to stock and remove InkBot. Recheck compatibility, follow Vellum's OS recovery prompts if applicable and rebuild the XOVI hashtable before reinstalling.
 
 ## Troubleshooting and development
 

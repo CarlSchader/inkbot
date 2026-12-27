@@ -11,10 +11,10 @@
 
 ## Verify the download
 
-To check the script **before** running it, use a new empty directory instead of the quick-install command:
+These instructions target **v0.6.0**. For an older download, use its matching checksums and guide, for example [v0.5.0](https://github.com/CarlSchader/inkbot/blob/v0.5.0/docs/setup.md#verify-the-download). To check the script **before** running it, use a new empty directory instead of the quick-install command:
 
 ```sh
-base=https://github.com/CarlSchader/inkbot/releases/download/v0.5.0
+base=https://github.com/CarlSchader/inkbot/releases/download/v0.6.0
 curl -qfsSL --proto '=https' --proto-redir '=https' "$base/inkbot-setup" -o inkbot-setup &&
 curl -qfsSL --proto '=https' --proto-redir '=https' "$base/SHA256SUMS" -o SHA256SUMS &&
 grep -E '^[0-9a-f]{64}  inkbot-setup$' SHA256SUMS |
@@ -39,7 +39,7 @@ A first install asks for `yes` twice: once for the full installation plan, once 
 
 ## Return later
 
-Run these separately in the directory containing the downloaded script:
+Use the setup script **matching the installed app version**. After an in-app upgrade, download `inkbot-setup` from the [corresponding release](https://github.com/CarlSchader/inkbot/releases) before using it again. Run only the command you need:
 
 | Goal | Command |
 | --- | --- |
@@ -52,9 +52,25 @@ Run these separately in the directory containing the downloaded script:
 
 Use `--cli` without `--login` for terminal setup on a first install. Wait for each prompt, enter keys only with echo disabled, and use `q` at the picker to quit. A **new** ChatGPT authorization still requires the browser on this computer. Don't pipe answers or run a session recorder.
 
+## In-app updates
+
+**Coming from standalone 0.4.0 or 0.5.0?** Those versions don't have an updater. Use [quick install](../README.md#quick-install-from-macos-or-linux) once more on your computer. Run the new script **without** `--login` or `--resume`, review the upgrade plan and select your saved provider if you want to keep using it. The installer recognizes the exact release builds and retains the old app, for example `/home/root/.inkbot-previous-0.5.0`.
+
+Starting with 0.6.0, eligible standalone installations can update **InkBot only**. This does not update the tablet OS or XOVI, install extensions or change what starts at boot.
+
+1. **Check.** Opening InkBot in live mode can check GitHub for the latest stable release. **Daily checks** are on by default; turn them off in **Updates** to check only on request. There is no background schedule. Each check, even a failed or manual one, postpones the next automatic check for 24 hours. The preference and timer survive restarts. **Check for updates** also works in demo mode, which never checks automatically.
+2. **Decide.** After any reply finishes, tap **Updates** (or the highlighted version) to see the installed version and read a summary of what's new. **Later** hides the reminder for that version; a manual check can still find it. **Update now** downloads and verifies the app but does **not** install it. **Cancel** discards the download. A verified download expires after ten minutes if you don't confirm.
+3. **Save and install.** Finish writing, save your notebook and copy out any chat or drafts you need. **The notebook UI will restart and in-memory chat will be lost.** Tap **I’ve saved my work**, then **Install & restart**. Leave the tablet powered on. When the UI returns, reopen InkBot and check the installed version and provider.
+
+**Privacy and trust:** Checks fetch [release information](https://github.com/CarlSchader/inkbot/releases) from GitHub, not your AI provider. GitHub sees your IP address and an InkBot user agent, not your keys, device ID, chats or notes. Only **Update now** requests an app archive. InkBot verifies the official release, filename, size and GitHub-reported SHA-256 over HTTPS. This detects mismatches; it is **not** an independent publisher signature. If verification fails, stop rather than bypassing it.
+
+**If updates are unavailable:** Check Wi-Fi, clock and free space. InkBot needs a registered standalone installation, [supported firmware and the expected XOVI setup](#before-you-begin). If you installed the official 0.6.0 archive by hand, run the matching `bash inkbot-setup` without flags. It offers registration without replacing the app only if the installed files match exactly. Never edit installer markers to bypass checks. A release changing the app layout or service may require a new desktop installer. Use the [original installation method](manual.md#install-on-the-tablet) for custom builds, extra mods, Vellum or Home Manager.
+
 ## Upgrades, cancellation and recovery
 
-- **Upgrade:** run the new installer without `--login` or `--resume`. It recognizes the pinned standalone 0.4.0 build, stops its bridge if running and keeps the old app in `/home/root/.inkbot-previous-0.4.0`. It won't overwrite an existing backup or upgrade an unknown build. Keep the backup until you have verified the new version. For other versions or modified files, follow the [manual migration and removal instructions](manual.md#stop-roll-back-or-uninstall).
+- **In-app update:** the updater keeps the previous app in `/home/root/.inkbot-previous-<version>` and preserves your selected provider and settings. It refuses to overwrite a backup. If the replacement fails, it attempts to restore the old app and bridge. A failed UI restart may require [manual stock recovery](manual.md#troubleshooting-and-development); the updater won't restart the UI a second time.
+- **Unsure whether installation finished?** A disconnected bridge during restart is not proof of success. Wait for the notebook UI. If the waiting screen persists, tap **Check status** when available. Check **Updates** for the last result and running version. If needed, check `systemctl is-active inkbot-update.service` over USB SSH. Don't start another install or change providers while the job is active. Keep the backup until you've verified the result.
+- **Other versions or modified files:** follow the [manual migration and removal instructions](manual.md#stop-roll-back-or-uninstall).
 - **Canceled:** declining the initial install plan makes no installation. Canceling the provider wizard does not undo an installation already completed. Re-run setup to continue. Declining activation can leave the bridge running with a stock UI; use `--resume` later or stop the bridge from the tablet. Don't assume an earlier provider has stopped after an error.
 - **Interrupted:** a bounded installation job can outlive a dropped SSH connection. Reconnect, check `systemctl is-active inkbot-setup.service` on the tablet, and wait for any active job to finish. Don't remove staging files in use, force a second run or repeatedly restart a failing UI. A failed activation after loading XOVI can trigger one attempt to restore stock. If the UI is unavailable, follow [stock recovery](manual.md#troubleshooting-and-development).
 - **Busy port or stale link:** close the earlier sign-in session, wait for expiry if necessary and get a new invitation. Do not bypass SSH verification or use another computer's link.
@@ -75,14 +91,16 @@ Open the printed link on that computer. Append `--cli` to the remote command to 
 
 For development, [try the desktop preview](manual.md#try-it-on-a-computer) or [build and install your own manual archive](manual.md#b-manual-archive). Do not run `installer/setup.sh` directly: it is a template.
 
-To reproduce the **published v0.5.0 installer**, run the following in a clean checkout of the [v0.5.0 tag](https://github.com/CarlSchader/inkbot/tree/v0.5.0) (`c49ff3d61972a1408df86944ac1b31b53b5a94c3`), not the latest `main`. The archive includes `README.md`, so even a documentation change alters its checksum and the script that pins it.
+To reproduce an installer, run the following in a clean checkout of its exact release tag, not the latest `main`. The example is for **v0.6.0**. For [v0.5.0](https://github.com/CarlSchader/inkbot/tree/v0.5.0) (`c49ff3d61972a1408df86944ac1b31b53b5a94c3`), use the [matching build steps](https://github.com/CarlSchader/inkbot/blob/v0.5.0/docs/setup.md#build-from-source). The archive includes `README.md`, so even a documentation change alters its checksum and the script that pins it.
 
 ```sh
 out=$(mktemp -d) &&
 bundle=$(nix build --no-link --print-out-paths .#bundle) &&
-cp "$bundle/inkbot.tar.gz" "$out/inkbot-0.5.0.tar.gz" &&
-make setup SETUP_BUNDLE="$out/inkbot-0.5.0.tar.gz" SETUP_OUTPUT="$out/inkbot-setup"
+cp "$bundle/inkbot.tar.gz" "$out/inkbot-0.6.0.tar.gz" &&
+make setup SETUP_BUNDLE="$out/inkbot-0.6.0.tar.gz" SETUP_OUTPUT="$out/inkbot-setup"
 make test-setup
 ```
 
-The generated script still fetches the **published v0.5.0 archive**; it does not upload an arbitrary local build. A different digest or missing release stops setup. The installer tests run on Linux with Bash, Python 3, common GNU utilities and synthetic SSH and service fixtures; no tablet or live account is needed.
+The generated script still fetches the **published v0.6.0 archive**; it does not upload an arbitrary local build. A different digest or missing release stops setup. The installer tests run on Linux with Bash, Python 3, common GNU utilities and synthetic SSH and service fixtures; no tablet or live account is needed.
+
+**Release maintainers:** Use a stable `vX.Y.Z` tag in `CarlSchader/inkbot`, not a draft or prerelease. Alongside `inkbot-setup` and `SHA256SUMS`, upload exactly one `inkbot-X.Y.Z.tar.gz` (the same bundle pinned by the installer, at most 32 MiB). Verify that GitHub reports its size and SHA-256. Open the release notes with a short plain-text paragraph describing what changed. The tablet shows at most six lines and 600 characters from that introduction. Put headings, links, commands and installation instructions after a blank line.

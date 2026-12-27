@@ -87,6 +87,9 @@ in
           test -x "$app/launch"
           test -f "$app/ui/ChatOverlay.qml"
           test -f "$app/ui/DocumentAccess.qml"
+          test -f "$app/ui/Updates.qml"
+          test ! -e "$app/.inkbot-install"
+          test ! -L "$app/.inkbot-install"
           grep -Fxq 'Environment=HOME=/home/root' "$app/inkbot-hm.service"
           grep -Fxq "ExecStart=$(readlink -f "$app/launch")" "$app/inkbot-hm.service"
         done

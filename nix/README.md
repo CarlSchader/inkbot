@@ -110,6 +110,6 @@ Only the **quoted absolute filename** goes into Nix. Keep the key outside the fl
 ### Update or remove
 
 - **Before changing or removing InkBot:** save documents, run `~/xovi/stock` to unload all XOVI mods, then `~/inkbot/inkbotctl stop` to stop the bridge and remove its runtime unit and generated QMD. Stopping the bridge alone doesn't unload the UI.
-- **Update:** from the tablet configuration, run `nix flake update inkbot`, review `flake.lock`, then switch and start again. Keep the last working configuration and lock file for rollback.
+- **Update:** Home Manager installations do not use InkBot's in-app updater. From the tablet configuration, run `nix flake update inkbot`, review `flake.lock`, then switch and start again. Keep the last working configuration and lock file for rollback.
 - **Remove or change installation method:** keep the module imported, set `programs.inkbot.enable = false;` and switch once so its cleanup runs. Only then remove the InkBot settings, import and flake input. Keep any XOVI settings needed by other mods. The key file is not removed or revoked.
 - **Before an OS update:** disable InkBot first. Afterwards [restore reNix](https://github.com/cyprienruffino/reNix#installing), recheck InkBot firmware compatibility and rebuild the XOVI hashtable before re-enabling. Never reuse a stale firmware pin.

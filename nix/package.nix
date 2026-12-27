@@ -34,11 +34,12 @@ let
     ../ui/RmShot.qml
     ../ui/TextKeyboard.qml
     ../ui/Transcript.qml
+    ../ui/Updates.qml
   ];
 in
 stdenvNoCC.mkDerivation {
   pname = "inkbot" + lib.optionalString (tabletTarget != null) "-${target.GOARCH}";
-  version = "0.5.0";
+  version = "0.6.0";
   src = lib.fileset.toSource {
     root = ../.;
     fileset = lib.fileset.unions (

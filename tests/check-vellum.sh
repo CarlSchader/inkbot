@@ -21,7 +21,7 @@ lic=home/root/.vellum/licenses/inkbot
 mkdir -p "$work/$app/ui" "$work/$lic"
 cp LICENSE tablet/inkbot.sh tablet/inkbot.service "$work/$app/"
 cp tablet/inkbot.qmd "$work/$app/inkbot.qmd.in"
-for name in ChatOverlay DocumentAccess InkPad KeyButton PageContext RmShot TextKeyboard Transcript; do
+for name in ChatOverlay DocumentAccess InkPad KeyButton PageContext RmShot TextKeyboard Transcript Updates; do
     cp "ui/$name.qml" "$work/$app/ui/"
 done
 printf 'INKBOT_FLAGS=-demo\n' > "$work/$app/demo.env"
@@ -88,16 +88,16 @@ if readelf -d ".$base/inkbot-pdf" | grep -Eq 'RPATH|RUNPATH|libpdfium'; then exi
 reject() { if "$@" >/dev/null 2>&1; then echo "unexpected success: $*" >&2; exit 1; fi; }
 absent() { [ ! -e "$1" ] && [ ! -L "$1" ] || { echo "unexpected: $1" >&2; exit 1; }; }
 mkdir -p "$app" "$(dirname "$key")" "$(dirname "$patch")"
-echo manual > "$app/marker"
+echo manual > "$app/.inkbot-install"
 echo fixture > "$key"
 (umask 077; mkdir "$(dirname "$profile")"; echo fixture > "$profile")
 reject sh .pre-install
 mv home/root/.vellum /home/root/
 reject sh .post-install
 VELLUM_PURGE=1 sh .pre-deinstall
-grep -qx manual "$app/marker"
+grep -qx manual "$app/.inkbot-install"
 grep -qx fixture "$key"; grep -qx fixture "$profile"
-rm "$app/marker"; rmdir "$app"
+rm "$app/.inkbot-install"; rmdir "$app"
 ln -s /unrelated "$patch"
 reject sh .pre-install
 reject sh .post-install
@@ -124,6 +124,8 @@ sh .pre-install
 sh .post-install
 [ "$(readlink "$app")" = "$base" ]
 [ -x "$app/inkbot" ]
+# Managed installs may show update guidance but never gain standalone authority.
+absent "$base/.inkbot-install"
 absent "$key"
 echo fixture > "$key"
 reject "$app/inkbot.sh" uninstall
@@ -139,6 +141,7 @@ sh .pre-upgrade
 absent "$app"; absent "$patch"; absent "$base/mode.env"; absent "$base/custom.env"; absent "$base/inkbot.qmd"
 sh .post-upgrade
 [ "$(readlink "$app")" = "$base" ]
+absent "$base/.inkbot-install"
 sh .pre-deinstall
 absent "$app"; grep -qx fixture "$key"; grep -qx fixture "$profile"
 sh .post-install
