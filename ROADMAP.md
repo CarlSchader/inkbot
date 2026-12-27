@@ -1,18 +1,19 @@
 # InkBot roadmap
 
-## 0.7.0 — A workspace for each document
+## 0.7.1 — Stable
 
-InkBot now reopens [local chats](docs/manual.md#local-chat-history) by document and profile, renders Markdown and math in replies, and lets you drag the sidebar to resize it.
+InkBot reopens [local chats](docs/manual.md#local-chat-history) by document and profile, renders Markdown and math, and lets you resize the sidebar. [0.7.1](docs/manual.md#release-notes) improves fast replies and reduces button flicker while writing.
 
-**Next: test on a physical reMarkable Paper Pro.** Validation of 0.6.0 is still pending: check live ink, streaming and **Stop**. Then test the upgrade to 0.7.0, chat restoration, formatted replies, resizing and rollback.
+## 0.8.0 — Unreleased PR
+
+- [Circle and ask](docs/manual.md#circle-and-ask) about a box on a saved page.
+- [Jump to a source page](docs/manual.md#quick-actions-and-sources) in the open document on supported firmware.
+- Start an editable draft with Summarize, Translate, Explain or Proofread.
+- Let tool-enabled live chats request [DuckDuckGo searches](docs/manual.md#web-search), on by default with a persistent off switch.
+
+**Still to verify on a physical Paper Pro:** live ink, streaming and **Stop**, upgrade and rollback from 0.6.0, chat restoration, formatting, resizing, selection accuracy and page jumps. Desktop previews don't establish hardware compatibility.
 
 The milestones below are tentative, not release commitments. Priorities and version targets may change.
-
-## 0.8.0 — Circle and ask
-
-- Circle a passage, equation or diagram with the pen and ask about that selection.
-- Tap a source citation to jump to the cited page.
-- Offer quick actions to summarize, translate, explain or proofread.
 
 ## 0.9.0 — Writing and study
 

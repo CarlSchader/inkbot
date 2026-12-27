@@ -4,6 +4,8 @@
 
 **Upgrading from 0.6.0 or 0.7.0?** Eligible standalone installs can [update from the InkBot panel](#in-app-updates). Saved 0.7.0 chats stay on the tablet, but in-memory chats and drafts won't transfer. From 0.7.0, supported tablets save recent text, pen prompts and replies locally by default, including in demo. InkBot does not encrypt these chats. Use **History** to turn saving off and delete the chat for a document and profile. A live question includes up to five recent exchanges, even when saving is off. [How history works](manual.md#local-chat-history)
 
+**Which version?** The download and build examples below are for [stable v0.7.1](https://github.com/CarlSchader/inkbot/releases/tag/v0.7.1). The [0.8.0 PR](manual.md#release-notes) is unreleased and isn't offered by the updater. In that preview, web search is on by default in live chats with tools, even with a local model. Choose **Web: On → Turn off** before a private question: model-written DuckDuckGo queries can include details from chat or notes. [Web privacy and controls](manual.md#web-search)
+
 ## Before you begin
 
 - [Back up your tablet and check compatibility](manual.md#before-installing-on-a-tablet). Developer Mode on Paper Pro, Move and Pure **factory-resets the tablet**. The installer doesn't enable it. Use firmware 3.24–3.30 only where the document hook works. Keep USB SSH recovery access.
@@ -93,7 +95,7 @@ Open the printed link on that computer. Append `--cli` to the remote command to 
 
 For development, [try the desktop preview](manual.md#try-it-on-a-computer) or [build and install your own manual archive](manual.md#b-manual-archive). Do not run `installer/setup.sh` directly: it is a template.
 
-To reproduce an installer, run the following in a clean checkout of its exact release tag, not the latest `main`. The example is for **v0.7.1**. For earlier versions, use the matching build steps for [v0.7.0](https://github.com/CarlSchader/inkbot/blob/v0.7.0/docs/setup.md#build-from-source) or [v0.6.0](https://github.com/CarlSchader/inkbot/blob/v0.6.0/docs/setup.md#build-from-source). The archive includes `README.md`, so even a documentation change alters its checksum and the script that pins it.
+To reproduce the **v0.7.1** installer, run the following only in a clean checkout of the [released v0.7.1 tag](https://github.com/CarlSchader/inkbot/tree/v0.7.1), **not** this PR or the latest `main`. For earlier versions, use the matching build steps for [v0.7.0](https://github.com/CarlSchader/inkbot/blob/v0.7.0/docs/setup.md#build-from-source) or [v0.6.0](https://github.com/CarlSchader/inkbot/blob/v0.6.0/docs/setup.md#build-from-source). The archive includes `README.md`, so even a documentation change alters its checksum and the script that pins it.
 
 ```sh
 out=$(mktemp -d) &&
@@ -107,6 +109,6 @@ The generated script still fetches the **published v0.7.1 archive**; it does not
 
 **Release maintainers:**
 
-- To support upgrades from 0.6.0 and 0.7.0, retain the exact 18-file USTAR layout, unchanged service and QMD template. Run the previous release's `TestUpdateBundle` on Linux with `INKBOT_TEST_UPDATE_BUNDLE` set to the absolute path of the new archive.
+- To support upgrades from 0.6.0, 0.7.0 and 0.7.1, retain the exact 18-file USTAR layout, unchanged service and QMD template. Run each supported prior release's `TestUpdateBundle` on Linux with `INKBOT_TEST_UPDATE_BUNDLE` set to the absolute path of the new archive.
 - Use a stable `vX.Y.Z` tag in `CarlSchader/inkbot`, not a draft or prerelease. Alongside `inkbot-setup` and `SHA256SUMS`, upload exactly one `inkbot-X.Y.Z.tar.gz` (the same bundle pinned by the installer, at most 32 MiB). Verify that GitHub reports its size and SHA-256.
 - Open the release notes with a short plain-text paragraph describing what changed. The tablet shows at most six lines and 600 characters from that introduction. Put headings, links, commands and installation instructions after a blank line.

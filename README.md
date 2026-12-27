@@ -10,9 +10,11 @@ Type or handwrite a question about a notebook, PDF or EPUB. Read the AI’s repl
 
 **Chat history is on by default** on supported tablets, including demo. InkBot saves recent text, pen prompts and replies locally per document and profile, without encryption. Choose **History → Turn off & delete** to opt out for that chat. Live questions include up to five recent exchanges, even with saving off. [How history works][history]
 
+**[Circle and ask · 0.8.0 PR](docs/manual.md#release-notes) (unreleased).** In this preview, **Web search defaults on** in live chats with tools. Even local models can send DuckDuckGo queries based on your chat or notes. Tap **Web: On → Turn off** before a private question.
+
 ## Quick install from macOS or Linux
 
-Already using standalone 0.6.0 or 0.7.0? [Update from the panel][updates] if eligible.
+The installer below is for **stable 0.7.1**. Already using standalone 0.6.0 or 0.7.0? [Update from the panel][updates] if eligible.
 For a new install, an upgrade from 0.4.0 or 0.5.0, or an unregistered official build, use the steps below. No Vellum or build tools needed. Setup offers XOVI if missing.
 
 1. **Back up first.** Enabling Developer Mode on a Paper Pro, Move or Pure **factory-resets it and erases local data**.
