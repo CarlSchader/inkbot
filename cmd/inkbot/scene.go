@@ -112,6 +112,10 @@ func (d *sceneData) visible(index int) bool {
 // readScene borrows f. Text is the root text document; the optional image
 // contains only visible handwriting, not a composite or a viewport capture.
 func readScene(ctx context.Context, f *os.File, render bool) (string, []byte, error) {
+	return readSceneArea(ctx, f, render, nil)
+}
+
+func readSceneArea(ctx context.Context, f *os.File, render bool, area *sceneSelection) (string, []byte, error) {
 	ctx, cancel := context.WithTimeout(ctx, 3*time.Second)
 	defer cancel()
 	if err := ctx.Err(); err != nil {
@@ -128,7 +132,8 @@ func readScene(ctx context.Context, f *os.File, render bool) (string, []byte, er
 	if _, err := f.ReadAt(data, 0); err != nil || string(data[:len(sceneHeader)]) != sceneHeader {
 		return "", nil, errSceneFormat
 	}
-	var bad, recognized, hideText, hideRoot bool
+	var bad, recognized, hideText, hideRoot, seenInfo bool
+	var paper []byte
 	var textBlock *sceneData
 	var ink *sceneInk
 	if render {
@@ -154,6 +159,10 @@ func readScene(ctx context.Context, f *os.File, render bool) (string, []byte, er
 			b.check(textBlock == nil && minimum <= 1)
 			textBlock = &b
 		case 13: // SceneInfo: current layer, background, root text, paper size
+			if area != nil && seenInfo {
+				return "", nil, errSceneSelection
+			}
+			seenInfo = true
 			b.check(minimum <= 1)
 			b.sub(1)
 			if len(b.data) != 0 && b.data[0] == 0x2c {
@@ -168,7 +177,10 @@ func readScene(ctx context.Context, f *os.File, render bool) (string, []byte, er
 				tag := b.number()
 				field := tag >> 4
 				b.check(tag&15 == 12 && field > last && field <= 127)
-				b.take(int(b.word()))
+				value := b.take(int(b.word()))
+				if field == 5 {
+					paper = value
+				}
 				last = field
 			}
 		case 2: // TreeNode: never return the layer name.
@@ -203,8 +215,13 @@ func readScene(ctx context.Context, f *os.File, render bool) (string, []byte, er
 	if hideRoot {
 		return "", nil, nil
 	}
+	if area != nil && !area.matchesPaper(paper) {
+		return "", nil, errSceneSelection
+	}
+	// Text and its reflow-dependent anchors cannot be located precisely
+	// within a selection. Never return the root text as a fallback.
 	var text string
-	if textBlock != nil && !hideText {
+	if area == nil && textBlock != nil && !hideText {
 		text, err = sceneText(ctx, *textBlock, ink)
 		if err != nil {
 			return "", nil, err
@@ -212,7 +229,7 @@ func readScene(ctx context.Context, f *os.File, render bool) (string, []byte, er
 	}
 	var png []byte
 	if render {
-		png, err = ink.render(ctx)
+		png, err = ink.render(ctx, area)
 	}
 	if ctx.Err() != nil {
 		return "", nil, ctx.Err()

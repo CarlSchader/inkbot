@@ -70,6 +70,7 @@ func main() {
 	}
 	handler.updates = localUpdateManager()
 	handler.history = localHistory(handler)
+	handler.search = searchWeb
 	server := http.Server{
 		Addr:              listenAddr,
 		Handler:           handler,

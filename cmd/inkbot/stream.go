@@ -15,12 +15,14 @@ import (
 // The local protocol is deliberately narrower than any provider's event
 // stream. Deltas are ephemeral; only a terminal reply may enter chat history.
 type streamEvent struct {
-	Delta   string   `json:"delta,omitempty"`
-	Reset   bool     `json:"reset,omitempty"`
-	Reply   string   `json:"reply,omitempty"`
-	Sources []string `json:"sources,omitempty"`
-	Error   string   `json:"error,omitempty"`
-	Status  int      `json:"status,omitempty"`
+	Delta       string   `json:"delta,omitempty"`
+	Reset       bool     `json:"reset,omitempty"`
+	Reply       string   `json:"reply,omitempty"`
+	Sources     []string `json:"sources,omitempty"`
+	SourcePages []int    `json:"sourcePages,omitempty"`
+	WebStatus   string   `json:"webStatus,omitempty"`
+	Error       string   `json:"error,omitempty"`
+	Status      int      `json:"status,omitempty"`
 }
 
 func (t *modelTurn) serveStream(ctx context.Context, w http.ResponseWriter, docs *documentTools, step providerStep) {
@@ -63,7 +65,7 @@ func (t *modelTurn) serveStream(ctx context.Context, w http.ResponseWriter, docs
 		}
 		return
 	}
-	write(streamEvent{Reply: reply, Sources: docs.sources()})
+	write(docs.answer(reply))
 }
 
 func streamInterrupted() *problem {
