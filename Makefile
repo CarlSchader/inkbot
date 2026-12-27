@@ -3,7 +3,7 @@ QMLTESTRUNNER ?= qmltestrunner
 BUNDLE := dist/rm-agent-bundle
 UI := ui/ChatOverlay.qml ui/InkPad.qml ui/KeyButton.qml ui/PageContext.qml ui/TextKeyboard.qml ui/Transcript.qml
 TABLET := tablet/rm-agent.sh tablet/rm-agent.qmd tablet/rm-agent.service
-FILES := rm-agent-armv7 rm-agent-arm64 README.md $(UI) $(notdir $(TABLET))
+FILES := rm-agent-armv7 rm-agent-arm64 LICENSE README.md $(UI) $(notdir $(TABLET))
 
 .PHONY: package armv7 arm64 demo test integration clean
 
@@ -11,7 +11,7 @@ FILES := rm-agent-armv7 rm-agent-arm64 README.md $(UI) $(notdir $(TABLET))
 package: armv7 arm64
 	mkdir -p $(BUNDLE)/ui
 	cp $(UI) $(BUNDLE)/ui/
-	cp $(TABLET) README.md $(BUNDLE)/
+	cp $(TABLET) LICENSE README.md $(BUNDLE)/
 	tar -czf dist/rm-agent.tar.gz -C dist $(addprefix rm-agent-bundle/,$(FILES))
 
 armv7: TARGET := GOARCH=arm GOARM=7

@@ -21,18 +21,33 @@ On Nix, open a shell with `nix shell nixpkgs#go nixpkgs#gnumake nixpkgs#qt6.qtde
 
 **Back up your documents off the tablet and verify the backup.** Enabling [Developer Mode](https://remarkable.guide/tech/developer-mode.html) on Paper Pro, Paper Pro Move or Paper Pure **factory-resets the device and erases local data**. Recovery can also erase data. Third-party UI mods can crash the notebook app, interfere with writing or require recovery. If you are not comfortable with that risk, use the desktop preview only.
 
-| Tablet | Binary selected by `uname -m` | Access |
-| --- | --- | --- |
-| reMarkable 1, reMarkable 2 | `armv7l` → ARMv7 | USB SSH |
-| Paper Pro, Paper Pro Move, Paper Pure | `aarch64` → ARM64 | Developer Mode, USB SSH |
+| Tablet | `uname -m` | Vellum package | Access |
+| --- | --- | --- | --- |
+| reMarkable 1, reMarkable 2 | `armv7l` | `armv7` | USB SSH |
+| Paper Pro, Paper Pro Move, Paper Pure | `aarch64` | `aarch64` | Developer Mode, USB SSH |
 
 - **Target firmware:** `IMG_VERSION` 3.24.x.x through 3.30.x.x **where XOVI and this document hook work**. This is a selector-based allowlist, not a guarantee for every model or build. Avoid betas. Other versions are refused. Check with `grep '^IMG_VERSION=' /etc/os-release` on the tablet.
 - Establish [USB SSH access](https://remarkable.guide/guide/access/ssh.html) as `root`. Keep recovery access available even if the screen stops responding. Use the tablet's USB address (usually `10.11.99.1`) and verify its host key.
-- Install a compatible [XOVI release](https://github.com/asivery/rm-xovi-extensions#to-install-xovi) with **qt-resource-rebuilder** in `/home/root/xovi`. XOVI itself isn't bundled. Save and close documents, run `/home/root/xovi/rebuild_hashtable` interactively after installing/updating XOVI or changing firmware, and wait for it to finish. Confirm XOVI works without rm-agent first. Do **not** configure XOVI to start at boot or edit `xochitl.service`.
+- Both methods use [XOVI](https://github.com/asivery/rm-xovi-extensions#to-install-xovi) with **qt-resource-rebuilder 19.x** in `/home/root/xovi`. Don't configure XOVI to start at boot or edit `xochitl.service`. Keep a way to return to stock.
 
-## Build and install
+## Install on the tablet
 
-On the **computer**, build with Go, Make and `tar`, then transfer over USB:
+Choose **one** method. If you already installed rm-agent, [remove the old installation](#stop-roll-back-or-uninstall) before switching methods. The API key can stay in place.
+
+### A. Vellum or reManager (locally signed package)
+
+**Not yet in the [Vellum catalog](https://vellum.delivery).** Until it is listed, `vellum add rm-agent` and reManager's Discover search are **not** installation options. A Vellum APK here is a Linux package for the tablet, not an Android app.
+
+1. Set up [Vellum](https://github.com/vellum-dev/vellum-cli#installation) over SSH or using [reManager](https://remanager.io). In the tablet shell or reManager Terminal, run `vellum update` and `vellum add xovi qt-resource-rebuilder`. Installing them explicitly helps keep them when removing rm-agent. Don't install Vellum's XOVI over a manual XOVI setup.
+2. On your computer, follow the [signed build and sideload guide](https://github.com/CarlSchader/rm-agent/blob/main/packages/README.md). Use **only** the APK matching your tablet from `dist/armv7/` or `dist/aarch64/`. Transfer it and its verified **public** signing key over USB SSH or reManager's file browser. Never transfer a private key or disable signature verification.
+3. Run the guide's tablet install step **once**. It uses `vellum add` on the staged APK and removes the temporary trust key. Vellum installs under `/home/root/.vellum/share/rm-agent` and links `/home/root/rm-agent` to it. No bridge or mod is activated on install.
+4. **Save and close documents.** Run `/home/root/xovi/rebuild_hashtable` interactively if installing/updating XOVI or qt-resource-rebuilder or changing firmware. In reManager use **Rebuild hashtable**. Wait for completion, then [start the demo](#start-the-offline-demo).
+
+reManager uses Vellum's catalog. If rm-agent is listed in future, install it via Discover or `vellum add rm-agent` instead of sideloading. Use **Terminal** for the explicit demo/live commands; there is no custom rm-agent button in reManager.
+
+### B. Manual archive
+
+Install [XOVI with qt-resource-rebuilder](https://github.com/asivery/rm-xovi-extensions#to-install-xovi) first. With work saved and closed, run `/home/root/xovi/rebuild_hashtable` interactively on the tablet, including after updates. Wait for it to finish. On the **computer**, build with Go, Make and `tar`, then transfer over USB:
 
 ```sh
 make package
@@ -48,12 +63,21 @@ In the **tablet's SSH shell**, with documents saved and closed:
 cd /home/root
 tar -xzf rm-agent.tar.gz
 ./rm-agent-bundle/rm-agent.sh install
-./rm-agent/rm-agent.sh start demo
 ```
 
-Check `curl -fsS http://127.0.0.1:47831/health` (or `wget -qO- http://127.0.0.1:47831/health`). Once it returns `"ok":true` and `"demo":true`, run `/home/root/xovi/start` to restart the tablet UI.
+The manual installer creates `/home/root/rm-agent/` and the firmware-pinned QMD link. It refuses to overwrite an existing installation. Remove the archive and `rm-agent-bundle/` once installation succeeds.
 
-The installer refuses to overwrite an existing installation. It creates `/home/root/rm-agent/` and a single `rm-agent.qmd` link in `/home/root/xovi/exthome/qt-resource-rebuilder/`. Starting the bridge adds a **runtime-only** systemd link in `/run/systemd/system/`. No remount, boot enablement or change to the stock UI files is required by rm-agent.
+## Start the offline demo
+
+For **either installation**, run this on the tablet, not your computer:
+
+```sh
+/home/root/rm-agent/rm-agent.sh start demo
+```
+
+Check `curl -fsS http://127.0.0.1:47831/health` (or `wget -qO- http://127.0.0.1:47831/health`). Once it returns `"ok":true` and `"demo":true`, save and close documents, then run `/home/root/xovi/start` or use **Start with mods** in reManager. This restarts the tablet UI.
+
+Starting checks the tablet, OS and XOVI hashtable. On a Vellum install, the first explicit `start demo` or `start live` also pins the QMD to this exact OS build and links it into `/home/root/xovi/exthome/qt-resource-rebuilder/`. The bridge uses a **runtime-only** systemd link in `/run/systemd/system/`. rm-agent doesn't remount the system, enable boot services or restart the UI automatically.
 
 Test on a disposable notebook first. Check the right-edge launcher, Marker and finger input, page turns, orientation, and that strokes inside the ink pad do not also mark the page. Try one message with and one without **Attach view**. Tablet-specific pen routing, palm rejection, e-ink refresh and page capture cannot be verified in a desktop preview.
 
@@ -103,9 +127,13 @@ Save your work first. Run on the tablet:
 /home/root/rm-agent/rm-agent.sh stop      # stop the bridge and remove its runtime link
 ```
 
-To remove the installed files and QMD, run `/home/root/rm-agent/rm-agent.sh uninstall`. It leaves XOVI, other extensions and **the key file** alone. To remove the key, run `rm -f /home/root/.config/rm-agent.env` and revoke it with Anthropic.
+reManager's **Start without mods** is equivalent to `xovi/stock`. Stopping the bridge alone doesn't unload the QMD. To remove rm-agent or migrate to the other method:
 
-You can remove the downloaded archive and extracted `rm-agent-bundle/` once installation succeeds. To upgrade, keep a known-working archive, uninstall the old version, then extract a fresh bundle and reinstall. **Before firmware updates**, return to stock and uninstall. Recheck compatibility and rebuild the XOVI hashtable before reinstalling; the QMD is pinned to the exact OS build detected at install.
+- **Vellum / reManager:** `vellum del rm-agent` removes the package and its generated links, keeping the key. To delete the key too, use `vellum purge rm-agent` **instead**. Review dependent package removals first: uninstalling XOVI can affect other mods. The manual uninstaller refuses a Vellum-managed app.
+- **Manual:** `/home/root/rm-agent/rm-agent.sh uninstall` removes app files and the QMD link. It keeps the key. If no longer needed, delete `/home/root/.config/rm-agent.env` separately. Removing a local key doesn't revoke it with Anthropic.
+- **Collision on install:** Vellum may have unpacked private files even if a conflicting manual install blocked activation. If `vellum info -e rm-agent` reports it installed, remove the failed package with `vellum del rm-agent`, then remove the manual install and retry. Don't force-overwrite files or symlinks.
+
+For an app upgrade, keep the last working package or archive. Upgrade with a newer signed APK or reinstall a fresh manual bundle. Vellum upgrades stop the bridge and remove the old generated QMD; explicitly start the demo again. **Before firmware updates**, return to stock and remove rm-agent. Recheck compatibility, follow Vellum's OS recovery prompts if applicable and rebuild the XOVI hashtable before reinstalling.
 
 ## Troubleshooting and development
 
@@ -116,4 +144,4 @@ You can remove the downloaded archive and extracted `rm-agent-bundle/` once inst
 
 From the source checkout, `make test` runs Go tests. `make integration` uses Qt 6 `qmltestrunner` and QtTest for offscreen UI and demo bridge tests; stop any existing bridge first. `make armv7` and `make arm64` build individual binaries under `dist/rm-agent-bundle/` with `CGO_ENABLED=0`.
 
-The [QMD](tablet/rm-agent.qmd) inserts a single local `Loader` into `DocumentView.qml`'s top-level `FocusScope#root`. It doesn't distribute stock QML. Selector references: [3.24](https://github.com/rmitchellscott/xovi-qmd-extensions/blob/main/3.24/createPagesRM2Size.qmd), [3.25–3.29](https://github.com/rmitchellscott/xovi-qmd-extensions/blob/main/3.29/stylusButtonEraser.qmd), [3.29 page tracking](https://github.com/alefaraci/xovi-qmd-extensions/blob/main/3.29/navHistory.qmd) and [coordinate conversion](https://github.com/alefaraci/xovi-qmd-extensions/blob/main/3.29/linkFromSelection.qmd), [3.30.0.120 Paper Pro](https://github.com/itsnymmeria/rmpp-technical-board-tool). Earlier firmware used a different root ID. The patch has been applied with [QMLDiff](https://github.com/asivery/qmldiff) to a synthetic document view, not to a device image.
+rm-agent is [MIT licensed](LICENSE). The [QMD](tablet/rm-agent.qmd) inserts a single local `Loader` into `DocumentView.qml`'s top-level `FocusScope#root`. It doesn't distribute stock QML. Selector references: [3.24](https://github.com/rmitchellscott/xovi-qmd-extensions/blob/main/3.24/createPagesRM2Size.qmd), [3.25–3.29](https://github.com/rmitchellscott/xovi-qmd-extensions/blob/main/3.29/stylusButtonEraser.qmd), [3.29 page tracking](https://github.com/alefaraci/xovi-qmd-extensions/blob/main/3.29/navHistory.qmd) and [coordinate conversion](https://github.com/alefaraci/xovi-qmd-extensions/blob/main/3.29/linkFromSelection.qmd), [3.30.0.120 Paper Pro](https://github.com/itsnymmeria/rmpp-technical-board-tool). Earlier firmware used a different root ID. The patch has been applied with [QMLDiff](https://github.com/asivery/qmldiff) to a synthetic document view, not to a device image.
