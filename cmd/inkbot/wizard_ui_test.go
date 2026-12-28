@@ -32,7 +32,7 @@ func wizardMarkup(t *testing.T, v wizardView) string {
 func TestWizardPrivacyNotices(t *testing.T) {
 	// Demo activates on the first choice, saved profiles skip new settings,
 	// and dedicated ChatGPT sign-in bypasses the wizard altogether.
-	for _, text := range []string{"on by default", "live chats with tools", "local models", "chat or notes", "DuckDuckGo", "no API key", "may cost extra", "Web: On → Turn off", "across providers"} {
+	for _, text := range []string{"on by default", "live chats with tools", "local models", "chat or notes", "DuckDuckGo", "no API key", "may cost extra", "Sharing → Web: On → Turn off", "across providers"} {
 		if !strings.Contains(webSearchNotice, text) {
 			t.Errorf("missing web search disclosure: %q", text)
 		}
