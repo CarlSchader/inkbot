@@ -46,6 +46,16 @@ The tablet fetches OpenRouter’s [public catalog](https://openrouter.ai/api/v1/
 
 **Check what’s running:** Reopen InkBot and tap **OpenRouter** or the abbreviated ID at the top. Look for **Active model ID or alias**, even if tools are off. Tap **Back** to return. It shows the running bridge’s configured ID or alias (for example, `openrouter/auto`), not a later edit on disk or the downstream model chosen by an alias. This display makes no catalog request. InkBot omits values that look like secrets. Never put an API key in the model field.
 
+### If an OpenRouter reply disappears
+
+Text shown while the model is replying is a preview. Even a complete-looking answer can be followed by a [streaming error](https://openrouter.ai/docs/api_reference/errors-and-debugging#mid-stream-errors). InkBot discards an unconfirmed reply. It doesn’t add that exchange to history or the next question. The last **completed** reply can still be visible. Your question returns to the editor or, if you started another draft, to **Other draft**.
+
+- **Reply limit hit:** Ask for a shorter answer or split the question. InkBot requests up to 1,024 output tokens per OpenRouter call. [Reasoning](https://openrouter.ai/docs/guides/best-practices/reasoning-tokens#reasoning-tokens-and-max_tokens) can use part or all of that budget.
+- **Reply filtered** or **OpenRouter error:** The service reported filtering or a failure. Check the model’s restrictions, availability and usage limits.
+- **Stream cut short**, **Invalid reply ending** or **Invalid or incomplete reply**: InkBot couldn’t confirm the end of the stream. Check connectivity. The message alone doesn’t establish the cause.
+
+**Retry** sends a new request and can cost extra. InkBot doesn’t retry automatically. If reporting a problem, share only the InkBot version, public model ID if appropriate, tool settings and what happened to the draft. Don’t share prompts, replies, screenshots, account details, keys or raw logs.
+
 ## Web search and document access
 
 With **Web: On**, the model can ask InkBot to search DuckDuckGo up to twice per question. InkBot sends the search terms, not your provider key or attachments. It returns short results to the model without opening result pages. Each tool round can add a billable model request. For current news, check the tablet date and ask for a web search. The model receives the tablet date, but search results may be old.
