@@ -587,8 +587,15 @@ Item {
                                                        && Array.isArray(original.sources) && original.sources.length > 0
                     readonly property var targets: hasSources ? thread.sourceTargets(original) : []
                     readonly property real padding: thread.inset * 1.3
-                    readonly property var layout: mine || live ? null :
-                        thread.format(modelData.text, stack.width * 0.93 - padding * 2)
+                    // A dock change cascades through several widths and font
+                    // metrics. Measure only the final geometry in reflow(),
+                    // but never show one row's rich layout for new content.
+                    readonly property string richText: mine || live ? "" : modelData.text || ""
+                    property var layout: null
+                    property real measuredWidth: -1
+                    property int measuredEm: -1
+                    onRichTextChanged: if (measuredEm >= 0) layoutContents(true)
+                    Component.onCompleted: layoutContents(true)
                     // Layout heights remain stable while offscreen. Only keep
                     // drawing items for this screen and a one-screen margin.
                     readonly property bool nearby: y + height >= list.contentY - list.height
@@ -617,7 +624,15 @@ Item {
                         border.width: Math.max(1, Math.round(thread.em * 0.05))
                     }
 
-                    function layoutContents() { contents.forceLayout() }
+                    function layoutContents(changed = false) {
+                        const target = stack.width * 0.93 - padding * 2
+                        if (changed || target !== measuredWidth || thread.em !== measuredEm) {
+                            measuredWidth = target
+                            measuredEm = thread.em
+                            layout = richText ? thread.format(richText, target) : null
+                        }
+                        contents.forceLayout()
+                    }
                     Column {
                         id: contents
                         parent: band
