@@ -17,6 +17,7 @@ var errSceneInk = errors.New("This page uses unsupported ink, erasure or layer g
 
 type sceneNode struct {
 	visible bool
+	placed  bool // text anchor or an unknown placement extension
 	anchor  sceneID
 	x       float64
 }
@@ -47,7 +48,7 @@ func newSceneInk() *sceneInk {
 func (s *sceneInk) node(id sceneID, visible bool, b sceneData) {
 	_, duplicate := s.nodes[id]
 	b.check(!duplicate)
-	node := sceneNode{visible: visible}
+	node := sceneNode{visible: visible, placed: len(b.data) != 0}
 	if visible && len(b.data) != 0 && b.data[0] == 0x7c {
 		a := b.register(7)
 		node.anchor = a.id(2)
@@ -108,7 +109,7 @@ func (s *sceneInk) item(kind, version byte, b sceneData) error {
 
 // A single bounded traversal from the root excludes orphaned groups, deleted
 // links, and every descendant of a hidden layer. Never expand aliases or DAGs.
-func (s *sceneInk) strokes(ctx context.Context) ([]sceneStroke, error) {
+func (s *sceneInk) strokes(ctx context.Context, exact bool) ([]sceneStroke, error) {
 	var strokes []sceneStroke
 	var points int
 	seen := make(map[sceneID]bool)
@@ -122,6 +123,9 @@ func (s *sceneInk) strokes(ctx context.Context) ([]sceneStroke, error) {
 		node, exists := s.nodes[id]
 		if (exists && !node.visible) || (!exists && id != sceneRoot) {
 			return nil
+		}
+		if exact && node.placed {
+			return errSceneSelection // never approximate anchors for a private crop
 		}
 		x, y = x+node.x, y+s.anchorY[node.anchor]
 		for _, item := range s.children[id] {
@@ -213,10 +217,13 @@ func (s sceneStroke) xy(offset int) (float64, float64) {
 		s.y + float64(math.Float32frombits(binary.LittleEndian.Uint32(p[4:])))
 }
 
-func (s *sceneInk) render(ctx context.Context) ([]byte, error) {
-	lines, err := s.strokes(ctx)
+func (s *sceneInk) render(ctx context.Context, area *sceneSelection) ([]byte, error) {
+	lines, err := s.strokes(ctx, area != nil)
 	if err != nil || len(lines) == 0 {
 		return nil, err
+	}
+	if area != nil {
+		return area.render(ctx, lines)
 	}
 	x0, y0 := lines[0].xy(0)
 	x1, y1 := x0, y0
@@ -253,6 +260,13 @@ func (s *sceneInk) render(ctx context.Context) ([]byte, error) {
 			}
 		}
 		img.Strokes = append(img.Strokes, st)
+	}
+	return scenePNG(ctx, &img)
+}
+
+func scenePNG(ctx context.Context, img *ink) ([]byte, error) {
+	if err := ctx.Err(); err != nil {
+		return nil, err
 	}
 	png, err := img.pngBytes()
 	if err != nil || len(png) > 512<<10 {

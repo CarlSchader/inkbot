@@ -160,8 +160,9 @@ func TestDocumentConversation(t *testing.T) {
 				}
 			}()
 			var health struct {
-				Provider, Session    string
-				Documents, Streaming bool
+				Provider, Session               string
+				Documents, Streaming            bool
+				DocumentAccess, OpenRouterModel json.RawMessage
 			}
 			deadline := time.Now().Add(5 * time.Second)
 			for {
@@ -183,6 +184,9 @@ func TestDocumentConversation(t *testing.T) {
 			}
 			if health.Provider != expected || health.Session == "" || health.Documents != (mode == "tools") || health.Streaming != (mode != "demo") {
 				t.Fatal("unexpected provider or capability")
+			}
+			if health.DocumentAccess != nil || health.OpenRouterModel != nil {
+				t.Fatal("unnegotiated access or model metadata in legacy health response")
 			}
 			current := map[string]any{"id": active, "pageId": pageID}
 			library := map[string]any{"id": active, "pageId": pageID, "library": true}

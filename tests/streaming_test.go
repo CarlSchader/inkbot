@@ -100,7 +100,7 @@ func (s *streamFixture) verify(t *testing.T, client *http.Client, session string
 		must(t, err)
 		if res.StatusCode != 200 || !strings.HasPrefix(res.Header.Get("Content-Type"), "application/x-ndjson") {
 			res.Body.Close()
-			t.Fatal("expected NDJSON")
+			t.Fatalf("expected NDJSON, got HTTP %d", res.StatusCode)
 		}
 		return res.Body, bufio.NewReader(res.Body)
 	}
@@ -127,6 +127,11 @@ func (s *streamFixture) verify(t *testing.T, client *http.Client, session string
 		close(s.resume) // upstream cannot finish until the client saw the first fragment
 		expect(t, r, `{"delta":" · finished"}`)
 		expect(t, r, `{"reply":"First fragment · finished"}`)
+		// The terminal line is flushed before the active chat slot is
+		// released. Wait for HTTP EOF before starting another question.
+		if _, err := r.ReadByte(); err != io.EOF {
+			t.Fatal("expected end of stream after reply")
+		}
 	})
 	t.Run("truncation", func(t *testing.T) {
 		body, r := open(t, "truncated")
@@ -136,9 +141,13 @@ func (s *streamFixture) verify(t *testing.T, client *http.Client, session string
 			Reply, Error string
 			Status       int
 		}
-		must(t, json.NewDecoder(r).Decode(&end))
+		dec := json.NewDecoder(r)
+		must(t, dec.Decode(&end))
 		if end.Reply != "" || end.Error == "" || end.Status != 502 {
 			t.Fatal("truncated completion was accepted")
+		}
+		if err := dec.Decode(new(any)); err != io.EOF {
+			t.Fatal("expected end of stream after error")
 		}
 	})
 	t.Run("cancel", func(t *testing.T) {

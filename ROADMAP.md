@@ -1,23 +1,24 @@
 # InkBot roadmap
 
-## Recent stable releases
+## Release history
 
 | Version | What changed |
 | --- | --- |
+| [0.9.0](https://github.com/CarlSchader/inkbot/releases/tag/v0.9.0) | [Circle and ask](docs/manual.md#circle-and-ask), [quick actions and page jumps](docs/manual.md#quick-actions-and-sources), [OpenRouter model picker and running ID](docs/providers.md#choose-an-openrouter-model), [web search](docs/manual.md#web-search) and [persistent document permissions](docs/manual.md#ask-about-saved-documents). |
 | [0.8.0](https://github.com/CarlSchader/inkbot/releases/tag/v0.8.0) | Fix for OpenRouter replies that disappeared when the stream ended with a repeated finish signal and usage data. |
 | [0.7.1](https://github.com/CarlSchader/inkbot/releases/tag/v0.7.1) | Steadier pen controls and better display of fast replies. |
 | [0.7.0](https://github.com/CarlSchader/inkbot/releases/tag/v0.7.0) | [Local chats](docs/manual.md#local-chat-history) by document and profile, Markdown and math, and a resizable sidebar. |
 | [0.6.0](https://github.com/CarlSchader/inkbot/releases/tag/v0.6.0) | User-controlled updates for eligible standalone installations. |
 
-**Still to test on a physical Paper Pro:** live ink, streaming and **Stop**, upgrading from 0.6.0 or 0.7.x, restoring chats, rendering replies, resizing and rollback.
+**Version policy going forward:** InkBot uses `MAJOR.MINOR.PATCH`. Apply the highest applicable increase **once per release**, even when it combines several changes. Historical tags stay unchanged.
 
-## In review: Circle and ask
+- **PATCH** is the bug-fix number. Increase it for fixes only (0.9.0 → 0.9.1).
+- **MINOR** increases for any backward-compatible feature, however small. Reset PATCH to zero (0.9.1 → 0.10.0).
+- **MAJOR** increases for a backward-incompatible public API change. Reset MINOR and PATCH to zero (0.10.0 → 1.0.0).
 
-[PR #4](https://github.com/CarlSchader/inkbot/pull/4) is a separate development track, **not part of stable 0.8.0**. Its preview version is not a published release. The plans below are tentative.
+**Still to verify on a physical Paper Pro:** live ink, streaming and **Stop**, upgrades and rollback from 0.6.0 through 0.8.0, restoring chats, formatted replies, resizing, selection accuracy and page jumps. Desktop previews don't establish hardware compatibility.
 
-- Circle a passage, equation or diagram with the pen and ask about that selection.
-- Tap a source citation to jump to the cited page.
-- Offer quick actions to summarize, translate, explain or proofread.
+The ideas below are tentative. No release dates or version numbers are assigned.
 
 ## Writing and study
 

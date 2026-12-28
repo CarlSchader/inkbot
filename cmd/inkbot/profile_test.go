@@ -214,13 +214,16 @@ func TestProfilePrompts(t *testing.T) {
 		{"openai", []string{"test", "maybe"}, false},
 	} {
 		i := 0
-		s, err := promptProviderSettings(tc.provider, func(label string, hidden bool) (string, error) {
+		s, err := promptProviderSettings(tc.provider, profilePrompts{ask: func(label string, hidden bool) (string, error) {
 			if i >= len(tc.answers) || hidden != (tc.wantOK && i == len(tc.answers)-1) || strings.Contains(label, "private-fixture") {
 				t.Fatal("unexpected prompt or visible key input")
 			}
+			if i == 1 && (!strings.Contains(label, "document tools and web search") || !strings.Contains(label, "n to disable both")) {
+				t.Error("tools prompt must explain both permissions")
+			}
 			i++
 			return tc.answers[i-1], nil
-		})
+		}})
 		if (err == nil) != tc.wantOK || i != len(tc.answers) {
 			t.Fatal("unexpected prompt result")
 		}

@@ -219,6 +219,28 @@ Item {
             verify(saved.remember && chat.draft === "Current")
         }
 
+        function test_staleContact_data() { return [{tag: "enable"}, {tag: "clear"}, {tag: "reopen"}] }
+        function test_staleContact(row) {
+            const enable = row.tag === "enable"
+            health()
+            load(enable ? [] : pair, alpha, revision, !enable)
+            tap(enable ? "historyButton" : "newChat")
+            const button = control(enable ? "historyToggle" : "historyConfirm")
+            waitForRendering(chat, 70)
+            const finger = touchEvent(button)
+            finger.press(0).commit()
+            verify(button.pressed)
+            if (row.tag === "reopen") tap("historyCancel")
+            else {
+                book(beta)
+                load(enable ? [] : pair, beta, newer, !enable)
+            }
+            tap(enable ? "historyButton" : "newChat")
+            finger.release(0).commit()
+            verify(saved.editing && !saved.pending && !chat.sent.length)
+            compare(chat.messages, enable ? [] : pair)
+        }
+
         function test_newChatAndProfileLock() {
             health()
             load(pair)

@@ -5,6 +5,9 @@ import (
 	"context"
 	"crypto/rand"
 	"crypto/rsa"
+	"crypto/sha256"
+	"encoding/base64"
+	"errors"
 	"fmt"
 	"net"
 	"net/http"
@@ -33,6 +36,7 @@ func openSetup(t *testing.T, transport loginTransport) *setupBrowser {
 	client := openAIHTTP()
 	client.Transport = transport
 	b := &setupBrowser{t: t, flow: newSetupLogin(client)}
+	b.flow.wizard.loadRouter = nil // No catalog traffic without an injected fixture.
 	invite := b.flow.invite
 	if len(invite) != len("/connect/")+48 || b.get("/").Code != 403 || b.get(invite+"?extra").Code != 403 {
 		t.Fatal("invitation not private or accepted a query")
@@ -117,7 +121,12 @@ func TestSetupSaveAndReuse(t *testing.T) {
 			home := t.TempDir()
 			t.Setenv("HOME", home)
 			b := openSetup(t, nil)
-			b.step("/select", url.Values{"mode": {mode}}, "settings")
+			if mode == "openrouter" {
+				b.step("/select", url.Values{"mode": {mode}}, "catalog")
+				b.step("/manual", nil, "settings")
+			} else {
+				b.step("/select", url.Values{"mode": {mode}}, "settings")
+			}
 			if b.flow.wizard.saved || strings.Contains(b.get("/").Body.String(), `action="/reuse"`) {
 				t.Fatal("offered reuse before setup")
 			}
@@ -152,7 +161,11 @@ func TestSetupSaveAndReuse(t *testing.T) {
 			}
 			prior := settingsFile(mode)
 			b = openSetup(t, nil)
-			b.step("/select", url.Values{"mode": {mode}}, "settings")
+			step := "settings"
+			if mode == "openrouter" {
+				step = "routerSaved"
+			}
+			b.step("/select", url.Values{"mode": {mode}}, step)
 			if !b.flow.wizard.saved || !strings.Contains(b.get("/").Body.String(), `action="/reuse"`) {
 				t.Fatal("missing reuse choice")
 			}
@@ -164,6 +177,121 @@ func TestSetupSaveAndReuse(t *testing.T) {
 				t.Fatal("created unrelated ChatGPT files")
 			}
 		})
+	}
+}
+
+func TestSetupRouterPicker(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	b := openSetup(t, nil)
+	calls := 0
+	const chosen = "example/second:free"
+	b.flow.wizard.loadRouter = func(context.Context) ([]openRouterModel, error) {
+		calls++
+		return []openRouterModel{
+			{ID: "vendor/first", Name: `</script><img src="https://example.invalid/">`, Vendor: `a" onclick="alert(1)`, Images: "no"},
+			{ID: chosen, Name: "Sample & Co", Vendor: "example", Images: "yes", Tools: "yes"},
+		}, nil
+	}
+	b.step("/select", url.Values{"mode": {"openai"}}, "settings")
+	b.step("/back", nil, "pick")
+	if calls != 0 {
+		t.Fatal("catalog requested for a different provider")
+	}
+	b.step("/select", url.Values{"mode": {"openrouter"}}, "catalog")
+	page := b.get("/")
+	markup := page.Body.String()
+	policy := page.Header().Get("Content-Security-Policy")
+	digest := sha256.Sum256([]byte(routerFilter))
+	if strings.Count(markup, "<script") != 1 || !strings.Contains(markup, "<script>"+routerFilter+"</script>") ||
+		!strings.Contains(policy, "default-src 'none'") || !strings.Contains(policy, "form-action 'self'") ||
+		!strings.HasSuffix(policy, "script-src 'sha256-"+base64.StdEncoding.EncodeToString(digest[:])+"'") {
+		t.Fatal("expected exactly the pinned inline script and no other script capability")
+	}
+	for _, want := range []string{`action="/manual"`, `action="/model"`, `name="model" value="` + chosen + `"`,
+		"<code>" + chosen + "</code>", "Sample &amp; Co", "&lt;/script&gt;", ">No images<", ">Images<", ">Tools<"} {
+		if !strings.Contains(markup, want) {
+			t.Errorf("missing picker markup %q", want)
+		}
+	}
+	for _, bad := range []string{`name="api_key"`, `action="/save"`, ` onclick="`, `<img`, `aria-selected="true"`, `fetch(`, `innerHTML`} {
+		if strings.Contains(markup, bad) {
+			t.Errorf("unexpected picker markup %q", bad)
+		}
+	}
+	// Model rows are ordinary POST buttons, including without JavaScript.
+	// Only the current public catalog can populate the review step.
+	for _, v := range []url.Values{
+		{}, {"model": {"submitted-model"}}, {"model": {chosen, chosen}},
+		{"model": {chosen}, "api_key": {"test-key-private"}},
+	} {
+		b.step("/model", v, "catalog")
+	}
+	old := b.flow.wizard.form
+	b.step("/model", url.Values{"model": {chosen}}, "settings")
+	if b.post("/model", url.Values{"form": {old}, "model": {"vendor/first"}}).Code != 409 {
+		t.Fatal("stale model choice was accepted")
+	}
+	key := b.get("/")
+	if strings.Contains(key.Header().Get("Content-Security-Policy"), "script-src") ||
+		strings.Contains(key.Body.String(), "<script") || strings.Contains(key.Body.String(), "vendor/first") ||
+		!strings.Contains(key.Body.String(), "<code>"+chosen+"</code>") || !strings.Contains(key.Body.String(), `name="api_key"`) {
+		t.Fatal("review must show the exact choice and no catalog or filter")
+	}
+	b.step("/catalog", nil, "catalog")
+	b.step("/model", url.Values{"model": {chosen}}, "settings")
+	b.step("/save", url.Values{"model": {"vendor/first"}, "api_key": {"test-key-private"}}, "settings")
+	if setupModeSaved("openrouter") || calls != 1 {
+		t.Fatal("choice was overridden or catalog was fetched again")
+	}
+	b.finished(b.post("/save", url.Values{"api_key": {"test-key-private"}, "tools": {"yes"}}), "openrouter")
+	p, err := loadProviderProfile("openrouter")
+	if err != nil || p.Model != chosen || !p.Tools {
+		t.Fatal("did not save the explicitly reviewed ID")
+	}
+}
+
+func TestSetupRouterOfflineAndReuse(t *testing.T) {
+	t.Setenv("HOME", t.TempDir())
+	calls := 0
+	open := func() *setupBrowser {
+		b := openSetup(t, nil)
+		b.flow.wizard.loadRouter = func(context.Context) ([]openRouterModel, error) {
+			calls++
+			return nil, errors.New("private-base")
+		}
+		return b
+	}
+	b := open()
+	b.step("/select", url.Values{"mode": {"openrouter"}}, "catalog")
+	if body := b.get("/").Body.String(); !strings.Contains(body, "Enter ID manually") || strings.Contains(body, "<script") || strings.Contains(body, "api_key") {
+		t.Fatal("no script-free fallback")
+	}
+	b.step("/manual", nil, "settings")
+	for _, id := range []string{"sk-private", "https://example.invalid", "test-key-private"} {
+		b.step("/save", url.Values{"model": {id}, "api_key": {"test-key-private"}}, "settings")
+	}
+	b.finished(b.post("/save", url.Values{"model": {"vendor/model:nitro"}, "api_key": {"test-key-private"}}), "openrouter")
+	for _, action := range []string{"reuse", "replace"} {
+		b = open()
+		b.step("/select", url.Values{"mode": {"openrouter"}}, "routerSaved")
+		if body := b.get("/").Body.String(); strings.Contains(body, "vendor/model:nitro") || strings.Contains(body, "<script") || calls != 1 {
+			t.Fatal("saved choice exposed profile or triggered a lookup")
+		}
+		if action == "reuse" {
+			b.finished(b.post("/reuse", nil), "openrouter")
+			continue
+		}
+		b.step("/catalog", nil, "catalog")
+		b.step("/manual", nil, "settings")
+		if err := saveSetupProfile("openrouter", providerSettings{Model: "different", APIKey: "test-key-private"}); err != nil {
+			t.Fatal(err)
+		}
+		b.step("/save", url.Values{"model": {"submitted-model"}, "api_key": {"test-key-private"}}, "settings")
+		b.finished(b.post("/cancel", nil), "")
+	}
+	p, err := loadProviderProfile("openrouter")
+	if err != nil || p.Model != "different" || calls != 2 {
+		t.Fatal("stale replacement or cancellation changed settings")
 	}
 }
 

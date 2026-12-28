@@ -16,11 +16,16 @@ import (
 
 // This local-only request is never marshaled into a provider message.
 type documentRequest struct {
-	ID      string          `json:"id"`
-	PageID  string          `json:"pageId"`
-	Library bool            `json:"library"`
-	Images  bool            `json:"images"`
-	Region  *documentRegion `json:"region,omitempty"`
+	ID          string          `json:"id"`
+	PageID      string          `json:"pageId"`
+	Library     bool            `json:"library"`
+	Images      bool            `json:"images"`
+	Region      *documentRegion `json:"region,omitempty"`
+	Selection   bool            `json:"selection,omitempty"`
+	SourcePages bool            `json:"sourcePages,omitempty"`
+
+	// Durable defaults must not fall back to an unidentified library-only turn.
+	RequireCurrent bool `json:"requireCurrent,omitempty"`
 }
 
 type documentRegion struct {
@@ -28,6 +33,32 @@ type documentRegion struct {
 	Top    *float64 `json:"top"`
 	Right  *float64 `json:"right"`
 	Bottom *float64 `json:"bottom"`
+}
+
+func (r *documentRequest) UnmarshalJSON(raw []byte) error {
+	return readChatObject(json.NewDecoder(bytes.NewReader(raw)), map[string]any{
+		"id": &r.ID, "pageId": &r.PageID, "library": &r.Library, "images": &r.Images,
+		"region": &r.Region, "selection": &r.Selection, "sourcePages": &r.SourcePages,
+		"requireCurrent": &r.RequireCurrent,
+	})
+}
+
+func (r *documentRegion) UnmarshalJSON(raw []byte) error {
+	return readChatObject(json.NewDecoder(bytes.NewReader(raw)), map[string]any{
+		"left": &r.Left, "top": &r.Top, "right": &r.Right, "bottom": &r.Bottom,
+	})
+}
+
+func (p *pageContext) UnmarshalJSON(raw []byte) error {
+	return readChatObject(json.NewDecoder(bytes.NewReader(raw)), map[string]any{
+		"title": &p.Title, "page": &p.Page, "pages": &p.Pages, "viewport": &p.Viewport,
+	})
+}
+
+func (v *viewport) UnmarshalJSON(raw []byte) error {
+	return readChatObject(json.NewDecoder(bytes.NewReader(raw)), map[string]any{
+		"x": &v.X, "y": &v.Y, "width": &v.Width, "height": &v.Height,
+	})
 }
 
 const (
@@ -45,9 +76,13 @@ type documentTools struct {
 	page                       int
 	pageID                     string
 	focus                      *pdfRegion
+	selected                   *savedExcerpt // pinned crop, only for this question
 	library, images, imageUsed bool
 	calls, searches            int
 	labels                     []string
+	wantPages                  bool
+	targets                    []int
+	webStatus                  string
 	shared                     map[documentSource]bool
 	lastQuery                  string
 	nextPage                   map[string]int
@@ -59,15 +94,24 @@ type documentSource struct {
 }
 
 func newDocumentTools(ctx context.Context, root string, req *documentRequest, page *pageContext) (*documentTools, error) {
-	if req == nil || ctx.Err() != nil {
+	if req == nil {
 		return nil, nil
+	}
+	// Ordinary chat can continue without tools. A selection must never
+	// silently degrade to ungrounded chat or a wider document grant.
+	var unavailable error
+	if req.Selection {
+		unavailable = errSelection
+	}
+	if ctx.Err() != nil {
+		return nil, unavailable
 	}
 	invalid := errors.New("Invalid saved document location. Reopen the document and retry.")
 	id, pageID := localUUID(req.ID), localUUID(req.PageID)
 	if req.ID != "" && id == "" || req.PageID != "" && (pageID == "" || id == "") {
 		return nil, invalid
 	}
-	t := &documentTools{root: root, pageID: pageID, library: req.Library, images: req.Images,
+	t := &documentTools{root: root, pageID: pageID, library: req.Library, images: req.Images, wantPages: req.SourcePages,
 		refs: make(map[string]libraryEntry), shared: make(map[documentSource]bool)}
 	if page != nil && page.Page != nil {
 		t.page = *page.Page
@@ -79,22 +123,30 @@ func newDocumentTools(ctx context.Context, root string, req *documentRequest, pa
 		}
 		t.focus = &pdfRegion{Left: *r.Left, Top: *r.Top, Right: *r.Right, Bottom: *r.Bottom}
 	}
+	if req.Selection && !t.validSelection(id, page) {
+		return nil, errSelection
+	}
 	if id == "" && !req.Library {
-		return nil, nil
+		return nil, unavailable
 	}
 	dir, err := libraryDirectory(root)
 	if err != nil {
-		return nil, nil // Chat and the UI-supplied location still work.
+		return nil, unavailable
 	}
 	defer dir.Close()
 	if t.owner, err = dir.Stat(); err != nil {
-		return nil, nil
+		return nil, unavailable
 	}
-	// No listing, .content, PDF, scene or EPUB reads until an actual tool call.
 	if entry, ok := lookupDocument(ctx, dir, id); ok {
 		t.refs["current"] = entry
 	} else if !req.Library {
-		return nil, nil
+		return nil, unavailable
+	}
+	// All other document reads stay lazy until an actual tool call.
+	if req.Selection {
+		if err := t.prepareSelection(ctx, dir, page); err != nil {
+			return nil, err
+		}
 	}
 	return t, nil
 }
@@ -113,6 +165,17 @@ func (t *documentTools) sources() []string {
 	return t.labels
 }
 
+// Only the local bridge's successful terminal response includes citations.
+// No model text, raw path or device identifier is used as a navigation target.
+func (t *documentTools) answer(reply string) streamEvent {
+	out := streamEvent{Reply: reply, Sources: t.sources()}
+	if t != nil {
+		out.SourcePages = t.targets // only populated for opted-in clients
+		out.WebStatus = t.webStatus
+	}
+	return out
+}
+
 func pathTail(s string, limit int) string {
 	r := []rune(s)
 	if len(r) <= limit {
@@ -125,18 +188,28 @@ func pathTail(s string, limit int) string {
 // named saved items without ever giving the model a storage identifier.
 func (t *documentTools) credit(e libraryEntry, unit string, n int) bool {
 	key := documentSource{e.id, unit, n}
+	return t.creditSource(key, fmt.Sprintf("%s · %s %d", e.path, unit, n))
+}
+
+func (t *documentTools) creditSource(key documentSource, base string) bool {
 	if t.shared[key] {
 		return true
 	}
 	if len(t.labels) >= maxSources {
 		return false
 	}
-	base := fmt.Sprintf("%s · %s %d", e.path, unit, n)
 	label := pathTail(base, maxSourceRunes)
 	for i := 2; slices.Contains(t.labels, label); i++ {
 		label = pathTail(fmt.Sprintf("%s (%d)", base, i), maxSourceRunes)
 	}
 	t.labels = append(t.labels, label)
+	if t.wantPages {
+		target := 0
+		if key.unit == "page" && key.id != "" && key.id == t.refs["current"].id && key.page > 0 && key.page <= maxDocumentPages {
+			target = key.page
+		}
+		t.targets = append(t.targets, target)
+	}
 	t.shared[key] = true
 	return true
 }
@@ -189,9 +262,22 @@ func (t *documentTools) call(ctx context.Context, name string, args json.RawMess
 		Image bool
 	}
 	var search struct{ Query string }
+	if t.selected != nil && name != "read_document" {
+		return documentError(selectionScope)
+	}
 	switch name {
 	case "read_document":
-		if !decode(&read) || read.Page == nil || *read.Page < 0 || *read.Page > maxDocumentPages ||
+		if t.selected != nil {
+			fields := map[string]any{"ref": &read.Ref, "page": &read.Page}
+			if t.images {
+				fields["image"] = &read.Image
+			}
+			d := json.NewDecoder(bytes.NewReader(args))
+			if len(args) > 2048 || !utf8.Valid(args) || readChatObject(d, fields) != nil || d.Decode(new(any)) != io.EOF ||
+				read.Page == nil || *read.Page != 0 || read.Ref != "current" {
+				return documentError(selectionScope)
+			}
+		} else if !decode(&read) || read.Page == nil || *read.Page < 0 || *read.Page > maxDocumentPages ||
 			(*read.Page == 0 && read.Ref != "current") {
 			return documentError("Use a valid document ref and a one-based page, or 0 for the current page.")
 		}
@@ -229,6 +315,9 @@ func (t *documentTools) call(ctx context.Context, name string, args json.RawMess
 	}
 	if read.Image {
 		t.imageUsed = true
+	}
+	if t.selected != nil {
+		return t.readSelection(entry, read.Image)
 	}
 	return t.read(ctx, dir, entry, read.Ref, *read.Page, read.Image)
 }

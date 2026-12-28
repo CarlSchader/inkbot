@@ -34,6 +34,13 @@ type bridge struct {
 	views       *viewServer
 	updates     *updateManager
 	history     *historyStore
+	access      documentSettings
+	web         webSettings
+	search      webLookup // only real startup installs the network transport
+}
+
+func (b *bridge) webCapable() bool {
+	return b.search != nil && !b.demo && (b.completions == nil || b.completions.profile.Tools)
 }
 
 func (b *bridge) provider() string {
@@ -49,6 +56,19 @@ func (b *bridge) provider() string {
 	return "anthropic"
 }
 
+// Report the actual running model, not an on-disk replacement or a catalog
+// guess. A manually configured credential or URL is not a public model ID.
+func (b *bridge) runningOpenRouterModel() string {
+	if b.provider() != "openrouter" {
+		return ""
+	}
+	p := b.completions.profile
+	if !validOpenRouterID(p.Model) || (p.APIKey != "" && strings.Contains(p.Model, p.APIKey)) {
+		return ""
+	}
+	return p.Model
+}
+
 func (b *bridge) libraryRoot() string {
 	if b.demo || (b.completions != nil && !b.completions.profile.Tools) {
 		return ""
@@ -62,12 +82,47 @@ func (b *bridge) libraryRoot() string {
 
 type chatRequest struct {
 	Stream    bool             `json:"stream,omitempty"`
+	WebSearch bool             `json:"webSearch,omitempty"`
 	RequestID string           `json:"requestId,omitempty"`
 	Session   string           `json:"session,omitempty"`
 	Messages  history          `json:"messages"`
 	Context   *pageContext     `json:"context"`
 	PageImage json.RawMessage  `json:"pageImage"`
 	Documents *documentRequest `json:"documents,omitempty"`
+}
+
+var errChatObject = errors.New("Invalid chat JSON. Use integer [x,y] ink points.")
+
+// A duplicate scope, selection flag or coordinate could change the authorized
+// rectangle into a different area or an ordinary, wider document request.
+// Decode each of these small objects once, with exact names and no last-wins
+// semantics. Large message/ink arrays still use their existing bounded readers.
+func readChatObject(d *json.Decoder, fields map[string]any) error {
+	if v, err := d.Token(); err != nil || v != json.Delim('{') {
+		return errChatObject
+	}
+	for d.More() {
+		v, err := d.Token()
+		key, ok := v.(string)
+		if err != nil || !ok || fields[key] == nil {
+			return errChatObject
+		}
+		target := fields[key]
+		delete(fields, key)
+		if flag, isFlag := target.(*bool); isFlag {
+			// Decode(&bool) accepts null, which must not unset an explicit scope.
+			val, err := d.Token()
+			if *flag, ok = val.(bool); err != nil || !ok {
+				return errChatObject
+			}
+		} else if err := d.Decode(target); err != nil {
+			return err
+		}
+	}
+	if v, err := d.Token(); err != nil || v != json.Delim('}') {
+		return errChatObject
+	}
+	return nil
 }
 
 type message struct {
@@ -138,15 +193,37 @@ func (b *bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if v := r.Header.Values("X-InkBot-History"); len(v) == 1 && v[0] == "1" && b.history != nil {
 			health["history"] = true
 		}
+		if v := r.Header.Values("X-InkBot-Web"); len(v) == 1 && v[0] == "1" {
+			if enabled, available := b.webPreference(); available {
+				health["webSearch"] = enabled
+			}
+		}
 		if b.views.available() {
 			health["rmShot"] = true
 		}
+		v := r.Header.Values("X-InkBot-Access")
+		access := len(v) == 1 && v[0] == "1"
+		if access {
+			if id := b.runningOpenRouterModel(); id != "" {
+				health["openRouterModel"] = id
+			}
+		}
 		if root := b.libraryRoot(); root != "" && documentLibraryAvailable(root) {
 			health["documents"] = true
+			if access {
+				health["documentAccess"] = b.access.current()
+			}
+			if v := r.Header.Values("X-InkBot-Actions"); len(v) == 1 && v[0] == "1" {
+				health["documentActions"] = true
+			}
 		}
 		writeJSON(w, http.StatusOK, health)
 	case "/v1/view/reserve", "/v1/view/claim", "/v1/view/discard":
 		b.views.serve(w, r)
+	case "/v1/document-access":
+		b.serveDocumentAccess(w, r)
+	case "/v1/web":
+		b.serveWeb(w, r)
 	case "/v1/history":
 		b.serveHistory(w, r)
 	case "/v1/update":
@@ -199,13 +276,16 @@ func (b *bridge) chat(w http.ResponseWriter, r *http.Request) {
 	var chat chatRequest
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.DisallowUnknownFields()
-	err = dec.Decode(&chat)
+	err = readChatObject(dec, map[string]any{
+		"stream": &chat.Stream, "webSearch": &chat.WebSearch, "requestId": &chat.RequestID, "session": &chat.Session,
+		"messages": &chat.Messages, "context": &chat.Context, "pageImage": &chat.PageImage, "documents": &chat.Documents,
+	})
 	if errors.Is(err, errListLimit) {
 		fail(w, http.StatusBadRequest, errListLimit.Error())
 		return
 	}
 	if err != nil || !utf8.Valid(body) || len(bytes.TrimSpace(body[dec.InputOffset():])) != 0 {
-		fail(w, http.StatusBadRequest, "Invalid chat JSON. Use integer [x,y] ink points.")
+		fail(w, http.StatusBadRequest, errChatObject.Error())
 		return
 	}
 	// Never send an old panel's history to a newly connected account.
@@ -214,7 +294,7 @@ func (b *bridge) chat(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "Invalid request identifier.")
 		return
 	}
-	needsSession := b.plan != nil || b.completions != nil || ((chat.Documents != nil || chat.RequestID != "") && !b.demo)
+	needsSession := chat.WebSearch || b.plan != nil || b.completions != nil || ((chat.Documents != nil || chat.RequestID != "") && !b.demo)
 	if (chat.Session != "" && chat.Session != b.session) || (needsSession && chat.Session == "") {
 		fail(w, http.StatusConflict, "InkBot changed. Reopen the panel and start a new chat.")
 		return
@@ -232,14 +312,37 @@ func (b *bridge) chat(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusGone, "This question was stopped or already submitted.")
 		return
 	}
+	if chat.WebSearch {
+		if enabled, available := b.webPreference(); !available || !enabled {
+			fail(w, http.StatusForbidden, "Web search is off or unavailable. Check Web before sending again.")
+			return
+		}
+	}
 	var docs *documentTools
-	if chat.Documents != nil {
-		if root := b.libraryRoot(); root != "" {
-			docs, err = newDocumentTools(ctx, root, chat.Documents, chat.Context)
+	if req := chat.Documents; req != nil {
+		root := b.libraryRoot()
+		if req.Selection && (root == "" || chat.PageImage != nil || req.Library) {
+			fail(w, http.StatusBadRequest, errSelection.Error())
+			return
+		}
+		if root != "" {
+			// The request can narrow but never widen the saved choices. Do
+			// this before resolving the document or contacting a provider.
+			if !b.access.current().allows(req) {
+				fail(w, http.StatusForbidden, "Document access changed. Review Document access before sending again.")
+				return
+			}
+			docs, err = newDocumentTools(ctx, root, req, chat.Context)
 			if err != nil {
 				fail(w, http.StatusBadRequest, err.Error())
 				return
 			}
+		}
+		// Never fall back to a library-wide search when the open item is
+		// unavailable. Older callers can still explicitly request library only.
+		if req.RequireCurrent && (docs == nil || docs.refs["current"].id == "" || docs.refs["current"].id == "00000000-0000-0000-0000-000000000000") {
+			fail(w, http.StatusBadRequest, "Cannot verify the open document. Save and reopen it or turn off Document access.")
+			return
 		}
 	}
 	references, err := chat.references(docs.location())
@@ -258,7 +361,14 @@ func (b *bridge) chat(w http.ResponseWriter, r *http.Request) {
 	}
 	var grant toolGrant
 	if docs != nil {
-		grant = toolGrant{library: chat.Documents.Library, images: chat.Documents.Images, invoke: docs.call}
+		grant = toolGrant{library: docs.library, images: docs.images, selection: docs.selected != nil, invoke: docs.call}
+	}
+	if chat.WebSearch {
+		if docs == nil {
+			// Web-only answers can report sources without granting document tools.
+			docs = &documentTools{wantPages: chat.Documents != nil && chat.Documents.SourcePages, shared: make(map[documentSource]bool)}
+		}
+		grant.web = (&webTool{search: b.search, sources: docs}).call
 	}
 	step := b.api.step
 	if b.plan != nil {
@@ -276,10 +386,7 @@ func (b *bridge) chat(w http.ResponseWriter, r *http.Request) {
 		fail(w, issue.status, issue.message)
 		return
 	}
-	writeJSON(w, http.StatusOK, struct {
-		Reply   string   `json:"reply"`
-		Sources []string `json:"sources,omitempty"`
-	}{reply, docs.sources()})
+	writeJSON(w, http.StatusOK, docs.answer(reply))
 }
 
 func (c *chatRequest) demoReply() string {

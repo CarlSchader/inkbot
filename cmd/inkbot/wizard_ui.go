@@ -1,6 +1,8 @@
 package main
 
 import (
+	"crypto/sha256"
+	"encoding/base64"
 	"html/template"
 	"net/http"
 )
@@ -10,8 +12,75 @@ import (
 func renderWizard(w http.ResponseWriter, v wizardView) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	w.Header().Set("X-DNS-Prefetch-Control", "off")
+	if v.Picker() {
+		// Extend the listener's default-deny policy only on the credential-free
+		// list. Neither the catalog nor any form value is interpolated into JS.
+		digest := sha256.Sum256([]byte(routerFilter))
+		const csp = "Content-Security-Policy"
+		w.Header().Set(csp, w.Header().Get(csp)+"; form-action 'self'; script-src 'sha256-"+base64.StdEncoding.EncodeToString(digest[:])+"'")
+	}
 	_ = wizardPage.Execute(w, v)
 }
+
+func (v wizardView) Picker() bool {
+	return v.Step == "catalog" && v.Mode == "openrouter" && v.Form != "" && len(v.Catalog) != 0
+}
+
+// Progressive enhancement of ordinary submit buttons. The unnamed search box
+// lives outside every form. It never submits a query or picks the first match.
+const routerFilter = `(() => {
+  const input = document.getElementById('filter');
+  const list = document.getElementById('models');
+  const status = document.getElementById('count');
+  const fold = text => text.normalize('NFKD').toLowerCase().replace(/[^\p{L}\p{N}]/gu, '');
+  const rows = Array.from(list.children, el => ({el, keys: [el.value, el.dataset.vendor, el.querySelector('.name').textContent].map(fold)}));
+  let matches = rows, active = -1;
+  function score(key, query) {
+    if (key === query) return 0;
+    if (key.startsWith(query)) return 1;
+    if (key.includes(query)) return 2;
+    let end = -1;
+    for (const ch of query) {
+      end = key.indexOf(ch, end + 1);
+      if (end < 0) return Infinity;
+    }
+    return 3 + end;
+  }
+  function highlight(i) {
+    if (active >= 0) matches[active].el.setAttribute('aria-selected', 'false');
+    active = i;
+    if (i < 0) { input.removeAttribute('aria-activedescendant'); return; }
+    const item = matches[i].el;
+    item.setAttribute('aria-selected', 'true');
+    input.setAttribute('aria-activedescendant', item.id);
+    item.scrollIntoView({block: 'nearest'});
+  }
+  input.addEventListener('input', () => {
+    highlight(-1);
+    const query = fold(input.value);
+    matches = rows.filter(row => {
+      row.rank = query ? Math.min(...row.keys.map(key => score(key, query))) : 0;
+      return Number.isFinite(row.rank);
+    }).sort((a, b) => a.rank - b.rank);
+    list.replaceChildren(...matches.map(row => row.el));
+    list.scrollTop = 0;
+    const n = matches.length;
+    status.textContent = n ? n + (n === 1 ? ' match' : ' matches') : 'No matches. Try another name or enter an ID.';
+  });
+  input.addEventListener('keydown', event => {
+    if (event.isComposing) return;
+    if (event.key === 'Enter') {
+      event.preventDefault();
+      if (active >= 0 && !event.repeat) matches[active].el.click();
+    } else if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+      event.preventDefault();
+      const n = matches.length;
+      if (n) highlight(event.key === 'ArrowDown' ? (active + 1) % n : active <= 0 ? n - 1 : active - 1);
+    }
+  });
+  document.getElementById('search').hidden = false;
+  for (const row of rows) row.el.tabIndex = -1;
+})();`
 
 var wizardPage = template.Must(template.New("setup").Funcs(template.FuncMap{
 	"number": func(i int) int { return i + 1 },
@@ -35,6 +104,7 @@ h1,h2,p{margin:0 0 .8rem}
 h1{font-size:clamp(1.65rem,5vw,2.05rem);line-height:1.18;letter-spacing:-.035em;margin-top:1.4rem}
 h2{font-size:1.05rem}
 button,input,select,summary{font:inherit;accent-color:#173d32}
+code{display:block;font:normal .93rem/1.4 monospace;color:#173d32;overflow-wrap:anywhere}
 button,summary{cursor:pointer;font-weight:650}
 button{min-height:44px;background:#173d32;color:white;border:1px solid transparent;border-radius:.65rem;padding:.7rem 1.1rem}
 button:hover{background:#225c4b}
@@ -60,6 +130,16 @@ input[type=checkbox]{margin:.24rem .55rem 0 0;flex:none;width:1.18rem;height:1.1
 .check{display:flex;align-items:flex-start}
 .danger{color:#803606}
 .fields button{width:100%}
+{{if .Picker}}
+.catalog-tools,.caps{display:flex;align-items:center;justify-content:space-between;flex-wrap:wrap;gap:.4rem}
+#models{display:grid;grid-template-columns:minmax(0,1fr);gap:.4rem;max-height:min(46vh,28rem);overflow:auto;padding:.25rem}
+#models button{background:white;color:inherit;text-align:left;border-color:#c6cac2;padding:.65rem .8rem;overflow-wrap:anywhere}
+#models button:hover,#models [aria-selected=true]{background:#edf5ef;border-color:#346550}
+#models [aria-selected=true]{box-shadow:inset .25rem 0 #173d32}
+.caps{justify-content:flex-start;font-size:.8rem}
+.caps span{background:#e5eee7;padding:.1rem .45rem;border-radius:.4rem;margin-top:.35rem}
+.caps .no{background:#efece5;color:#65563f}
+{{end}}
 @media(max-width:28rem){.saved button{width:100%}.option{padding:.7rem}.wrap{padding:.7rem 0}}
 </style>
 </head>
@@ -74,16 +154,55 @@ input[type=checkbox]{margin:.24rem .55rem 0 0;flex:none;width:1.18rem;height:1.1
 {{if eq .Step "pick"}}
   <h1>Choose how to chat</h1>
   <p>Use one provider at a time. InkBot never switches to a paid API if your plan runs out.</p>
-  {{template "history" .}}
+  {{template "privacy" .}}
   <form method="post" action="/select" class="choices" aria-label="Choose a provider">
     {{template "stamp" .}}
-    <button class="option" type="submit" name="mode" value="demo"><span>Use offline demo<small>Try the panel without an account or a model request.</small></span></button>
+    <button class="option" type="submit" name="mode" value="demo"><span>Use offline demo<small>No account, model requests or web searches.</small></span></button>
     <button class="option" type="submit" name="mode" value="chatgpt"><span>ChatGPT plan<small>Sign in with OpenAI. Uses plan allowance or permitted credits.</small></span></button>
     <button class="option" type="submit" name="mode" value="live"><span>Claude API<small>Use an Anthropic API key. Separate from a Claude subscription.</small></span></button>
     <button class="option" type="submit" name="mode" value="openai"><span>OpenAI API<small>Pay for API usage separately from your ChatGPT plan.</small></span></button>
     <button class="option" type="submit" name="mode" value="openrouter"><span>OpenRouter<small>Use OpenRouter credits. Other providers may receive requests.</small></span></button>
     <button class="option" type="submit" name="mode" value="custom"><span>Custom server<small>Connect to a trusted OpenAI-compatible endpoint.</small></span></button>
   </form>
+{{else if eq .Step "routerSaved"}}
+  <h1>Use your saved OpenRouter settings?</h1>
+  <p>OpenRouter may send requests to other providers. Check routing, retention and costs first.</p>
+  {{template "sharing" .}}
+  {{template "reuse" .}}
+  <form method="post" action="/catalog">{{template "stamp" .}}<button type="submit" class="link">Replace saved settings</button></form>
+{{else if eq .Step "catalog"}}
+  <h1>Choose an OpenRouter model</h1>
+  {{if .Picker}}
+    <p>Review the exact model ID before entering your key. Image input supports handwriting; tools enable document and web requests.</p>
+    <div id="search" hidden>
+      <label for="filter">Filter by provider, name or model ID</label>
+      <input id="filter" type="search" role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls="models" aria-describedby="hint" placeholder="Try a few letters" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="256">
+      <small id="hint">Filtering stays in your browser. Use ↑ or ↓ then Enter, or select a row.</small>
+    </div>
+  {{else}}
+    <p class="note">The public model list is unavailable. You can still enter an exact model ID.</p>
+  {{end}}
+  <div class="catalog-tools">
+    {{if .Picker}}<small id="count" role="status">{{len .Catalog}} model{{if ne (len .Catalog) 1}}s{{end}}</small>{{end}}
+    <form method="post" action="/manual">{{template "stamp" .}}<button type="submit" {{if .Picker}}class="link"{{end}}>Enter ID manually</button></form>
+  </div>
+  {{if .Picker}}
+    <form method="post" action="/model">
+      {{template "stamp" .}}
+      <div id="models" role="listbox" aria-label="OpenRouter models">
+        {{range $i,$m := .Catalog}}
+          <button type="submit" role="option" id="option-{{$i}}" name="model" value="{{$m.ID}}" data-vendor="{{$m.Vendor}}" aria-selected="false">
+            <span class="name">{{$m.Name}}</span><code>{{$m.ID}}</code>
+            <span class="caps">
+              {{if eq $m.Images "yes"}}<span>Images</span>{{else if eq $m.Images "no"}}<span class="no">No images</span>{{end}}
+              {{if eq $m.Tools "yes"}}<span>Tools</span>{{else if eq $m.Tools "no"}}<span class="no">No tools</span>{{end}}
+            </span>
+          </button>
+        {{end}}
+      </div>
+    </form>
+    <script>` + routerFilter + `</script>
+  {{end}}
 {{else if eq .Step "settings"}}
   <h1>Set up {{if eq .Mode "custom"}}your server{{else}}{{template "provider" .Mode}}{{end}}</h1>
   {{if eq .Mode "live"}}<p>Claude API usage is billed by Anthropic, not covered by your Claude subscription.</p>
@@ -93,7 +212,14 @@ input[type=checkbox]{margin:.24rem .55rem 0 0;flex:none;width:1.18rem;height:1.1
   {{if index .Saved .Mode}}<p class="danger">Reuse only if you trust the saved address. If it uses HTTP, requests and any key are unencrypted.</p>{{end}}{{end}}
   {{template "dashboards" .Mode}}
   {{template "sharing" .}}
-  {{if index .Saved .Mode}}
+  {{if eq .Mode "openrouter"}}
+    {{if index .Saved .Mode}}<p>Saving replaces this provider’s settings and key.</p>{{end}}
+    <div class="saved">
+      {{if .RouterID}}<div>Selected model<code>{{.RouterID}}</code></div>{{else}}<strong>Manual model ID</strong>{{end}}
+      <form method="post" action="/catalog">{{template "stamp" .}}<button class="link" type="submit">Change model</button></form>
+    </div>
+    {{template "settings" .}}
+  {{else if index .Saved .Mode}}
     {{template "reuse" .}}
     <details {{if .Error}}open{{end}}><summary>Replace saved settings</summary>
     <p>Enter all settings again. Saving replaces this provider's profile, including its key.</p>
@@ -129,7 +255,7 @@ input[type=checkbox]{margin:.24rem .55rem 0 0;flex:none;width:1.18rem;height:1.1
         {{if ne (len .Models) 1}}<option value="" disabled selected>Select a model</option>{{end}}
         {{range .Models}}<option value="{{.Slug}}"{{if eq (len $.Models) 1}} selected{{end}}>{{if .Name}}{{.Name}} · {{end}}{{.Slug}}</option>{{end}}
       </select>
-      <small>Use a model with tools for documents and image input for handwriting.</small>
+      <small>Choose a model with tools for documents and web search, and image input for handwriting.</small>
     </label>
     {{template "sharing" .}}
     <button type="submit">Use ChatGPT plan</button>
@@ -153,8 +279,8 @@ input[type=checkbox]{margin:.24rem .55rem 0 0;flex:none;width:1.18rem;height:1.1
 
 {{define "stamp"}}<input type="hidden" name="form" value="{{.Form}}">{{end}}
 {{define "provider"}}{{if eq . "live"}}Claude API{{else if eq . "chatgpt"}}ChatGPT plan{{else if eq . "openai"}}OpenAI API{{else if eq . "openrouter"}}OpenRouter{{else if eq . "custom"}}Custom server{{else if eq . "demo"}}Offline demo{{end}}{{end}}
-{{define "history"}}<p class="note">` + localChatNotice + `</p>{{end}}
-{{define "sharing"}}{{template "history" .}}<p class="note">Questions include recent chat, ink and available document path or title, page and position. By default, supported models can request saved text from the open document. You can turn this off in Document access. Library search and saved images need permission per question. Tools can use several requests.</p>{{end}}
+{{define "privacy"}}<div class="note"><p>` + webSearchNotice + `</p><p>` + documentAccessNotice + `</p>` + localChatNotice + `</div>{{end}}
+{{define "sharing"}}{{template "privacy" .}}<p>Questions include recent chat, ink and available document path or title, page and position.</p>{{end}}
 {{define "plan"}}<p>Requests count against your plan or permitted credits, with no API-key fallback. <a href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer">Manage usage</a></p>{{end}}
 {{define "reuse"}}
   <div class="saved"><strong>Saved on this tablet</strong>
@@ -182,19 +308,21 @@ input[type=checkbox]{margin:.24rem .55rem 0 0;flex:none;width:1.18rem;height:1.1
         <small class="danger">Anyone on the network path could read or change messages, documents and your key. Prefer HTTPS.</small></span>
       </label>
     {{end}}
+    {{if not .RouterID}}
     <label>Model ID{{if eq .Mode "live"}} (optional){{end}}
       <input type="text" name="model" maxlength="256" autocapitalize="none" spellcheck="false"
         placeholder="{{if eq .Mode "live"}}claude-sonnet-4-6{{else if eq .Mode "openai"}}e.g. gpt-5-mini{{else if eq .Mode "openrouter"}}e.g. openai/gpt-5-mini{{else}}your-server-model-id{{end}}" {{if ne .Mode "live"}}required{{end}}>
       <small>{{if eq .Mode "live"}}Leave blank for claude-sonnet-4-6. {{else if eq .Mode "openrouter"}}Use the provider/model ID. {{end}}Choose an image-capable model for handwriting.</small>
     </label>
+    {{end}}
     <label>API key{{if eq .Mode "custom"}} (optional){{end}}
       <input type="password" name="api_key" maxlength="4096" autocomplete="section-{{.Mode}} new-password"
         data-lpignore="true" data-1p-ignore spellcheck="false" {{if ne .Mode "custom"}}required{{end}}>
       <small>Use only a key issued by this provider. {{if eq .Mode "custom"}}Check the URL and clear any autofill. Leave blank for a keyless server. {{end}}Settings are saved on your tablet.</small>
     </label>
     {{if ne .Mode "live"}}
-      <label class="check"><input type="checkbox" name="tools" value="yes" checked><span>Allow document tools
-        <small>Clear this for plain chat or if your model doesn't support function calling.</small></span>
+      <label class="check"><input type="checkbox" name="tools" value="yes" checked><span>Allow document tools and web search
+        <small>Clear to disable both for this profile if your model doesn’t support tools. Otherwise the tablet’s Document access and Web settings still apply.</small></span>
       </label>
     {{end}}
     {{if eq .Mode "custom"}}

@@ -91,7 +91,10 @@ Item {
             chat.draft = "tool"
             const tool = submit()
             tryCompare(tool, "text", "Checking", 1500)
-            tryCompare(control("chatError"), "text", "Reading documents…", 1500)
+            // Web is enabled on this fresh, tool-capable profile. The fake
+            // provider requests only a document, but the reset is generic.
+            verify(chat.turn.webSearch)
+            tryCompare(control("chatError"), "text", "Checking sources…", 1500)
             verify(chat.busy && !chat.partial && !tool.text.includes("Checking"))
             tryCompare(chat, "busy", false, 5000)
             compare(chat.messages.length, 4)

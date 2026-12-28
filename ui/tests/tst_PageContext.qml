@@ -11,9 +11,11 @@ Item {
         width: 640
         height: host.height
         color: "#00ff00"
+        transformOrigin: Item.TopLeft
         property var document
         property int page: 2
         property var pageBorderRect: null
+        property var goToPageId: null
         property var scroll: ({x: -30}) // no notify signal when panning
         property string mapping: ""
         function viewToScene(p) {
@@ -42,6 +44,11 @@ Item {
             anchors.fill: parent
             onPressed: test.presses++
         }
+        MultiPointTouchArea {
+            anchors.fill: parent
+            mouseEnabled: false
+            onPressed: test.touches++
+        }
     }
 
     // Simulate a DeviceSceneView that exposes the native method despite not
@@ -52,6 +59,7 @@ Item {
         property var document: view.document
         property int page: view.page
         property int attempts: 0
+        property var pageBorderRect: view.pageBorderRect
         function viewToScene(p) { return view.viewToScene(p) }
         function grabToImage(callback) { ++attempts; return false }
     }
@@ -70,6 +78,7 @@ Item {
             active: true
             sceneView: view
             panel: chatPanel
+            onSelectionError: function(message) { test.gestureError = message }
         }
     }
 
@@ -85,9 +94,18 @@ Item {
         name: "PageContext"
         when: windowShown
         property int presses: 0
+        property int touches: 0
         property int calls: 0
         property var fields
         property string failure
+        property string gestureError
+        property var keys
+        property var navigated
+        readonly property string bookId: "d61ea075-7026-4e3a-97ae-4c806886156e"
+        readonly property string sheetId: "a646a8ee-3098-409c-9785-134e09223a11"
+        readonly property var selectedGrant: ({selection: true, library: false, images: false})
+        readonly property var surface: findChild(context, "selectionSurface")
+        readonly property var outline: findChild(context, "selectionBox")
 
         function receive(result, error) {
             fields = result
@@ -107,7 +125,12 @@ Item {
             view.document = {id: "private-id", visibleName: "Notes", pageCount: 12}
             view.scroll.x = -30
             view.page = 2
+            view.rotation = 0
+            view.scale = 1
             view.mapping = ""
+            view.goToPageId = null
+            gestureError = ""
+            navigated = []
             view.pageBorderRect = null
             view.width = 640
             host.width = 640
@@ -118,11 +141,12 @@ Item {
             context.sceneView = view
             context.active = true
             calls = 0
-            presses = 0
+            presses = touches = 0
             failure = ""
             fields = null
         }
         function cleanup() {
+            context.clearSelection()
             context.cancel()
             context.active = false
             decoded.visible = false
@@ -192,6 +216,275 @@ Item {
                 compare(fields.documents, {id: "", library: true, images: false})
             }
         }
+        function selectable() {
+            // Like QUuid, these keys have distinct native values and a braced
+            // string representation. Navigation must pass back the native key.
+            keys = ["10000000-0000-4000-8000-000000000001", "10000000-0000-4000-8000-000000000002", sheetId]
+                .map(id => ({toString: () => "{" + id.toUpperCase() + "}"}))
+            view.document = {id: bookId, visibleName: "Notes", pageCount: 3,
+                             idForPage: i => test.keys[i], pageForId: key => test.keys.indexOf(key)}
+            view.goToPageId = function(key) {
+                test.navigated.push(key)
+                view.page = test.keys.indexOf(key)
+            }
+            view.pageBorderRect = Qt.rect(0, 0, 640, 480)
+            verify(context.canSelect)
+        }
+
+        function drawBox() {
+            verify(context.startSelection())
+            mousePress(host, 100, 100)
+            mouseMove(host, 150, 60)
+            mouseMove(host, 210, 130)
+            mouseMove(host, 160, 140)
+            mouseRelease(host, 100, 100)
+            verify(context.hasSelection && !context.selecting && !context.selectionContact)
+        }
+
+        // QtTest grabs a crop of the physical window. This point starts on
+        // blank green paper, then falls on the black top edge of the box.
+        function outlinePixel() {
+            const dpr = context.Screen.devicePixelRatio
+            return grabImage(context).pixel(Math.round(112 * dpr), Math.round(62 * dpr))
+        }
+
+        function test_selectionAndLivePage() {
+            selectable()
+            verify(!surface.enabled && !outline.visible)
+            waitForRendering(context, 150)
+            compare(outlinePixel(), Qt.color("#00ff00"))
+            mouseClick(host, 70, 60)
+            compare(presses, 1)
+            verify(context.startSelection())
+            compare(surface.width, chatPanel.x)
+            verify(context.selecting && surface.enabled)
+            mousePress(host, 100, 100)
+            try {
+                mouseMove(host, 150, 60)
+                verify(context.selectionContact && outline.visible)
+                compare([outline.x, outline.y, outline.width, outline.height], [100, 60, 50, 40])
+                waitForRendering(context, 150)
+                compare(outlinePixel(), Qt.color("black"), "Live feedback before lift")
+                mouseMove(host, 210, 130)
+                mouseMove(host, 160, 140)
+            } finally {
+                mouseRelease(host, 100, 100)
+            }
+            verify(context.hasSelection && !context.selecting && !context.selectionContact && !surface.enabled)
+            compare([outline.x, outline.y, outline.width, outline.height], [100, 60, 110, 80])
+            waitForRendering(context, 150)
+            compare(outlinePixel(), Qt.color("black"), "Outlined area persists after lift")
+            compare(presses, 1, "Selection press leaked through to the notebook")
+            compare(gestureError, "")
+            for (const images of [false, true]) {
+                context.prepare(false, receive, {selection: true, library: false, images})
+                compare(failure, "")
+                compare(fields, {
+                    context: {title: "Notes", page: 3, pages: 3, viewport: {x: 20, y: 40, width: 55, height: 40}},
+                    documents: {id: bookId, pageId: sheetId, selection: true, library: false, images,
+                                region: {left: 100/640, top: 60/480, right: 210/640, bottom: 140/480}}
+                })
+            }
+            mouseClick(host, 110, 120)
+            compare(presses, 2, "Finished box must be passive")
+            context.clearSelection()
+            verify(!context.hasSelection && !outline.visible && !surface.enabled)
+        }
+
+        function test_selectionMappedMarginsAndZoom() {
+            selectable()
+            view.x = 20
+            view.y = 10
+            view.pageBorderRect = Qt.rect(-320, -240, 1280, 960)
+            drawBox()
+            context.prepare(false, receive, selectedGrant)
+            compare(fields.context.viewport, {x: 10, y: 35, width: 55, height: 40})
+            compare(fields.documents.region, {left: 400/1280, top: 290/960, right: 510/1280, bottom: 370/960})
+            compare(fields.pageImage, undefined)
+            context.clearSelection()
+            view.scale = 0.5
+            view.pageBorderRect = Qt.rect(0, 0, 640, 480)
+            drawBox()
+            context.prepare(false, receive, selectedGrant)
+            compare(fields.context.viewport, {x: 50, y: 60, width: 110, height: 80})
+            compare(fields.documents.region, {left: 160/640, top: 100/480, right: 380/640, bottom: 260/480})
+        }
+
+        function test_selectionNoNativeCaptureOrPageKey() {
+            selectable()
+            context.sceneView = tablet
+            context.allowQtGrab = false
+            view.document = {id: bookId, visibleName: "Notes", pageCount: 3}
+            const before = tablet.attempts
+            drawBox()
+            for (const grant of [null, {}, {selection: true, library: true, images: true}]) {
+                context.prepare(false, receive, grant)
+                compare(fields, null, "Never widen to a normal or library request")
+            }
+            context.prepare(true, receive, selectedGrant)
+            compare(fields, null, "No Attach view while selecting")
+            context.prepare(false, receive, selectedGrant)
+            compare(fields.documents.pageId, undefined)
+            verify(fields.documents.selection && !fields.documents.images && !fields.pageImage)
+            compare(tablet.attempts, before)
+            context.clearSelection()
+            context.prepare(false, receive, selectedGrant)
+            compare(fields, null, "No selection fallback after clear")
+        }
+
+        function test_selectionTouchAndPinch() {
+            selectable()
+            verify(context.startSelection())
+            const finger = touchEvent(host)
+            finger.press(0, host, 24, 28).commit()
+            finger.move(0, host, 120, 136).commit()
+            tryVerify(() => context.selectionContact && outline.visible)
+            finger.release(0, host, 120, 136).commit()
+            tryCompare(context, "hasSelection", true)
+            // A touch's local origin may move by part of one pixel at a
+            // fractional display scale, but its measured size must not change.
+            compare([Math.round(outline.x), Math.round(outline.y), outline.width, outline.height], [24, 28, 96, 108])
+            verify(context.startSelection())
+            finger.press(0, host, 30, 50).commit()
+            finger.stationary(0).press(1, host, 70, 90).commit()
+            tryVerify(() => !context.selecting && context.selectionContact)
+            finger.release(0, host, 32, 50).release(1, host, 70, 90).commit()
+            tryCompare(context, "selectionContact", false)
+            verify(!context.hasSelection && !!gestureError)
+            compare(presses, 0)
+            compare(touches, 0, "No underlying notebook touch or pinch")
+            mouseClick(host, 40, 70)
+            compare(presses, 1)
+            finger.press(0, host, 50, 70).commit()
+            finger.release(0, host, 50, 70).commit()
+            tryCompare(test, "touches", 1, 500, "Notebook gets the next normal touch")
+        }
+
+        function test_cancelOnHiddenAndReopen() {
+            selectable()
+            verify(context.startSelection())
+            mousePress(host, 50, 60)
+            mouseMove(host, 120, 160)
+            context.active = false
+            mouseRelease(host, 140, 170)
+            context.active = true
+            verify(!context.selecting && !context.hasSelection && !context.selectionContact)
+            compare(presses, 0)
+            drawBox()
+        }
+
+        function test_invalidSelection_data() {
+            return ["flip", "skew", "throw", "nan", "emptyBorder", "invalidKey", "missingId", "offPage", "rotation"].map(tag => ({tag}))
+        }
+        function test_invalidSelection(row) {
+            selectable()
+            if (row.tag === "rotation") view.rotation = 5
+            else if (row.tag === "invalidKey") keys[2] = "not-a-key"
+            else if (row.tag === "emptyBorder") view.pageBorderRect = null
+            else if (row.tag === "offPage") view.pageBorderRect = Qt.rect(310, 20, 80, 100)
+            else if (row.tag === "missingId") view.document = {visibleName: "Notes", pageCount: 3}
+            else view.mapping = row.tag
+            context.refresh()
+            verify(!context.canSelect && !context.startSelection())
+            verify(!!gestureError && !surface.enabled)
+            context.prepare(false, receive, selectedGrant)
+            compare(fields, null)
+        }
+
+        function test_canceledGesture_data() {
+            return ["tiny", "outside", "margin", "clear", "motion", "transient", "many"].map(tag => ({tag}))
+        }
+        function test_canceledGesture(row) {
+            selectable()
+            if (row.tag === "margin")
+                view.pageBorderRect = Qt.rect(60, 0, 500, 480)
+            verify(context.startSelection())
+            mousePress(host, 100, 100)
+            try {
+                if (row.tag === "outside") mouseMove(host, 350, 120)
+                if (row.tag === "margin") mouseMove(host, 30, 200)
+                if (row.tag === "clear") context.clearSelection()
+                if (row.tag === "motion") view.scroll.x += 60
+                if (row.tag === "transient") {
+                    view.scroll.x += 60
+                    mouseMove(host, 165, 130)
+                    view.scroll.x -= 60
+                }
+                if (row.tag === "many") {
+                    for (let i = 0; i < 4100; ++i)
+                        surface.sample(Qt.point(100 + i % 20, 180))
+                }
+                verify(context.selectionContact)
+                context.prepare(false, receive, {library: false, images: false})
+                compare(fields, null, "No ordinary request with the Marker still held")
+                if (!["tiny", "motion"].includes(row.tag))
+                    verify(!context.selecting && surface.enabled, "Keep the original grab after rejecting")
+            } finally {
+                mouseRelease(host, row.tag === "tiny" ? 103 : 190, 190)
+            }
+            verify(!context.selecting && !context.hasSelection && !context.selectionContact && !surface.enabled)
+            if (row.tag !== "clear") verify(!!gestureError)
+            compare(presses, 0)
+        }
+
+        function test_staleSelection_data() {
+            return ["page", "pageKey", "document", "sameUuid", "mutatedId", "pan", "zoom", "resize", "rotate", "hide"].map(tag => ({tag}))
+        }
+        function test_staleSelection(row) {
+            selectable()
+            drawBox()
+            if (row.tag === "page") { view.page--; view.page++ }
+            if (row.tag === "pageKey") keys[2] = keys[1]
+            if (row.tag === "document") view.document = {id: sheetId, visibleName: "Notes", pageCount: 3}
+            if (row.tag === "sameUuid") view.document = Object.assign({}, view.document)
+            if (row.tag === "mutatedId") view.document.id = sheetId
+            if (row.tag === "pan") view.scroll.x += 15 // no notify: must resample at Send
+            if (row.tag === "zoom") view.pageBorderRect = Qt.rect(-320, -240, 1280, 960)
+            if (row.tag === "resize") chatPanel.x -= 15
+            if (row.tag === "rotate") view.rotation = 180
+            if (row.tag === "hide") { context.active = false; context.active = true }
+            context.prepare(false, receive, selectedGrant)
+            compare(fields, null)
+            verify(!!failure && !context.hasSelection && !context.selecting)
+            if (row.tag === "page" || row.tag === "document") verify(!!gestureError)
+        }
+
+        function test_jumpByNativeIdOnly() {
+            selectable()
+            const target = context.pageKey(1)
+            verify(!!target && context.canJump)
+            compare(target, "10000000-0000-4000-8000-000000000001")
+            for (const n of [0, -1, 4, 1.2, "1", NaN, undefined]) {
+                compare(context.pageKey(n), "")
+                verify(!context.jumpToPage(n, bookId, target))
+            }
+            verify(!context.jumpToPage(1, sheetId, target))
+            verify(!context.jumpToPage(1, bookId, ""))
+            verify(!context.jumpToPage(1, bookId, sheetId))
+            verify(context.jumpToPage(1, bookId, target))
+            compare(view.page, 0)
+            compare(navigated.length, 1)
+            verify(navigated[0] === keys[0], "Never convert the native page key before invoking the view")
+            verify(context.jumpToPage(1, bookId, target))
+            compare(navigated.length, 1, "Already there")
+            view.page = 2
+            const reordered = keys[0]
+            keys[0] = keys[1]
+            keys[1] = reordered
+            verify(!context.jumpToPage(1, bookId, target))
+            verify(!context.jumpToPage(2, bookId, sheetId))
+            compare(navigated.length, 1)
+            view.goToPageId = null
+            verify(!context.canJump && !context.jumpToPage(2, bookId, target))
+            view.goToPageId = function() { throw new Error("Unavailable") }
+            verify(!context.jumpToPage(2, bookId, target))
+            view.goToPageId = () => false
+            verify(!context.jumpToPage(2, bookId, target))
+            compare(view.page, 2, "No fallback assignment to the current page")
+            view.document.pageForId = () => -1
+            compare(context.pageKey(2), "")
+        }
+
         function test_cornerBounds() {
             view.mapping = "skew"
             context.prepare(false, receive)

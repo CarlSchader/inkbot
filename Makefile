@@ -3,7 +3,7 @@ ZIG ?= zig
 QMLTESTRUNNER ?= qmltestrunner
 VBUILD ?= vbuild
 VBUILD_KEY_NAME ?= inkbot-dev
-SETUP_BUNDLE ?= dist/inkbot-0.8.0.tar.gz
+SETUP_BUNDLE ?= dist/inkbot-0.9.0.tar.gz
 SETUP_OUTPUT ?= dist/inkbot-setup
 VELLUM_EPOCH = $(or $(SOURCE_DATE_EPOCH),$(shell git log -1 --format=%ct -- packages/inkbot/VELBUILD 2>/dev/null),0)
 BUNDLE := dist/inkbot-bundle
@@ -72,7 +72,7 @@ ifeq ($(shell uname -s),Linux)
 	PATH="$$(dirname "$$(command -v "$(GO)")"):$$PATH" CGO_ENABLED=0 GOTOOLCHAIN=local GOPROXY=off \
 		$(GO) test -tags=integration -count=1 ./tests
 	QMLTESTRUNNER="$(QMLTESTRUNNER)" CGO_ENABLED=0 GOTOOLCHAIN=local GOPROXY=off \
-		$(GO) test -tags=integration -run '^Test(Update|History)Panel$$' -count=1 ./cmd/inkbot
+		$(GO) test -tags=integration -run '^Test(Update|History|Actions)Panel$$' -count=1 ./cmd/inkbot
 endif
 
 clean:

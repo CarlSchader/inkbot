@@ -4,6 +4,9 @@ import QtQuick 2.15
 // overlay: only the left, exposed portion of the notebook may be sent.
 Item {
     id: page
+    // Sibling below the chat column, above the notebook via the QMD Loader.
+    // No input handler is active until Circle is explicitly armed.
+    anchors.fill: parent
     property var sceneView: null
     property Item panel
     property bool active: false
@@ -47,12 +50,12 @@ Item {
                                              || "Page context unavailable" : ""
 
     // viewToScene() is a method; a pan/zoom need not emit a property change.
-    // Poll only for the on-screen hint. Send always samples the view anew.
+    // Poll for the hint and invalidate stale previews. Send resamples directly.
     property int tick: 0
     readonly property var current: active ? snapshot(tick) : null
     Timer {
         running: page.active
-        interval: 600
+        interval: page.selectionContact ? 150 : 600
         repeat: true
         onTriggered: page.refresh()
     }
@@ -73,6 +76,48 @@ Item {
             id = id.slice(1, -1)
         return id.length === 36 && /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/.test(id)
                 && id !== "00000000-0000-0000-0000-000000000000" ? id : ""
+    }
+
+    // DeviceSceneView.goToPageId takes the document's native key, not the
+    // display number. Keep only a normalized snapshot in the local reply.
+    readonly property bool canJump: !!(active && documentId && info.page && info.pages
+                                       && typeof document.idForPage === "function"
+                                       && typeof sceneView.goToPageId === "function")
+
+    function nativePageKey(number) {
+        const doc = document
+        if (!doc || !sceneView || sceneView.document !== doc || !documentId || uuid(doc.id) !== documentId
+                || !Number.isInteger(number) || number < 1
+                || !Number.isInteger(doc.pageCount) || doc.pageCount > 10000000 || number > doc.pageCount
+                || typeof doc.idForPage !== "function")
+            return null
+        try {
+            const key = doc.idForPage(number - 1)
+            const id = uuid(key)
+            if (!id || (typeof doc.pageForId === "function" && doc.pageForId(key) !== number - 1))
+                return null
+            return {key, id}
+        } catch (error) { return null }
+    }
+
+    function pageKey(number) {
+        const target = nativePageKey(number)
+        return target ? target.id : ""
+    }
+
+    function jumpToPage(number, expectedDocumentId, expectedPageKey) {
+        if (!canJump || pending || selectionContact || selecting || hasSelection || documentId !== uuid(expectedDocumentId))
+            return false
+        const view = sceneView, doc = document
+        const target = nativePageKey(number)
+        if (!target || target.id !== uuid(expectedPageKey) || view !== sceneView || doc !== document
+                || documentId !== uuid(expectedDocumentId))
+            return false
+        // The actual page change can be asynchronous. Never assign .page,
+        // retry, or use openPage with a guessed document-view enum.
+        try {
+            return view.page === number - 1 || view.goToPageId(target.key) !== false
+        } catch (error) { return false }
     }
 
     function documentRequest(job, access) {
@@ -99,10 +144,7 @@ Item {
         if (!bounds || ![bounds.x, bounds.y, bounds.width, bounds.height].every(Number.isFinite)
                 || bounds.width <= 0 || bounds.height <= 0)
             return null
-        const c = rect.corners
-        if (!c || c[0] >= c[2] || c[1] >= c[7] || Math.abs(c[0] - c[6]) > 0.001
-                || Math.abs(c[1] - c[3]) > 0.001 || Math.abs(c[2] - c[4]) > 0.001
-                || Math.abs(c[5] - c[7]) > 0.001)
+        if (!aligned(rect.corners))
             return null
         const left = Math.max(0, (rect.left - bounds.x) / bounds.width)
         const top = Math.max(0, (rect.top - bounds.y) / bounds.height)
@@ -207,7 +249,283 @@ Item {
 
     property var pending: null
     property string viewPreview: ""
-    onCurrentChanged: if (pending) stillCurrent(pending, current)
+    onCurrentChanged: {
+        if (pending)
+            stillCurrent(pending, current)
+        if (selectionFrame && !sameSelectionFrame(current)) {
+            if (active)
+                rejectSelection(changedSelection)
+            else
+                clearSelection()
+        }
+    }
+
+    // A selection is a single gesture's bounding box, not a screenshot, an
+    // outline sent to the model, or a permission to read the rest of a page.
+    property var selectionFrame: null
+    property var selectionCrop: null
+    readonly property bool selecting: !!selectionFrame && !selectionCrop
+    readonly property bool selectionContact: surface.held
+    readonly property bool hasSelection: !!selectionCrop
+    readonly property bool canSelect: !!(active && !pending && frame(current))
+    readonly property string changedSelection: "Page or view changed. Circle the area again."
+    signal selectionError(string message)
+
+    function aligned(c) {
+        return c && c.every(Number.isFinite) && c[0] < c[2] && c[1] < c[7]
+                && Math.abs(c[0] - c[6]) <= 0.001 && Math.abs(c[1] - c[3]) <= 0.001
+                && Math.abs(c[2] - c[4]) <= 0.001 && Math.abs(c[5] - c[7]) <= 0.001
+    }
+
+    function mapBox(from, to, left, top, right, bottom) {
+        const a = from.mapToItem(to, left, top)
+        const b = from.mapToItem(to, right, top)
+        const c = from.mapToItem(to, right, bottom)
+        const d = from.mapToItem(to, left, bottom)
+        if (!aligned([a.x, a.y, b.x, b.y, c.x, c.y, d.x, d.y]))
+            return null
+        return {left: a.x, top: a.y, right: c.x, bottom: c.y}
+    }
+
+    function frame(job) {
+        if (!active || !visible || !job || !job.doc || !job.view || job.view.document !== job.doc
+                || !documentId || uuid(job.doc.id) !== documentId || !job.context.page || !job.context.pages
+                || !job.rect || !job.rect.region || !panel || panel.parent !== parent
+                || panel.x <= 0 || panel.y !== 0 || panel.height !== height || panel.x >= width)
+            return null
+        try {
+            const id = typeof job.doc.idForPage === "function" ? pageKey(job.context.page) : undefined
+            if (id === "")
+                return null // page identity advertised but not verifiable
+            const r = job.rect, p = job.view.pageBorderRect
+            const area = mapBox(job.view, page, Math.max(r.left, p.x), Math.max(r.top, p.y),
+                                Math.min(r.right, p.x + p.width), Math.min(r.bottom, p.y + p.height))
+            if (!area || area.left < -0.001 || area.top < -0.001 || area.right > panel.x + 0.001
+                    || area.bottom > height + 0.001 || area.right - area.left < 12 || area.bottom - area.top < 12)
+                return null
+            // Explicit border and host geometry catch changes even when both
+            // old and new normalized exposures round to the full page.
+            const stamp = JSON.stringify([documentSerial, documentId, id, job.context, r, area,
+                                          p.x, p.y, p.width, p.height, panel.x, width, height])
+            return {view: job.view, doc: job.doc, title: job.rawTitle, pageId: id, area, stamp, rect: r}
+        } catch (error) { return null }
+    }
+
+    function sameSelectionFrame(job) {
+        const old = selectionFrame, now = frame(job)
+        return !!(old && now && old.view === now.view && old.doc === now.doc
+                  && old.title === now.title && old.stamp === now.stamp)
+    }
+
+    // A silent pan/zoom could start and finish between polls. Two opposite
+    // scene points suffice to detect it on each sample; compare the full
+    // frame, page identity and all corners on press, release and Send.
+    function stableMapping() {
+        try {
+            const r = selectionFrame.rect, view = selectionFrame.view
+            const a = view.viewToScene(Qt.point(r.left, r.top))
+            const c = view.viewToScene(Qt.point(r.right, r.bottom))
+            return a.x === r.corners[0] && a.y === r.corners[1]
+                    && c.x === r.corners[4] && c.y === r.corners[5]
+        } catch (error) { return false }
+    }
+
+    function startSelection() {
+        if (surface.held || pending)
+            return false
+        clearSelection()
+        selectionFrame = frame(snapshot())
+        if (!selectionFrame) {
+            selectionError("Can't map this page. Try a supported page or zoom out.")
+            return false
+        }
+        return true
+    }
+
+    function clearSelection() {
+        selectionFrame = null
+        selectionCrop = null
+        surface.samples = 0
+    }
+
+    function rejectSelection(message) {
+        clearSelection()
+        selectionError(message)
+    }
+
+    // Use the same measured rectangle for PDF coordinates (view pixels
+    // relative to pageBorderRect) and notebook ink (actual scene units).
+    function cropSelection(job) {
+        if (!sameSelectionFrame(job) || surface.rightEdge - surface.leftEdge < 12
+                || surface.bottomEdge - surface.topEdge < 12)
+            return null
+        try {
+            const r = mapBox(page, job.view, surface.leftEdge, surface.topEdge, surface.rightEdge, surface.bottomEdge)
+            const box = viewport(job.view, r)
+            const region = box && pageRegion(job.view.pageBorderRect, r)
+            if (!region || region.right - region.left <= 0.000002 || region.bottom - region.top <= 0.000002)
+                return null
+            return {viewport: box, region}
+        } catch (error) { return null }
+    }
+
+    Item {
+        id: surface
+        objectName: "selectionSurface"
+        width: page.panel ? Math.max(0, Math.min(page.width, page.panel.x)) : 0
+        height: page.height
+        clip: true
+        enabled: page.active && (page.selecting || held)
+        visible: enabled || page.hasSelection
+        property bool mouseDown: false
+        property int fingers: 0
+        readonly property bool held: mouseDown || fingers > 0
+        property int samples: 0
+        property real leftEdge: 0
+        property real topEdge: 0
+        property real rightEdge: 0
+        property real bottomEdge: 0
+        property real lastX: 0
+        property real lastY: 0
+
+        function begin(p) {
+            if (!page.selecting)
+                return
+            if (!page.sameSelectionFrame(page.snapshot())) {
+                page.rejectSelection(page.changedSelection)
+                return
+            }
+            samples = 0
+            leftEdge = rightEdge = lastX = p.x
+            topEdge = bottomEdge = lastY = p.y
+            sample(p)
+        }
+
+        function sample(p) {
+            if (!page.selecting)
+                return
+            if (!page.stableMapping()) {
+                page.rejectSelection(page.changedSelection)
+                return
+            }
+            const area = page.selectionFrame.area
+            if (!page.finitePoint(p) || p.x < area.left || p.x > area.right || p.y < area.top || p.y > area.bottom) {
+                page.rejectSelection("Keep the entire circle on the exposed page.")
+                return
+            }
+            if (samples >= 4096) {
+                page.rejectSelection("Draw a shorter circle.")
+                return
+            }
+            leftEdge = Math.min(leftEdge, p.x)
+            rightEdge = Math.max(rightEdge, p.x)
+            topEdge = Math.min(topEdge, p.y)
+            bottomEdge = Math.max(bottomEdge, p.y)
+            // A short scene-graph trail gives immediate Marker feedback without
+            // repainting a full-page Canvas. Only four extrema survive lift.
+            const line = trace.itemAt(samples % trace.count)
+            if (line) {
+                const dx = p.x - lastX, dy = p.y - lastY
+                line.width = Math.sqrt(dx * dx + dy * dy) + line.height
+                line.x = (p.x + lastX - line.width) / 2
+                line.y = (p.y + lastY - line.height) / 2
+                line.rotation = Math.atan2(dy, dx) * 180 / Math.PI
+                line.visible = true
+            }
+            lastX = p.x
+            lastY = p.y
+            ++samples
+        }
+
+        function end(p) {
+            sample(p)
+            if (!page.selecting)
+                return
+            const selected = page.cropSelection(page.snapshot())
+            if (selected)
+                page.selectionCrop = selected
+            else
+                page.rejectSelection("Circle a larger area without moving the page.")
+        }
+
+        function abort() {
+            if (page.selecting)
+                page.rejectSelection("Circle canceled. Use one pen or finger.")
+        }
+
+        Repeater {
+            id: trace
+            model: page.selecting ? 96 : 0
+            Rectangle {
+                visible: false
+                color: "black"
+                height: 5
+                radius: 2
+                border.color: "white"
+            }
+        }
+        Rectangle {
+            objectName: "selectionBox"
+            visible: surface.samples > 0
+            x: surface.leftEdge
+            y: surface.topEdge
+            width: surface.rightEdge - x
+            height: surface.bottomEdge - y
+            color: "transparent"
+            border.color: "white"
+            border.width: 5
+            Rectangle {
+                anchors.fill: parent
+                anchors.margins: 1
+                color: "transparent"
+                border.width: 3
+                border.color: "black"
+            }
+        }
+
+        // xochitl delivers the Marker as mouse events. Also take real touch
+        // contacts before the notebook can synthesize a pan, pinch or stroke.
+        // Even an invalid path keeps the grab until the original contact ends.
+        MouseArea {
+            anchors.fill: parent
+            acceptedButtons: Qt.AllButtons
+            preventStealing: true
+            onPressed: function(mouse) {
+                surface.mouseDown = true
+                if (mouse.button === Qt.LeftButton && surface.fingers === 0)
+                    surface.begin(mouse)
+                else
+                    surface.abort()
+            }
+            onPositionChanged: function(mouse) { if (pressed) surface.sample(mouse) }
+            onReleased: function(mouse) {
+                surface.end(mouse)
+                surface.mouseDown = false
+            }
+            onCanceled: { surface.mouseDown = false; surface.abort() }
+            onWheel: function(wheel) { wheel.accepted = true }
+        }
+        MultiPointTouchArea {
+            anchors.fill: parent
+            mouseEnabled: false
+            onGestureStarted: function(gesture) { gesture.grab() }
+            onPressed: function(points) {
+                surface.fingers += points.length
+                if (surface.fingers === 1 && !surface.mouseDown)
+                    surface.begin(points[0])
+                else
+                    surface.abort()
+            }
+            onUpdated: function(points) { if (points.length === 1) surface.sample(points[0]) }
+            onReleased: function(points) {
+                if (points.length === 1)
+                    surface.end(points[0])
+                surface.fingers = Math.max(0, surface.fingers - points.length)
+            }
+            onCanceled: { surface.fingers = 0; surface.abort() }
+        }
+    }
+
     Timer {
         id: deadline
         interval: page.viewPreview ? 90000 : 8000
@@ -266,6 +584,26 @@ Item {
 
     function prepare(includeImage, callback, access = null) {
         const job = snapshot()
+        if (selectionContact || selectionFrame || (access && access.selection === true)) {
+            // Never turn a stale selection or a lost grant into a wider read.
+            if (!hasSelection || selectionContact || !access || access.selection !== true || access.library !== false || includeImage || pending) {
+                callback(null, "Check the selection and its permissions. Nothing sent.")
+                return
+            }
+            const crop = cropSelection(job)
+            if (!crop || JSON.stringify(crop) !== JSON.stringify(selectionCrop)) {
+                clearSelection()
+                callback(null, changedSelection)
+                return
+            }
+            const request = {id: documentId, selection: true, library: false,
+                             images: access.images === true, region: crop.region}
+            if (selectionFrame.pageId)
+                request.pageId = selectionFrame.pageId
+            job.context.viewport = crop.viewport
+            callback({context: job.context, documents: request}, "")
+            return
+        }
         const documents = documentRequest(job, access)
         function complete(fields, error) {
             if (fields && documents)

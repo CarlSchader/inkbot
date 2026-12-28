@@ -29,21 +29,29 @@ func wizardMarkup(t *testing.T, v wizardView) string {
 	return s
 }
 
-func TestWizardHistoryNotice(t *testing.T) {
+func TestWizardPrivacyNotices(t *testing.T) {
 	// Demo activates on the first choice, saved profiles skip new settings,
 	// and dedicated ChatGPT sign-in bypasses the wizard altogether.
+	for _, text := range []string{"on by default", "live chats with tools", "local models", "chat or notes", "DuckDuckGo", "no API key", "may cost extra", "Web: On → Turn off", "across providers"} {
+		if !strings.Contains(webSearchNotice, text) {
+			t.Errorf("missing web search disclosure: %q", text)
+		}
+	}
 	login := httptest.NewRecorder()
 	renderLogin(login, loginView{Models: []planModel{{Slug: "test"}}})
 	for _, tc := range []struct{ page, action string }{
 		{setupMenu, "Choose 1"},
 		{wizardMarkup(t, wizardView{Step: "pick"}), `value="demo"`},
 		{wizardMarkup(t, wizardView{Step: "settings", Mode: "live", Saved: map[string]bool{"live": true}}), `action="/reuse"`},
+		{wizardMarkup(t, wizardView{Step: "routerSaved", Mode: "openrouter"}), `action="/reuse"`},
+		{wizardMarkup(t, wizardView{Step: "settings", Mode: "custom"}), `action="/save"`},
+		{wizardMarkup(t, wizardView{Step: "chatgpt", Mode: "chatgpt", Saved: map[string]bool{"chatgpt": true}}), `action="/reuse"`},
 		{wizardMarkup(t, wizardView{Step: "models", Mode: "chatgpt"}), ">Use ChatGPT plan</button>"},
 		{login.Body.String(), ">Use ChatGPT plan</button>"},
 	} {
 		before, _, found := strings.Cut(tc.page, tc.action)
-		if !found || !strings.Contains(before, localChatNotice) {
-			t.Errorf("local saving not explained before %s", tc.action)
+		if !found || !strings.Contains(before, localChatNotice) || !strings.Contains(before, webSearchNotice) || !strings.Contains(before, documentAccessNotice) {
+			t.Errorf("local saving and web search must be explained before %s", tc.action)
 		}
 	}
 }
@@ -55,6 +63,9 @@ func TestWizardUIForms(t *testing.T) {
 	}{
 		{"pick", "", "cancel select"},
 		{"settings", "custom", "cancel reuse save back"},
+		{"routerSaved", "openrouter", "cancel reuse catalog back"},
+		{"catalog", "openrouter", "cancel manual back"},
+		{"settings", "openrouter", "cancel catalog save back"},
 		{"chatgpt", "chatgpt", "cancel reuse authorize back"},
 		{"models", "chatgpt", "cancel activate back"},
 		{"done", "live", ""},
@@ -106,8 +117,9 @@ func TestWizardUISettings(t *testing.T) {
 				t.Error("wrong password field or key prefilled")
 			}
 			if !strings.Contains(s, `name="model"`) || strings.Contains(s, `action="/reuse"`) ||
-				strings.Contains(s, `name="tools" value="yes" checked`) != (mode != "live") {
-				t.Error("unexpected model or document settings")
+				strings.Contains(s, `name="tools" value="yes" checked`) != (mode != "live") ||
+				strings.Contains(s, "Allow document tools and web search") != (mode != "live") {
+				t.Error("unexpected model or tools settings")
 			}
 			for _, field := range []string{`name="base_url"`, `name="allow_http" value="yes">`, `name="disable_streaming" value="yes">`, "unencrypted HTTP"} {
 				if strings.Contains(s, field) != (mode == "custom") {
@@ -118,6 +130,9 @@ func TestWizardUISettings(t *testing.T) {
 				t.Error("unexpected provider links")
 			}
 			v.Saved = map[string]bool{mode: true}
+			if mode == "openrouter" {
+				v.Step = "routerSaved"
+			}
 			v.Error = `<script>unsafe & private</script>`
 			s = wizardMarkup(t, v)
 			if !strings.Contains(s, `action="/reuse"`) || !strings.Contains(s, "Replace saved settings") ||

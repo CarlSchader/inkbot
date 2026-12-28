@@ -6,11 +6,29 @@ Item {
     property int em: 20
     property var messages: []
     property string partial: ""
+    property string tailWebStatus: ""
     property string assistant: "InkBot"
     property string heading: "Start a conversation"
     property string hint
+    property bool canJump: false
+    property string documentKey: ""
+    property int pageCount: 0
+    // Send positions, not a copy of the message (Qt can convert JS objects).
+    signal sourceTapped(int row, int index)
     readonly property int inset: Math.round(em * 0.52)
     clip: true
+
+    // Only a complete, aligned set of bridge credits can supply page targets.
+    // Neither the source labels nor the model's words are navigation commands.
+    function sourceTargets(message) {
+        const pages = message.sourcePages, labels = message.sources
+        if (!documentKey || message.sourceDocumentKey !== documentKey || pageCount <= 0
+                || !Array.isArray(pages) || pages.length !== labels.length || pages.length > 6
+                || !pages.every(p => Number.isInteger(p) && p >= 0 && p <= pageCount)
+                || !labels.every(s => typeof s === "string" && s.trim()) || !pages.some(p => p > 0))
+            return []
+        return pages
+    }
 
     // No markup engine or URLs: a finished reply becomes measured plain
     // glyph runs and simple rules. The message itself is never modified.
@@ -381,6 +399,13 @@ Item {
         }
     }
     function reflow() {
+        // Settle wrapped credits before restoring the bookmark on resize.
+        // Do not move a reader when new sources arrive below a live reply.
+        for (let i = 0; i < bubbles.count; i++) {
+            const b = bubbles.itemAt(i)
+            if (b && b.hasSources)
+                b.layoutCredits()
+        }
         if (following) {
             revealLatest()
         } else if (bookmark && !list.moving) {
@@ -479,10 +504,15 @@ Item {
                 delegate: Rectangle {
                     id: bubble
                     required property var modelData
+                    required property int index
+                    // Use the original JS object to reject a press on a replaced row.
+                    readonly property var original: thread.messages[index]
                     readonly property bool mine: modelData.role === "user"
                     readonly property bool live: !!modelData.pending
                     readonly property bool hasInk: !!modelData.ink
-                    readonly property bool hasSources: !mine && !!modelData.sources && modelData.sources.length > 0
+                    readonly property bool hasSources: !!original && original.role === "assistant" && !live
+                                                       && Array.isArray(original.sources) && original.sources.length > 0
+                    readonly property var targets: hasSources ? thread.sourceTargets(original) : []
                     readonly property real padding: thread.inset * 1.3
                     readonly property var layout: mine || live ? null :
                         thread.format(modelData.text, stack.width * 0.93 - padding * 2)
@@ -491,7 +521,7 @@ Item {
                     readonly property bool nearby: y + height >= list.contentY - list.height
                                                    && y <= list.contentY + list.height * 2
                     x: mine ? stack.width - width : 0
-                    width: layout || live || hasSources ? stack.width * 0.93 : Math.min(stack.width * 0.93,
+                    width: layout || live || hasSources || webNotice.text ? stack.width * 0.93 : Math.min(stack.width * 0.93,
                                     Math.max(thread.em * 5.5, body.implicitWidth + padding * 2,
                                              speaker.implicitWidth + padding * 2, hasInk ? stack.width * 0.78 : 0))
                     height: contents.height + padding * 1.6
@@ -500,6 +530,7 @@ Item {
                     border.color: mine ? "#e4e4e4" : "#888888"
                     border.width: Math.max(1, Math.round(thread.em * 0.05))
 
+                    function layoutCredits() { contents.forceLayout() }
                     Column {
                         id: contents
                         x: bubble.padding
@@ -509,12 +540,32 @@ Item {
                         Text {
                             id: speaker
                             objectName: bubble.mine ? "userLabel" : "assistantLabel"
-                            text: bubble.mine ? (bubble.modelData.includedView ? "YOU  ·  VIEW" : "YOU") : thread.assistant.toUpperCase()
+                            text: !bubble.mine ? thread.assistant.toUpperCase() :
+                                  bubble.modelData.includedSelection ? "YOU  ·  SELECTION" :
+                                  bubble.modelData.includedView ? "YOU  ·  VIEW" : "YOU"
                             textFormat: Text.PlainText
                             color: "#444444"
                             font.weight: Font.DemiBold
                             font.letterSpacing: thread.em * 0.06
                             font.pixelSize: Math.round(thread.em * 0.72)
+                        }
+                        Text {
+                            id: webNotice
+                            objectName: text ? "webStatus" : ""
+                            visible: !!text
+                            width: parent.width
+                            text: {
+                                if (bubble.modelData.role !== "assistant")
+                                    return ""
+                                const status = bubble.live ? thread.tailWebStatus : bubble.original && bubble.original.webStatus
+                                return status === "unavailable" ? "Web search unavailable" :
+                                       status === "empty" ? "No web results" : ""
+                            }
+                            textFormat: Text.PlainText
+                            wrapMode: Text.WordWrap
+                            font.pixelSize: Math.round(thread.em * 0.8)
+                            font.weight: Font.DemiBold
+                            color: "#444444"
                         }
                         Item {
                             id: body
@@ -575,11 +626,88 @@ Item {
                             visible: bubble.hasSources
                             width: parent.width
                             topPadding: thread.inset
-                            text: bubble.hasSources ? "Sources\n" + bubble.modelData.sources.join("\n") : ""
+                            text: !bubble.hasSources ? "" : bubble.targets.length ? "Sources" :
+                                  "Sources\n" + bubble.original.sources.join("\n")
                             textFormat: Text.PlainText
                             wrapMode: Text.Wrap
                             font.pixelSize: Math.round(thread.em * 0.78)
                             color: "#444444"
+                        }
+                        Repeater {
+                            model: bubble.targets
+                            delegate: Item {
+                                id: credit
+                                required property int index
+                                required property int modelData
+                                width: contents.width
+                                // Keep the row size stable when the panel temporarily locks
+                                // navigation or an offscreen target is unloaded.
+                                height: modelData ? Math.max(Math.round(thread.em * 2.25), label.implicitHeight + thread.inset)
+                                                  : label.implicitHeight
+                                Loader {
+                                    id: action
+                                    anchors.fill: parent
+                                    active: credit.modelData > 0 && thread.canJump && bubble.nearby
+                                    sourceComponent: Rectangle {
+                                        id: jump
+                                        objectName: "sourcePage" + credit.index
+                                        readonly property bool pressed: tap.pressed
+                                        color: pressed ? "black" : "white"
+                                        border.color: "#555555"
+                                        border.width: Math.max(1, Math.round(thread.em * 0.05))
+                                        radius: Math.round(thread.em * 0.25)
+                                        // Some embedded Qt builds omit the Accessible type.
+                                        Component.onCompleted: {
+                                            if (typeof Accessible !== "undefined") {
+                                                Accessible.role = Accessible.Button
+                                                Accessible.name = Qt.binding(() => "Go to page " + credit.modelData + ": " + label.text)
+                                                Accessible.pressAction.connect(() => jump.activate(bubble.original))
+                                                arrow.Accessible.ignored = true
+                                            }
+                                        }
+                                        function activate(message) {
+                                            if (visible && enabled && thread.canJump && !list.moving
+                                                    && message && message === bubble.original && bubble.hasSources
+                                                    && thread.sourceTargets(message)[credit.index] === credit.modelData)
+                                                thread.sourceTapped(bubble.index, credit.index)
+                                        }
+                                        Text {
+                                            id: arrow
+                                            anchors.right: parent.right
+                                            anchors.rightMargin: thread.inset
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            text: "Go →"
+                                            textFormat: Text.PlainText
+                                            font.pixelSize: Math.round(thread.em * 0.8)
+                                            font.weight: Font.DemiBold
+                                            color: jump.pressed ? "white" : "black"
+                                        }
+                                        // A passive press lets the transcript take a scroll.
+                                        TapHandler {
+                                            id: tap
+                                            property var origin: null
+                                            gesturePolicy: TapHandler.DragThreshold
+                                            onPressedChanged: if (pressed) origin = list.moving ? null : bubble.original
+                                            onTapped: jump.activate(origin)
+                                        }
+                                    }
+                                }
+                                Text {
+                                    id: label
+                                    objectName: "sourceText" + credit.index
+                                    visible: bubble.nearby
+                                    x: credit.modelData ? thread.inset : 0
+                                    width: Math.max(0, parent.width - (credit.modelData ? thread.em * 4 : 0))
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    text: bubble.hasSources ? bubble.original.sources[credit.index] || "" : ""
+                                    textFormat: Text.PlainText
+                                    wrapMode: Text.Wrap
+                                    font.pixelSize: Math.round(thread.em * 0.8)
+                                    color: !action.item ? "#444444" : action.item.pressed ? "white" : "black"
+                                    Component.onCompleted: if (typeof Accessible !== "undefined")
+                                        Accessible.ignored = Qt.binding(() => !!action.item)
+                                }
+                            }
                         }
                         Loader {
                             active: bubble.hasInk && bubble.nearby

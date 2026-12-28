@@ -1,4 +1,5 @@
 // Desktop only: qml ui/Preview.qml with inkbot -demo running locally.
+pragma ComponentBehavior: Bound
 import QtQuick 2.15
 import QtQuick.Window 2.15
 
@@ -12,8 +13,20 @@ Window {
     Item {
         id: notebook
         anchors.fill: parent
-        property var document: ({id: "preview", visibleName: "Field notes", pageCount: 8})
+        readonly property rect pageBorderRect: Qt.rect(0, 0, width, height)
+        readonly property var document: ({
+            id: "10000000-0000-4000-8000-000000000001", visibleName: "Field notes", pageCount: 8,
+            idForPage: i => i >= 0 && i < 8 ? "20000000-0000-4000-8000-00000000000" + (i + 1) : "",
+            pageForId: key => Number(key.slice(-1)) - 1
+        })
         property int page: 1
+        function goToPageId(key) {
+            const index = document.pageForId(key)
+            if (document.idForPage(index) !== key)
+                return false
+            page = index
+            return true
+        }
         readonly property int spacing: Math.round(Math.min(width, height) * 0.06)
         function viewToScene(point) { return point }
 

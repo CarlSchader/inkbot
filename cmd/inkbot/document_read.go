@@ -217,6 +217,10 @@ func (t *documentTools) read(ctx context.Context, dir *os.File, entry libraryEnt
 	if ctx.Err() != nil {
 		return documentError("Saved page read timed out.")
 	}
+	return t.deliver(entry, ref, b.unit(), n, render, e)
+}
+
+func (t *documentTools) deliver(entry libraryEntry, ref, unit string, n int, render bool, e savedExcerpt) []block {
 	text := strings.TrimSpace(e.text)
 	if render && len(e.images) == 0 {
 		e.note += " No saved image was available."
@@ -227,7 +231,7 @@ func (t *documentTools) read(ctx context.Context, dir *os.File, entry libraryEnt
 		}
 		return documentError(e.note + " No readable saved text returned.")
 	}
-	if !t.credit(entry, b.unit(), n) {
+	if !t.credit(entry, unit, n) {
 		return documentError("Source limit reached for this question.")
 	}
 	// Leave room for source labels and other tool results on this turn.
@@ -238,7 +242,7 @@ func (t *documentTools) read(ctx context.Context, dir *os.File, entry libraryEnt
 		}
 		text = text[:end] + "\n[truncated]"
 	}
-	result := documentData(documentHit{Ref: ref, Path: pathTail(entry.path, maxSourceRunes), Unit: b.unit(), Page: n, Text: text, Note: e.note, Images: e.labels})
+	result := documentData(documentHit{Ref: ref, Path: pathTail(entry.path, maxSourceRunes), Unit: unit, Page: n, Text: text, Note: e.note, Images: e.labels})
 	for _, img := range e.images {
 		result = append(result, imageBlock(img))
 	}
