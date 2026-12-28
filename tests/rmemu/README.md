@@ -71,7 +71,9 @@ Immediately after the normal stock smoke, leave the same notebook open and the p
 tests/rmemu/run.sh smoke "$work" --stock --long-chat
 ```
 
-This adds eight short questions using the on-screen keys. With a long conversation in Bottom Read, the driver checks that pen strokes remain visible on the notebook above it. Back in Side, it drags toward older replies, switches to Type and compares the keyboard and button gaps with the short conversation. Inspect the private frames as well: the reported scroll pixel counts are diagnostics, not measurements of physical touch response. This check requires the default sizes and the standard run, not `--rm-shot`, recording or a live provider.
+This adds eight distinct questions using the on-screen keys. It checks that pen strokes remain visible above a long Bottom chat. In both Bottom and Side Read, it checks the scrollbar and reply pixels **while the finger is held and after release and settling**, then scrolls back to the latest reply. While reading older replies in Side, it also opens Type, checks the keyboard and button gaps against the short conversation, types and erases a draft, and returns to Read.
+
+Inspect the private latest, held, older and returned frames in each dock. Follow the distinct one-letter questions as well as the scrollbar: the demo answers repeat. A jump back on lift, missing content, obscured controls or inconclusive movement holds the release even if the command exits successfully. This check requires the default sizes and the standard run, not `--rm-shot`, recording or a live provider. It does not measure physical touch response.
 
 ## Optional image review scenario
 

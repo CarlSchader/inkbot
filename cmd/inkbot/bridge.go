@@ -377,6 +377,12 @@ func (b *bridge) chat(w http.ResponseWriter, r *http.Request) {
 			// Web-only answers can report sources without granting document tools.
 			docs = &documentTools{wantPages: chat.Documents != nil && chat.Documents.SourcePages, shared: make(map[documentSource]bool)}
 		}
+		// Older panels reject unfamiliar terminal statuses. Only an already
+		// authorized Web turn can opt in to diagnostics and stricter routing.
+		if v := r.Header.Values("X-InkBot-Web-Status"); len(v) == 1 && v[0] == "1" {
+			docs.webStatus = "unused"
+			grant.requireWebTools = true
+		}
 		grant.web = (&webTool{search: b.search, sources: docs}).call
 	}
 	step := b.api.step

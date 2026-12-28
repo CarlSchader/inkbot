@@ -270,14 +270,18 @@ Item {
                     for (const c of token) add(glyph(c, style, size), true)
             }
         }
-        function math(value, display) {
+        function math(value, display, punctuation = "") {
             if (++formulas > 24) throw "expressions"
+            const mark = punctuation ? glyph(punctuation, "", em) : null
+            const available = right - left - (mark ? mark.w : 0)
             let b = formula(value, display ? Math.round(em * 1.1) : em, display)
-            if (b && b.w > right - left) {
-                const px = Math.floor(em * (right - left) / b.w)
+            if (b && b.w > available) {
+                const px = Math.floor(em * available / b.w)
                 b = px >= em * 0.76 ? formula(value, px, display) : null
             }
-            return b && b.w <= right - left ? b : null
+            if (!b || b.w > available) return null
+            if (mark) place(b, mark, b.w, 0)
+            return b
         }
         function inline(value, style, size) {
             const spans = /`[^`]+`|!?\[[^\[\]]*\]\([^()]*\)|\\\(.+?\\\)|\$(?![\s$])[^$]*[^\s$]\$(?![$\w])|\*\*[^*]+\*\*|__[^_]+__|\*[^*]+\*|_[^_]+_/g
@@ -339,12 +343,33 @@ Item {
                 }
                 const end = raw.startsWith("\\[") ? "\\]" : raw.startsWith("$$") ? "$$" : ""
                 if (end) {
-                    let expression = raw.slice(2)
-                    while (!expression.endsWith(end) && i + 1 < lines.length && expression.length <= 512)
-                        expression += " " + lines[++i].trim()
-                    if (!expression.endsWith(end)) return null
-                    const b = math(expression.slice(0, -2), true)
-                    if (!b) return null
+                    // Look ahead without consuming a following display or code
+                    // fence if the model omitted this expression's closing mark.
+                    let last = i, expression = raw.slice(2)
+                    while (!expression.includes(end) && last + 1 < lines.length && expression.length <= 512) {
+                        const next = lines[last + 1].trim()
+                        if (/^(?:\\\[|```|~~~)/.test(next) || (next.startsWith("$$")
+                                && (end !== "$$" || next.slice(2).includes("$$"))))
+                            break
+                        expression += " " + next
+                        ++last
+                    }
+                    const close = expression.indexOf(end)
+                    const suffix = close < 0 ? "" : expression.slice(close + 2).trim()
+                    const b = close >= 0 && /^[.,;:!?。！？、，；：]?$/.test(suffix)
+                              ? math(expression.slice(0, close), true, suffix) : null
+                    if (!b) {
+                        // Keep the bad expression literal, not the whole reply.
+                        if (close < 0) last = i
+                        for (let n = i; n <= last; ++n) {
+                            if (lines[n].length > 2048) return null
+                            literal(lines[n], "", em)
+                            flush()
+                        }
+                        i = last
+                        continue
+                    }
+                    i = last
                     changed = true
                     y += em * 0.2
                     left = (edge - b.w) / 2
@@ -388,15 +413,16 @@ Item {
     property bool sawPartial: false
     property var bookmark: null
     function rememberPosition() {
-        bookmark = null
-        if (following) return
-        for (let i = bubbles.count - 1; i >= 0; --i) {
-            const b = bubbles.itemAt(i)
-            if (b && b.height > 0 && b.y <= list.contentY) {
-                bookmark = {index: i, offset: (list.contentY - b.y) / b.height}
-                break
+        if (!following) {
+            for (let i = bubbles.count - 1; i >= 0; --i) {
+                const b = bubbles.itemAt(i)
+                if (b && b.height > 0 && b.y <= list.contentY) {
+                    bookmark = {index: i, offset: (list.contentY - b.y) / b.height, top: list.contentY, width: list.width}
+                    return
+                }
             }
         }
+        bookmark = null
     }
     function reflow() {
         // Settle wrapped credits before restoring the bookmark on resize.
@@ -480,15 +506,38 @@ Item {
         id: list
         objectName: "transcript"
         anchors.fill: parent
+        clip: true
         contentWidth: width
-        contentHeight: stack.height
+        // A disappearing status line can clamp a detached reader to the end.
+        // Preserve the top row for small changes only (up to a three-line
+        // footer and gaps). Two pixels of travel past Qt's end tolerance let
+        // the next deliberate scroll reach the end and drop the extra room.
+        readonly property real shortage: !thread.following && thread.bookmark && thread.bookmark.width === width
+                                         ? thread.bookmark.top + height - stack.height : 0
+        contentHeight: stack.height + (shortage > 1 && shortage <= 5 * thread.em ? shortage + 2 : 0)
         boundsBehavior: Flickable.StopAtBounds
         flickableDirection: Flickable.VerticalFlick
+        // Count the drag from the press, not just the fraction left after
+        // crossing Qt's threshold. A small reversal at lift can erase that.
+        synchronousDrag: true
         flickDeceleration: 6500
         maximumFlickVelocity: thread.em * 45
         pixelAligned: true
-        onMovementStarted: thread.following = false
+        property bool leavingEnd: false
+        onMovementStarted: {
+            leavingEnd = thread.following && verticalVelocity < 0
+            thread.following = false
+            if (!thread.bookmark || thread.bookmark.width !== width)
+                thread.rememberPosition() // A save can finish before the finger lifts.
+        }
+        onFlickStarted: {
+            // Near the end, a fast lift can impart momentum opposite to a
+            // reading drag. Keep the release position, not that last flick.
+            if (leavingEnd && verticalVelocity > 0 && contentHeight - height - contentY < 3 * thread.em)
+                cancelFlick()
+        }
         onMovementEnded: {
+            leavingEnd = false
             thread.following = atYEnd
             thread.rememberPosition()
         }
@@ -501,7 +550,7 @@ Item {
             Repeater {
                 id: bubbles
                 model: thread.messages
-                delegate: Rectangle {
+                delegate: Item {
                     id: bubble
                     required property var modelData
                     required property int index
@@ -510,6 +559,8 @@ Item {
                     readonly property bool mine: modelData.role === "user"
                     readonly property bool live: !!modelData.pending
                     readonly property bool hasInk: !!modelData.ink
+                    readonly property var webStatus: modelData.role !== "assistant" ? null :
+                                                     live ? thread.tailWebStatus : original && original.webStatus
                     readonly property bool hasSources: !!original && original.role === "assistant" && !live
                                                        && Array.isArray(original.sources) && original.sources.length > 0
                     readonly property var targets: hasSources ? thread.sourceTargets(original) : []
@@ -523,18 +574,33 @@ Item {
                     x: mine ? stack.width - width : 0
                     width: layout || live || hasSources || webNotice.text ? stack.width * 0.93 : Math.min(stack.width * 0.93,
                                     Math.max(thread.em * 5.5, body.implicitWidth + padding * 2,
-                                             speaker.implicitWidth + padding * 2, hasInk ? stack.width * 0.78 : 0))
+                                             speaker.implicitWidth + quietWeb.extra + padding * 2, hasInk ? stack.width * 0.78 : 0))
                     height: contents.height + padding * 1.6
-                    color: mine ? "#e4e4e4" : "white"
-                    radius: thread.em * 0.6
-                    border.color: mine ? "#e4e4e4" : "#888888"
-                    border.width: Math.max(1, Math.round(thread.em * 0.05))
+                    // Preserve the layout footprint without projecting offscreen
+                    // paint or hit regions onto the exposed notebook.
+                    readonly property bool inView: nearby && y + height > list.contentY && y < list.contentY + list.height
+                    enabled: inView
+                    Rectangle {
+                        id: band
+                        // The latest reply can replace a long model before its
+                        // old scroll offset has been reset by the next polish.
+                        visible: bubble.inView || (bubble.index === thread.messages.length - 1 && bubble.y < list.contentY)
+                        width: parent.width
+                        y: bubble.inView ? Math.max(0, list.contentY - bubble.y) : 0
+                        height: bubble.inView ? Math.max(0, Math.min(bubble.height, list.contentY + list.height - bubble.y) - y) : 0
+                        clip: y > 0 || height < bubble.height
+                        color: bubble.mine ? "#e4e4e4" : "white"
+                        radius: thread.em * 0.6
+                        border.color: bubble.mine ? "#e4e4e4" : "#888888"
+                        border.width: Math.max(1, Math.round(thread.em * 0.05))
+                    }
 
                     function layoutCredits() { contents.forceLayout() }
                     Column {
                         id: contents
+                        parent: band
                         x: bubble.padding
-                        y: bubble.padding * 0.8
+                        y: bubble.padding * 0.8 - band.y
                         width: parent.width - 2 * bubble.padding
                         spacing: thread.em * 0.22
                         Text {
@@ -548,19 +614,36 @@ Item {
                             font.weight: Font.DemiBold
                             font.letterSpacing: thread.em * 0.06
                             font.pixelSize: Math.round(thread.em * 0.72)
+                            // A non-search isn't a warning. Label only the
+                            // latest answer without adding a line on completion.
+                            Loader {
+                                id: quietWeb
+                                active: bubble.index === thread.messages.length - 1
+                                        && (bubble.webStatus === "unused" || bubble.webStatus === "rejected")
+                                readonly property real extra: item ? thread.inset + item.implicitWidth : 0
+                                x: speaker.width + thread.inset
+                                width: Math.max(0, contents.width - x)
+                                height: speaker.height
+                                sourceComponent: Text {
+                                    objectName: "webStatus"
+                                    text: bubble.webStatus === "unused" ? "Model didn’t use Web" : "Web query not sent"
+                                    textFormat: Text.PlainText
+                                    font.pixelSize: speaker.font.pixelSize
+                                    font.weight: Font.Normal
+                                    fontSizeMode: Text.Fit
+                                    minimumPixelSize: Math.max(6, Math.round(font.pixelSize * 0.8))
+                                    verticalAlignment: Text.AlignVCenter
+                                    color: "#555555"
+                                }
+                            }
                         }
                         Text {
                             id: webNotice
                             objectName: text ? "webStatus" : ""
                             visible: !!text
                             width: parent.width
-                            text: {
-                                if (bubble.modelData.role !== "assistant")
-                                    return ""
-                                const status = bubble.live ? thread.tailWebStatus : bubble.original && bubble.original.webStatus
-                                return status === "unavailable" ? "Web search unavailable" :
-                                       status === "empty" ? "No web results" : ""
-                            }
+                            text: bubble.webStatus === "unavailable" ? "Web search unavailable" :
+                                  bubble.webStatus === "empty" ? "No web results" : ""
                             textFormat: Text.PlainText
                             wrapMode: Text.WordWrap
                             font.pixelSize: Math.round(thread.em * 0.8)
@@ -689,6 +772,14 @@ Item {
                                             gesturePolicy: TapHandler.DragThreshold
                                             onPressedChanged: if (pressed) origin = list.moving ? null : bubble.original
                                             onTapped: jump.activate(origin)
+                                        }
+                                        // A held credit can't jump after scrolling away
+                                        // and back. Only observe the viewport while held.
+                                        Connections {
+                                            target: tap.pressed ? list : null
+                                            function onContentYChanged() { tap.origin = null }
+                                            function onWidthChanged() { tap.origin = null }
+                                            function onHeightChanged() { tap.origin = null }
                                         }
                                     }
                                 }

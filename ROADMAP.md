@@ -4,6 +4,7 @@
 
 | Version | What changed |
 | --- | --- |
+| [0.12.0](https://github.com/CarlSchader/inkbot/releases/tag/v0.12.0) | [Web search notices and OpenRouter routing](docs/manual.md#web-search), clearer math and less work for short pen strokes and long unbroken text. [Long chats](docs/manual.md#release-notes) no longer jump to the end when you release a drag toward older messages. Also addresses missed pen strokes above Bottom and text showing through the Side keyboard. |
 | [0.11.0](https://github.com/CarlSchader/inkbot/releases/tag/v0.11.0) | Keep separate [local chats](docs/manual.md#local-chat-history), browse by document or page, and resume or delete a chat in its original document. **New chat** no longer deletes the previous conversation. |
 | [0.10.0](https://github.com/CarlSchader/inkbot/releases/tag/v0.10.0) | A compact Ink Chat launcher near the upper right. [Dock chat on the side or bottom](docs/manual.md#open-and-position-the-panel) and remember a separate size for each. |
 | [0.9.0](https://github.com/CarlSchader/inkbot/releases/tag/v0.9.0) | [Circle and ask](docs/manual.md#circle-and-ask), [quick actions and page jumps](docs/manual.md#quick-actions-and-sources), [OpenRouter model picker and running ID](docs/providers.md#choose-an-openrouter-model), [web search](docs/manual.md#web-search) and [persistent document permissions](docs/manual.md#ask-about-saved-documents). |
@@ -18,7 +19,7 @@
 - **MINOR** increases for any backward-compatible feature, however small. Reset PATCH to zero (0.9.1 → 0.10.0).
 - **MAJOR** increases for a backward-incompatible public API change. Reset MINOR and PATCH to zero (0.10.0 → 1.0.0).
 
-**Still to verify on a physical Paper Pro:** live ink, streaming and **Stop**, upgrades and rollback from 0.6.0 through 0.10.0, browsing and restoring multiple chats, formatted replies, launcher placement, resizing both docks, selection accuracy and page jumps. Desktop previews don't establish hardware compatibility.
+**Still to verify on a physical Paper Pro:** live ink, streaming and **Stop**, upgrades and rollback from 0.6.0 through 0.11.0, browsing and restoring multiple chats, formatted replies, launcher placement, resizing both docks, selection accuracy and page jumps. Desktop previews don't establish hardware compatibility.
 
 ## Request decisions
 

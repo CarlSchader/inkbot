@@ -29,7 +29,9 @@ Item {
             function createRequest() {
                 const xhr = {
                     open: function(method, url) { xhr.url = url },
-                    setRequestHeader: function(name, value) { xhr[name] = value },
+                    setRequestHeader: function(name, value) {
+                        xhr[name] = xhr[name] === undefined ? value : xhr[name] + ", " + value
+                    },
                     send: function(body) { xhr.body = body; sent.push(xhr) },
                     abort: function() { xhr.aborted = true },
                     reply: function(result, status = 200) {
@@ -74,6 +76,8 @@ Item {
             const xhr = chat.sent.shift()
             verify(!!xhr, "Missing " + path)
             compare(xhr.url, "http://127.0.0.1:47831" + path)
+            const webTurn = path === "/v1/chat" && JSON.parse(xhr.body).webSearch === true
+            compare(xhr["X-InkBot-Web-Status"], webTurn ? "1" : undefined)
             return xhr
         }
         function health(extra = {}) {
@@ -557,6 +561,40 @@ Item {
             compare(JSON.parse(saved.body).messages, plain)
             compare(chat.history.rows(chat.messages), plain, "Even untrusted saved rows cannot restore targets or web status")
             saved.reply({remember: true, revision: "b".repeat(32)})
+        }
+
+        function test_webUsageNotice_data() {
+            const rows = []
+            for (const status of ["unused", "rejected"]) {
+                rows.push({tag: status, status: status, streaming: false})
+                rows.push({tag: status + "-stream", status: status, streaming: true})
+            }
+            return rows
+        }
+        function test_webUsageNotice(row) {
+            const flags = {webSearch: true, history: true, streaming: row.streaming}
+            health(flags)
+            take("/v1/history").reply({remember: true, revision: session, messages: []})
+            chat.draft = "Question"
+            post(flags).reply({reply: "Plain reply", webStatus: row.status})
+            compare(chat.messages[1].webStatus, row.status)
+            const saved = take("/v1/history")
+            const plain = [{role: "user", text: "Question"}, {role: "assistant", text: "Plain reply"}]
+            compare(JSON.parse(saved.body).messages, plain)
+            saved.reply({remember: true, revision: "b".repeat(32)})
+            toggleWeb(false).reply({enabled: false})
+            chat.draft = "Follow-up"
+            const next = post({history: true, webSearch: false, streaming: row.streaming})
+            compare(JSON.parse(next.body).messages.slice(0, 2), plain)
+            next.reply({reply: "Not negotiated", webStatus: row.status})
+            if (row.streaming) {
+                compare(chat.errorText, chat.invalidReply)
+                compare(chat.messages.length, 2)
+            } else {
+                // Legacy buffered replies ignore extra fields; never display them.
+                compare(chat.messages[3], {role: "assistant", text: "Not negotiated"})
+                take("/v1/history").reply({remember: true, revision: "c".repeat(32)})
+            }
         }
 
         function test_webFailure_data() {

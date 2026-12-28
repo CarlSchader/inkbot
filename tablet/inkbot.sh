@@ -170,7 +170,7 @@ esac
 
 # Reject a competing manual lifecycle action while a confirmed in-app
 # update owns this installation. The managed layouts never enroll.
-app_version=0.11.0
+app_version=0.12.0
 marker=$app/.inkbot-install
 if [ "$base" = "$app" ] && exists "$marker"; then
     case "$1" in
