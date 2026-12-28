@@ -1,6 +1,6 @@
 # Paper Pro emulator smoke test
 
-This is an optional firmware-level check for InkBot developers. For a quick check without firmware, use the [desktop preview](../../docs/manual.md#try-it-on-a-computer) or `make integration` instead. This workflow is separate from installation on a tablet. To record a private, repeatable PDF demonstration instead of running these tests, see [Recording a take](record/README.md).
+This firmware-level check is optional for everyday development and [required before release](#release-gate). For a quick check without firmware, use the [desktop preview](../../docs/manual.md#try-it-on-a-computer) or `make integration` instead. This workflow is separate from installation on a tablet. To record a private, repeatable PDF demonstration instead of running these tests, see [Recording a take](record/README.md).
 
 ## Scope and inputs
 
@@ -38,6 +38,12 @@ node --test --test-name-pattern='^runner:' tests/rmemu/record/record.test.mjs
 
 By default `start` allows up to 20 minutes per firmware mirror. If you already have the Paper Pro 3.27.1.0 update, prefix either `start` command below with `RMEMU_SWU=/absolute/path/to/remarkable-production-image-3.27.1.0-ferrari-public.swu`. Use a regular file, not a symlink. The runner copies it into the workspace and verifies the same pinned SHA-256. Invalid local input stops the run without trying a mirror. The original is untouched. Other setup downloads still need internet access.
 
+## Release gate
+
+**Hold the release if any required smoke test fails or cannot run.** First verify the exact candidate archive’s SHA-256 against the approved digest. In the [base run](#run), skip `make package` and pass that archive to `start` instead of `dist/inkbot.tar.gz`. Use rootless Podman with the pinned Paper Pro 3.27.1.0 firmware, the offline demo and synthetic data only. No accounts, paid requests or personal notebooks.
+
+Build the test-only observer from the exact candidate source, run its full gesture check, then run `stock` and both stock checks below against the unmodified bundled binary. Always [tear down](#evidence-and-cleanup), even on failure. Remove the private test copies of firmware, logs, screenshots, observer and other evidence. A pass does not establish compatibility with other models or measure physical tablet performance.
+
 ## Run
 
 From the InkBot checkout root, run the following in one shell. Use a fresh private directory for each run. Stop at the first error and keep `$work` for cleanup. Allow time for the downloads and XOVI's hashtable pass. Don't interact with the simulated screen during the test.
@@ -58,6 +64,14 @@ After the full scenario, leave the synthetic notebook open and run the shorter c
 tests/rmemu/run.sh stock "$work"
 tests/rmemu/run.sh smoke "$work" --stock
 ```
+
+Immediately after the normal stock smoke, leave the same notebook open and the panel closed. Run the long-chat check **once**, without restarting either bridge or changing the dock yourself:
+
+```sh
+tests/rmemu/run.sh smoke "$work" --stock --long-chat
+```
+
+This adds eight short questions using the on-screen keys. With a long conversation in Bottom Read, the driver checks that pen strokes remain visible on the notebook above it. Back in Side, it drags toward older replies, switches to Type and compares the keyboard and button gaps with the short conversation. Inspect the private frames as well: the reported scroll pixel counts are diagnostics, not measurements of physical touch response. This check requires the default sizes and the standard run, not `--rm-shot`, recording or a live provider.
 
 ## Optional image review scenario
 
