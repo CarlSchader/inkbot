@@ -185,7 +185,7 @@ body{font:17px/1.5 system-ui,sans-serif;color:#181818;margin:10vh auto;padding:0
 <p>` + webSearchNotice + `</p>
 <p>` + documentAccessNotice + `</p>
 <p>` + localChatNotice + `</p>
-<p>Choose a model with tool support and image input for handwriting. Each question shares recent chat, available document path or title, page and position. A question can use multiple requests against your plan.</p>
+<p>Choose a model with tool support and image input for handwriting. Ordinary live questions can include recent chat, ink and available document path or title, page and position. A question can use multiple requests against your plan.</p>
 <button type="submit">Use ChatGPT plan</button></form>
 {{else}}<h1>Connect InkBot to ChatGPT</h1>
 <p>Sign in on OpenAI’s site and allow ChatGPT plan usage. InkBot cannot read your ChatGPT conversations. Your tablet will store its own authorization. No API key is needed.</p>

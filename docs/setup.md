@@ -2,13 +2,15 @@
 
 [Quick install](../README.md#quick-install-from-macos-or-linux) runs on your **Mac or Linux computer**, not the tablet. It installs a standalone copy of InkBot or reuses a matching one. Nothing starts automatically at boot.
 
-**Upgrading from 0.6.0 through 0.12.0?** Eligible standalone installs can [update from the InkBot panel](#in-app-updates). Saved chats and opt-outs stay on the tablet, but in-memory chats and drafts won't transfer. [Back up before upgrading](manual.md#upgrading-chat-history): versions before 0.11.0 can’t read multi-chat files.
+**Upgrading from 0.6.0 through 0.13.0?** Eligible standalone installs can [update from the InkBot panel](#in-app-updates). Saved chats and opt-outs stay on the tablet, but in-memory chats and drafts won't transfer. [Back up before upgrading](manual.md#upgrading-chat-history): versions before 0.11.0 can’t read multi-chat files.
 
-**Before sending a live question in 0.13.0, tap Sharing to check these defaults, even with a saved provider:**
+**Before an ordinary live question in 0.14.0, tap Sharing to check these defaults, even with a saved provider:**
 
 - [Document access](manual.md#ask-about-saved-documents): **Saved text, Search library and Saved images** start on when supported. The model can request excerpts from other files and images of **one saved page per question**, including scans or handwriting, without preview. Turn off **Sharing → Document access → Saved text** to block all three. Since 0.9.0, Search library and Saved images do not require approval on each question.
 - [Web search](manual.md#web-search) starts on in live chats with tools. Even with a local model, DuckDuckGo can receive terms based on chat or notes. Choose **Sharing → Web: On → Turn off** separately. Both Web and Document access choices persist across chats, providers and restarts. With Web on, [OpenRouter requires tool support](providers.md#web-search-and-document-access), which can change the route and price or leave no compatible endpoint.
-- [Chat history](manual.md#local-chat-history): Supported tablets save recent text, pen prompts, replies, activity times and page references locally by default, even in demo. InkBot does not encrypt these files. **Menu → New chat** starts a separate conversation. Turning off saving in **Chats → Settings** or **Sharing → Chat history** deletes **all chats for this document and profile**. Live questions include up to five recent exchanges from the active chat, even with saving off.
+- [Chat history](manual.md#local-chat-history): Supported tablets save recent text, pen prompts, replies, activity times and page references locally by default, even in demo. InkBot does not encrypt these files. **Menu → New chat** starts a separate conversation. Turning off saving in **Chats → Settings** or **Sharing → Chat history** deletes **all chats for this document and profile**. Ordinary live questions include up to five recent exchanges from the active chat, even with saving off.
+
+When document tools are available, [Tools → Review saved content](manual.md#review-saved-content) offers a local **Preview**. **Send once** omits earlier exchanges, automatic location details, Web and document tools. Sending can cost extra, and your history setting still applies.
 
 ## Before you begin
 
@@ -19,10 +21,10 @@
 
 ## Verify the download
 
-These instructions target **v0.13.0**. For an older download, use its matching checksums and guide, for example [v0.12.0](https://github.com/CarlSchader/inkbot/blob/v0.12.0/docs/setup.md#verify-the-download). To check the script **before** running it, use a new empty directory instead of the quick-install command:
+These instructions target **v0.14.0**. For an older download, use its matching checksums and guide, for example [v0.13.0](https://github.com/CarlSchader/inkbot/blob/v0.13.0/docs/setup.md#verify-the-download). To check the script **before** running it, use a new empty directory instead of the quick-install command:
 
 ```sh
-base=https://github.com/CarlSchader/inkbot/releases/download/v0.13.0
+base=https://github.com/CarlSchader/inkbot/releases/download/v0.14.0
 curl -qfsSL --proto '=https' --proto-redir '=https' "$base/inkbot-setup" -o inkbot-setup &&
 curl -qfsSL --proto '=https' --proto-redir '=https' "$base/SHA256SUMS" -o SHA256SUMS &&
 grep -E '^[0-9a-f]{64}  inkbot-setup$' SHA256SUMS |
@@ -62,17 +64,17 @@ Use `--cli` without `--login` for terminal setup on a first install. Wait for ea
 
 ## In-app updates
 
-**Standalone 0.6.0, 0.7.0, 0.7.1, 0.8.0, 0.9.0, 0.10.0, 0.11.0 or 0.12.0:** Open **InkBot → Updates → Check for updates**. A registered install with the expected XOVI setup can upgrade directly to 0.13.0 without a computer. This updates **InkBot only**. It doesn't update the tablet OS or XOVI, install extensions or change what starts at boot. After the upgrade, use **Menu → Updates**.
+**Standalone 0.6.0 through 0.13.0:** A registered install with the expected XOVI setup can upgrade directly to 0.14.0 without a computer. In InkBot, choose **Menu → Updates → Check for updates** on 0.13.0, or **Updates → Check for updates** on 0.6.0 through 0.12.0. This updates **InkBot only**. It doesn't update the tablet OS or XOVI, install extensions or change what starts at boot.
 
-**Desktop alternative:** Use [quick install](../README.md#quick-install-from-macos-or-linux) for exact standalone 0.4.0 or 0.5.0 builds (no updater), or for an official 0.6.0 through 0.12.0 installation, including an unregistered one. Run the **0.13.0** script **without** `--login` or `--resume`, review the upgrade plan and select your saved provider if you want to keep using it. The installer retains the previous app, for example `/home/root/.inkbot-previous-0.12.0`.
+**Desktop alternative:** Use [quick install](../README.md#quick-install-from-macos-or-linux) for exact standalone 0.4.0 or 0.5.0 builds (no updater), or for an official 0.6.0 through 0.13.0 installation, including an unregistered one. Run the **0.14.0** script **without** `--login` or `--resume`, review the upgrade plan and select your saved provider if you want to keep using it. The installer retains the previous app, for example `/home/root/.inkbot-previous-0.13.0`.
 
 1. **Check.** Opening InkBot in live mode can check GitHub for the latest stable release. **Daily checks** are on by default; turn them off in **Updates** to check only on request. There is no background schedule. Each check, even a failed or manual one, postpones the next automatic check for 24 hours. The preference and timer survive restarts. **Check for updates** also works in demo mode, which never checks automatically.
-2. **Decide.** After any reply finishes, open **Updates** or the highlighted version to see the installed version and read a summary of what's new. In 0.13.0, if **Menu** shows an **Update** notice, choose **Menu → Update to v…**. **Later** hides the reminder for that version; a manual check can still find it. **Update now** downloads and verifies the app but does **not** install it. **Cancel** discards the download. A verified download expires after ten minutes if you don't confirm.
+2. **Decide.** After any reply finishes, open **Updates** or the highlighted version to see the installed version and read a summary of what's new. On 0.13.0 and later, if **Menu** shows an **Update** notice, choose **Menu → Update to v…**. **Later** hides the reminder for that version; a manual check can still find it. **Update now** downloads and verifies the app but does **not** install it. **Cancel** discards the download. A verified download expires after ten minutes if you don't confirm.
 3. **Save and install.** Finish writing, save your notebook and copy out any chat or drafts you need. **The notebook UI will restart. Drafts and unsaved chats will be lost.** Saved histories are outside the app and survive normal upgrades. Tap **I’ve saved my work**, then **Install & restart**. Leave the tablet powered on. When the UI returns, tap the new speech bubble near the upper right of a document. Check the installed version, provider and [Sharing settings](manual.md#ask-about-saved-documents) before sending.
 
 **Privacy and trust:** Checks fetch [release information](https://github.com/CarlSchader/inkbot/releases) from GitHub, not your AI provider. GitHub sees your IP address and an InkBot user agent, not your keys, device ID, chats or notes. Only **Update now** requests an app archive. InkBot verifies the official release, filename, size and GitHub-reported SHA-256 over HTTPS. This detects mismatches; it is **not** an independent publisher signature. If verification fails, stop rather than bypassing it.
 
-**If updates are unavailable:** Check Wi-Fi, clock and free space. InkBot needs a registered standalone installation, [supported firmware and the expected XOVI setup](#before-you-begin). If you installed the official 0.13.0 archive by hand, run the matching `bash inkbot-setup` without flags. It offers registration without replacing the app only if the installed files match exactly. Never edit installer markers to bypass checks. A release changing the app layout or service may require a new desktop installer. Use the [original installation method](manual.md#install-on-the-tablet) for custom builds, extra mods, Vellum or Home Manager.
+**If updates are unavailable:** Check Wi-Fi, clock and free space. InkBot needs a registered standalone installation, [supported firmware and the expected XOVI setup](#before-you-begin). If you installed the official 0.14.0 archive by hand, run the matching `bash inkbot-setup` without flags. It offers registration without replacing the app only if the installed files match exactly. Never edit installer markers to bypass checks. A release changing the app layout or service may require a new desktop installer. Use the [original installation method](manual.md#install-on-the-tablet) for custom builds, extra mods, Vellum or Home Manager.
 
 ## Upgrades, cancellation and recovery
 
@@ -100,22 +102,22 @@ Open the printed link on that computer. Append `--cli` to the remote command to 
 
 For development, [try the desktop preview](manual.md#try-it-on-a-computer) or [build and install your own manual archive](manual.md#b-manual-archive). Do not run `installer/setup.sh` directly: it is a template.
 
-To reproduce the **v0.13.0** installer, run the following in a clean checkout of the [exact v0.13.0 release tag](https://github.com/CarlSchader/inkbot/tree/v0.13.0), not the latest `main`. For earlier versions, use the matching build steps for [v0.12.0](https://github.com/CarlSchader/inkbot/blob/v0.12.0/docs/setup.md#build-from-source), [v0.11.0](https://github.com/CarlSchader/inkbot/blob/v0.11.0/docs/setup.md#build-from-source), [v0.10.0](https://github.com/CarlSchader/inkbot/blob/v0.10.0/docs/setup.md#build-from-source), [v0.9.0](https://github.com/CarlSchader/inkbot/blob/v0.9.0/docs/setup.md#build-from-source), [v0.8.0](https://github.com/CarlSchader/inkbot/blob/v0.8.0/docs/setup.md#build-from-source), [v0.7.1](https://github.com/CarlSchader/inkbot/blob/v0.7.1/docs/setup.md#build-from-source), [v0.7.0](https://github.com/CarlSchader/inkbot/blob/v0.7.0/docs/setup.md#build-from-source) or [v0.6.0](https://github.com/CarlSchader/inkbot/blob/v0.6.0/docs/setup.md#build-from-source). The archive includes `README.md`, so even a documentation change alters its checksum and the script that pins it.
+To reproduce the **v0.14.0** installer, run the following in a clean checkout of the [exact v0.14.0 release tag](https://github.com/CarlSchader/inkbot/tree/v0.14.0), not the latest `main`. For earlier versions, use the matching build steps for [v0.13.0](https://github.com/CarlSchader/inkbot/blob/v0.13.0/docs/setup.md#build-from-source), [v0.12.0](https://github.com/CarlSchader/inkbot/blob/v0.12.0/docs/setup.md#build-from-source), [v0.11.0](https://github.com/CarlSchader/inkbot/blob/v0.11.0/docs/setup.md#build-from-source), [v0.10.0](https://github.com/CarlSchader/inkbot/blob/v0.10.0/docs/setup.md#build-from-source), [v0.9.0](https://github.com/CarlSchader/inkbot/blob/v0.9.0/docs/setup.md#build-from-source), [v0.8.0](https://github.com/CarlSchader/inkbot/blob/v0.8.0/docs/setup.md#build-from-source), [v0.7.1](https://github.com/CarlSchader/inkbot/blob/v0.7.1/docs/setup.md#build-from-source), [v0.7.0](https://github.com/CarlSchader/inkbot/blob/v0.7.0/docs/setup.md#build-from-source) or [v0.6.0](https://github.com/CarlSchader/inkbot/blob/v0.6.0/docs/setup.md#build-from-source). The archive includes `README.md`, so even a documentation change alters its checksum and the script that pins it.
 
 ```sh
 out=$(mktemp -d) &&
 bundle=$(nix build --no-link --print-out-paths .#bundle) &&
-cp "$bundle/inkbot.tar.gz" "$out/inkbot-0.13.0.tar.gz" &&
-make setup SETUP_BUNDLE="$out/inkbot-0.13.0.tar.gz" SETUP_OUTPUT="$out/inkbot-setup"
+cp "$bundle/inkbot.tar.gz" "$out/inkbot-0.14.0.tar.gz" &&
+make setup SETUP_BUNDLE="$out/inkbot-0.14.0.tar.gz" SETUP_OUTPUT="$out/inkbot-setup"
 make test-setup
 ```
 
-The generated script still fetches the **published v0.13.0 archive**; it does not upload an arbitrary local build. A different digest or missing release stops setup. The installer tests run on Linux with Bash, Python 3, common GNU utilities and synthetic SSH and service fixtures; no tablet or live account is needed.
+The generated script still fetches the **published v0.14.0 archive**; it does not upload an arbitrary local build. A different digest or missing release stops setup. The installer tests run on Linux with Bash, Python 3, common GNU utilities and synthetic SSH and service fixtures; no tablet or live account is needed.
 
 **Release maintainers:**
 
 - [Version policy](../ROADMAP.md): use `MAJOR.MINOR.PATCH`. For bug fixes only, increment PATCH (0.9.0 → 0.9.1). For any backward-compatible feature, increment MINOR and reset PATCH (0.9.1 → 0.10.0). For a backward-incompatible public API change, increment MAJOR and reset MINOR and PATCH (0.10.0 → 1.0.0). Apply only the highest applicable increase once per release. Leave historical tags unchanged.
-- To support upgrades from 0.6.0, 0.7.0, 0.7.1, 0.8.0, 0.9.0, 0.10.0, 0.11.0 and 0.12.0, retain the exact 18-file USTAR layout, unchanged service and QMD template. Run each prior release's `TestUpdateBundle` on Linux with `INKBOT_TEST_UPDATE_BUNDLE` set to the absolute path of the new archive.
+- To support upgrades from 0.6.0, 0.7.0, 0.7.1, 0.8.0, 0.9.0, 0.10.0, 0.11.0, 0.12.0 and 0.13.0, retain the exact 18-file USTAR layout, unchanged service and QMD template. Run each prior release's `TestUpdateBundle` on Linux with `INKBOT_TEST_UPDATE_BUNDLE` set to the absolute path of the new archive.
 - Run the [required Paper Pro emulator checks](../tests/rmemu/README.md#release-gate) on the exact candidate archive. Hold the release if the offline checks fail or cannot run.
 - Use a stable `vX.Y.Z` tag in `CarlSchader/inkbot`, not a draft or prerelease. Alongside `inkbot-setup` and `SHA256SUMS`, upload exactly one `inkbot-X.Y.Z.tar.gz` (the same bundle pinned by the installer, at most 32 MiB). Verify that GitHub reports its size and SHA-256.
 - Open the release notes with a short plain-text paragraph describing what changed. The tablet shows at most six lines and 600 characters from that introduction. Put headings, links, commands and installation instructions after a blank line.

@@ -280,7 +280,7 @@ input[type=checkbox]{margin:.24rem .55rem 0 0;flex:none;width:1.18rem;height:1.1
 {{define "stamp"}}<input type="hidden" name="form" value="{{.Form}}">{{end}}
 {{define "provider"}}{{if eq . "live"}}Claude API{{else if eq . "chatgpt"}}ChatGPT plan{{else if eq . "openai"}}OpenAI API{{else if eq . "openrouter"}}OpenRouter{{else if eq . "custom"}}Custom server{{else if eq . "demo"}}Offline demo{{end}}{{end}}
 {{define "privacy"}}<div class="note"><p>` + webSearchNotice + `</p><p>` + documentAccessNotice + `</p>` + localChatNotice + `</div>{{end}}
-{{define "sharing"}}{{template "privacy" .}}<p>Questions include recent chat, ink and available document path or title, page and position.</p>{{end}}
+{{define "sharing"}}{{template "privacy" .}}<p>Ordinary live questions can include recent chat, ink and available document path or title, page and position.</p>{{end}}
 {{define "plan"}}<p>Requests count against your plan or permitted credits, with no API-key fallback. <a href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer">Manage usage</a></p>{{end}}
 {{define "reuse"}}
   <div class="saved"><strong>Saved on this tablet</strong>

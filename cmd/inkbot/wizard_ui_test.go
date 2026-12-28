@@ -53,6 +53,17 @@ func TestWizardPrivacyNotices(t *testing.T) {
 		if !found || !strings.Contains(before, localChatNotice) || !strings.Contains(before, webSearchNotice) || !strings.Contains(before, documentAccessNotice) {
 			t.Errorf("local saving and web search must be explained before %s", tc.action)
 		}
+		notice := strings.Join(strings.Fields(before), " ")
+		for _, text := range []string{"Ordinary live questions include up to five recent exchanges", "Tools → Review saved content",
+			"Preview reads locally", "Send once includes your draft and reviewed content without earlier messages",
+			"automatic location details, Web or document tools", "Your history setting still applies", "Sending can cost extra"} {
+			if !strings.Contains(notice, text) {
+				t.Errorf("missing disclosure before %s: %q", tc.action, text)
+			}
+		}
+		if tc.action != `value="demo"` && !strings.Contains(notice, "Ordinary live questions can include recent chat, ink and") {
+			t.Errorf("ordinary chat context must be distinguished before %s", tc.action)
+		}
 	}
 }
 
