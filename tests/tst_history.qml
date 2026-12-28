@@ -58,6 +58,11 @@ Item {
             mouseClick(control(name))
         }
 
+        function newChat() {
+            tap("menuButton")
+            tap("newChat")
+        }
+
         function loaded(count, remember = true) {
             tryVerify(() => !chat.busy && !chat.checking && history.available && !!history.revision
                       && history.document === page.document.id && !history.pending
@@ -86,6 +91,7 @@ Item {
             pad.addPoint(Qt.point(pad.width / 4, pad.height / 4), true)
             pad.addPoint(Qt.point(pad.width / 2, pad.height / 2), false)
             compare(pad.pointCount, 2)
+            tap("toolsButton")
             tap("attachView") // real offscreen image of the synthetic rectangle
             verify(chat.attachView)
             send("FIRST_ALPHA")
@@ -121,7 +127,7 @@ Item {
             verify(chat.messages[1].text === "## Alpha\n\n**Stored** \\(x^2\\)", "The raw reply changed")
             verify(!chat.draft && !chat.hasInk && !chat.attachView && !first.includedView)
             send("FOLLOW_ALPHA")
-            tap("newChat")
+            newChat()
             compare(chat.messages.length, 4, "First tap must not delete")
             tap("historyConfirm")
             loaded(0)
@@ -151,7 +157,7 @@ Item {
             page.page = 4
             send("A_PAGE5")
             compare(history.thread, a)
-            tap("newChat")
+            newChat()
             loaded(0)
             verify(!history.thread)
             send("B_PAGE5")
@@ -203,6 +209,7 @@ Item {
             tap("historyBack")
             compare(chat.messages[0].text, "B_PAGE5")
             compare(chat.draft, "UNSENT_DRAFT")
+            tap("toolsButton")
             tap("attachView")
             verify(chat.attachView)
 
@@ -225,7 +232,11 @@ Item {
             chat.draft = "A_RESUMED"
             tap("send")
             fixture("/started")
-            verify(history.pending && !findChild(chat, "newChat").enabled)
+            const menu = findChild(chat, "menuButton")
+            const start = findChild(chat, "newChat")
+            verify(history.pending && !start.enabled && menu.visible && !menu.enabled)
+            mouseClick(menu)
+            verify(!chat.sheet && !start.visible, "Cannot switch during a save")
             fixture("/release")
             tryVerify(() => !chat.busy && !!history.error)
             page.page = 1 // Retry from page 2 must still tag page 5, only once.
@@ -259,7 +270,7 @@ Item {
                 compare(chat.messages[4].text, "A_RESUMED")
             } else if (phase === "disable") {
                 loaded(6)
-                tap("newChat")
+                newChat()
                 loaded(0)
                 send("FRESH_CHAT")
                 tap("historyButton")

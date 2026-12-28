@@ -52,7 +52,7 @@ in
         cp -R ${integrationFiles}/. .
         chmod -R u+w tests
         patchShebangs tests/integration.sh
-        make integration
+        ${pkgs.lib.optionalString pkgs.stdenv.isLinux "QT_FATAL_WARNINGS=1 "}make integration
         touch "$out"
       '';
 

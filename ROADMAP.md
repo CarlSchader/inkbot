@@ -4,6 +4,7 @@
 
 | Version | What changed |
 | --- | --- |
+| [0.13.0](https://github.com/CarlSchader/inkbot/releases/tag/v0.13.0) | [Full-screen handwriting](docs/manual.md#write-a-question-in-full-screen) and a simpler panel. Check permissions under **Sharing**, open saved conversations in **Chats**, and find page actions under **Tools**. [Split Bottom layouts](docs/manual.md#open-and-position-the-panel) can give drafts more room. Docking and resizing avoid repeated formatting work. |
 | [0.12.0](https://github.com/CarlSchader/inkbot/releases/tag/v0.12.0) | [Web search notices and OpenRouter routing](docs/manual.md#web-search), clearer math and less work for short pen strokes and long unbroken text. [Long chats](docs/manual.md#release-notes) no longer jump to the end when you release a drag toward older messages. Also addresses missed pen strokes above Bottom and text showing through the Side keyboard. |
 | [0.11.0](https://github.com/CarlSchader/inkbot/releases/tag/v0.11.0) | Keep separate [local chats](docs/manual.md#local-chat-history), browse by document or page, and resume or delete a chat in its original document. **New chat** no longer deletes the previous conversation. |
 | [0.10.0](https://github.com/CarlSchader/inkbot/releases/tag/v0.10.0) | A compact Ink Chat launcher near the upper right. [Dock chat on the side or bottom](docs/manual.md#open-and-position-the-panel) and remember a separate size for each. |
@@ -19,7 +20,7 @@
 - **MINOR** increases for any backward-compatible feature, however small. Reset PATCH to zero (0.9.1 → 0.10.0).
 - **MAJOR** increases for a backward-incompatible public API change. Reset MINOR and PATCH to zero (0.10.0 → 1.0.0).
 
-**Still to verify on a physical Paper Pro:** live ink, streaming and **Stop**, upgrades and rollback from 0.6.0 through 0.11.0, browsing and restoring multiple chats, formatted replies, launcher placement, resizing both docks, selection accuracy and page jumps. Desktop previews don't establish hardware compatibility.
+**Still to verify on a physical Paper Pro:** inline and full-screen ink, streaming and **Stop**, upgrades and rollback from 0.6.0 through 0.12.0, browsing and restoring multiple chats, formatted replies, launcher placement, resizing both docks, selection accuracy and page jumps. Desktop previews don't establish hardware compatibility.
 
 ## Request decisions
 
@@ -28,6 +29,7 @@ Keep the issue open and notify the maintainer directly when a choice **Needs hum
 - [#8 — Switch providers on the tablet](https://github.com/CarlSchader/inkbot/issues/8). **Scoped alternative chosen:** switching saved profiles and masked API setup on the tablet are approved. **Needs human review:** only fresh ChatGPT authorization from a phone or tablet. Use the [computer wizard](docs/manual.md#use-your-chatgpt-plan) for new ChatGPT sign-ins. The authorized flow requires a local callback, so a phone scanning a QR code would send the response back to itself. Revisit if OpenAI supports device sign-in for InkBot’s client.
 - [#9 — Choose what to include](https://github.com/CarlSchader/inkbot/issues/9). **Scoped alternative chosen:** locally preview the exact saved text or crop for a visible area or drawn box, then require **Send once**. Offer whole-document text only when it fits in full; otherwise ask for a smaller selection. **Needs human review:** raw or unlimited uploads can expose unrelated notes and exceed model limits. Revisit broader uploads only with approved limits and a way to review everything shared.
 - [#20 — Usage reports](https://github.com/CarlSchader/inkbot/issues/20). **Deferred — Needs human review** before revisiting in-app reporting. Report problems only through the [GitHub website](https://github.com/CarlSchader/inkbot/issues). Logging adds overhead and can capture notes, credentials or activity. No telemetry, automatic log collection or uploads. Revisit only after a privacy review of a minimal report you can inspect locally and choose to share manually.
+- [#30 — Put InkBot in the notebook toolbar](https://github.com/CarlSchader/inkbot/issues/30). **2026-12-28 — Optional mode approved, blocked on safe placement.** Not available yet. No supported slot above the bottom three tools was verified, and a visible gap can still receive native taps. Keep the high Ink Chat launcher as the default and fallback. Revisit the square button that hides and returns with the toolbar only when InkBot has a stable, reserved slot that displaces no native control and works with existing updaters’ pinned QMD.
 
 Update one entry per issue, using only non-private examples: `[issue link] — need; status and disputed scope; concern and evidence or uncertainty; safer option; maintainer decision needed or revisit criterion; outcome and date when known`.
 
@@ -44,7 +46,6 @@ Improve everyday reliability, test across tablet models and firmware versions, a
 
 ## Unscheduled ideas
 
-- Full-screen handwriting input.
 - Opt-in semantic search across the library.
 - A private AI companion running on your own computer, such as a DGX Spark over Tailscale.
 - Optional startup after reboot with a safe recovery path.

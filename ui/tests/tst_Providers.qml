@@ -101,6 +101,16 @@ Item {
             verify(chat.hasInk)
         }
 
+        function tap(name) {
+            const item = control(name)
+            if (item.sourceSheet && !chat.sheet) tap(item.sourceSheet + "Button")
+            waitForRendering(chat, 35)
+            verify(item.enabled && item.visible, name)
+            mouseClick(item)
+        }
+        function heading(row) {
+            return row.tag === "chatgpt" ? "ChatGPT plan" : row.tag === "anthropic" ? "Claude API" : row.name
+        }
         function test_labels_data() {
             return [
                 {tag: "chatgpt", name: "ChatGPT", status: "Using ChatGPT plan", placeholder: "Message ChatGPT…"},
@@ -113,10 +123,17 @@ Item {
         }
         function test_labels(row) {
             ready(row.tag)
-            compare(control("providerStatus").text, row.status)
+            compare(control("providerStatus").text, heading(row))
             compare(control("draftPlaceholder").text, row.placeholder)
+            tap("providerButton")
+            compare(control("providerDetail").text, row.status)
+            tap("modelBack")
+            tap("sharingButton")
             verify(!control("documentAccess").visible)
+            tap("sheetBack")
+            tap("menuButton")
             compare(control("manageUsage").visible, row.tag === "chatgpt")
+            tap("sheetBack")
             chat.draft = "hello"
             mouseClick(control("send"))
             chat.send() // Never queue a second tap while verifying the provider.
@@ -137,7 +154,7 @@ Item {
         }
 
         function editAccess() {
-            mouseClick(control("documentAccess"))
+            tap("documentAccess")
             verify(!control("send").visible && !chat.canSend)
             const first = control("savedText"), last = control("savedImages")
             tryVerify(() => last.visible && last.y > first.y)
@@ -279,7 +296,8 @@ Item {
             host.height = row.h
             host.rmSceneView = notebook
             documentHealth("chatgpt")
-            mouseClick(control("manageUsage"))
+            tap("manageUsage")
+            tap("sheetBack")
             armBoth()
             chat.mode = "ink"
             chat.errorText = "A long provider error. ".repeat(7)
@@ -308,7 +326,9 @@ Item {
         function test_demoCannotReadFiles() {
             host.rmSceneView = notebook
             documentHealth("demo")
+            tap("sharingButton")
             verify(!control("documentAccess").visible)
+            tap("sheetBack")
             chat.draft = "hello"
             chat.send()
             documentHealth("demo")
@@ -322,28 +342,33 @@ Item {
             host.width = row.w
             host.height = row.w === 1404 ? 1872 : 2160
             ready("chatgpt")
-            verify(waitForRendering(chat)) // Let keyboard and action rows lay out before recording positions.
+            tryVerify(() => control("send").parent.x > 0 && control("key_w").x > 0)
             const button = control("manageUsage")
             const url = control("usageUrl")
-            const controls = ["closeChat", "newChat", "attachView", "send", "inkMode", "key_q"]
+            const controls = ["closeChat", "menuButton", "sharingButton", "send", "inkMode", "key_q"]
             const positions = () => controls.map(key => control(key).mapToItem(host, 0, 0))
             const before = positions()
+            tap("menuButton")
+            waitForRendering(chat, 40)
             compare(button.text, "Manage usage")
             verify(!url.visible)
             touchEvent(button).press(0).commit().release(0).commit()
             verify(url.visible && url.contentWidth <= url.width)
             compare(url.text, "https://chatgpt.com/settings/usage")
             compare(url.textFormat, Text.PlainText)
-            compare(positions(), before)
             mouseClick(button)
             verify(!url.visible)
+            tap("sheetBack")
+            compare(positions(), before)
             chat.draft = "hello"
             chat.send()
             ready("chatgpt")
             take("POST").reply(429, {error: "ChatGPT usage limit reached. Manage usage: https://example.invalid"})
-            compare(control("chatError").text, "ChatGPT usage limit reached.")
+            compare(control("chatError").text, "ChatGPT usage limit reached. See Menu › Manage usage.")
+            tap("menuButton")
             verify(url.visible && button.visible)
             compare(url.text, "https://chatgpt.com/settings/usage")
+            tap("sheetBack")
             compare(positions(), before)
             compare(chat.draft, "hello")
         }
@@ -379,7 +404,7 @@ Item {
             compare(control("send").text, "Retry")
             mouseClick(control("send"))
             ready(row.tag)
-            compare(control("providerStatus").text, row.status)
+            compare(control("providerStatus").text, heading(row))
             if (row.tag !== "demo") {
                 compare(requests.length, 0, "Retry must not silently send to a live service")
                 verify(!chat.busy && chat.hasInk && control("chatError").text.includes(row.name))
@@ -402,7 +427,7 @@ Item {
             chat.opened = true
             ready("chatgpt")
             verify(chat.hasInk && chat.canSend)
-            compare(control("providerStatus").text, "Using ChatGPT plan")
+            compare(control("providerStatus").text, "ChatGPT plan")
             verify(control("chatError").text.includes("Review your draft"))
         }
 
@@ -445,10 +470,10 @@ Item {
             chat.opened = true
             ready(row.next, row.session)
             chat.send()
-            mouseClick(control("newChat"))
+            tap("newChat")
             compare(requests.length, 0)
             verify(chat.hasInk && chat.draft && chat.messages.length === 2)
-            mouseClick(control("newChat"))
+            tap("newChat")
             ready(row.next, row.session)
             verify(!chat.hasInk && !chat.draft && !chat.messages.length && !chat.attachView)
             chat.draft = "fresh"

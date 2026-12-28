@@ -10,19 +10,23 @@ import (
 // dedicated ChatGPT login. The browser and terminal share the same wording.
 const localChatNotice = `On supported tablets, History is on by default, even in demo. InkBot stores
 text, ink, replies, activity times and page references locally without encryption.
-Turning off History deletes all chats for this document and provider profile.`
+Turning off saving in Chats → Settings deletes all chats for this document
+and provider profile. Even with saving off, live questions include up to five
+recent exchanges from the active chat.`
 
 const webSearchNotice = `Web search is on by default in live chats with tools, even with local models.
 InkBot can send terms the model picks from your chat or notes to DuckDuckGo.
-Search needs no API key. Tool calls may cost extra.
-To opt out, tap Web: On → Turn off. This choice is saved across providers.`
+Search needs no API key. Tool calls may cost extra. On OpenRouter, enabling
+Web can change the route and price.
+To opt out, tap Sharing → Web: On → Turn off. This is saved across providers.`
 
 const documentAccessNotice = `Saved text, Search library and Saved images are on by default in live chats
 with tools. Models may request excerpts from other saved documents and images
 of one saved page per question, including scans or handwriting from other files,
-without preview. Use Document access before sending. Choices persist across
-chats, providers and restarts. Turning off Saved text blocks all three. Circle
-stays inside the box. Crop image and Attach view need separate approval each time.`
+without preview. Check Sharing → Document access before sending. Turning off
+Saved text blocks all three. Choices persist across chats, providers and restarts.
+Tools → Circle limits saved reads to a box. Crop image and Attach view need
+separate approval each time.`
 
 const terminalPrivacyNotice = localChatNotice + `
 

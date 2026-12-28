@@ -143,7 +143,7 @@ Item {
             chat.preparing = false
             mouseClick(tab)
             verify(chat.opened && !tab.visible)
-            compare(findChild(chat, "chatTitle").text, "InkBot")
+            verify(findChild(chat, "providerStatus").visible && findChild(chat, "closeChat").visible)
             compare(pagePresses, 0)
             chat.opened = false
             rail.position = 1

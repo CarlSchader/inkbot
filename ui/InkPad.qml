@@ -221,6 +221,12 @@ Item {
         }
     }
 
+    // A rotation can change the surface under a held Marker. Keep the
+    // accepted samples and the grab, but don't join two coordinate spaces.
+    function interrupt() {
+        pen.tracing = false
+    }
+
     // xochitl delivers Marker positions as mouse events. Keep the grab
     // through release even if the pen crosses the edge of the pad.
     MouseArea {
@@ -228,9 +234,17 @@ Item {
         anchors.fill: parent
         enabled: !pad.preview
         preventStealing: true
+        property bool tracing: false
         // pressedChanged follows pressed, so explicitly trace the initial dot.
-        onPressed: function(mouse) { pad.addPoint(mouse, true, true) }
-        onPositionChanged: function(mouse) { if (pressed) pad.addPoint(mouse, false, true) }
-        onReleased: function(mouse) { pad.addPoint(mouse, false, true) }
+        onPressed: function(mouse) {
+            tracing = true
+            pad.addPoint(mouse, true, true)
+        }
+        onPositionChanged: function(mouse) { if (pressed && tracing) pad.addPoint(mouse, false, true) }
+        onReleased: function(mouse) {
+            if (tracing) pad.addPoint(mouse, false, true)
+            tracing = false
+        }
+        onCanceled: tracing = false
     }
 }

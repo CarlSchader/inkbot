@@ -1,22 +1,22 @@
 # <img src="docs/images/ink-chat.svg" width="32" alt=""> InkBot for reMarkable
 
-Type or handwrite a question about a notebook, PDF or EPUB. Read the AI’s reply, including Markdown and math, beside or below the page.
+Ask about a notebook, PDF or EPUB. Type a question or use the whole screen to sketch it. Read the AI’s reply, including Markdown and math, beside or below the page.
 
 <p align="center">
-  <a href="https://github.com/CarlSchader/inkbot/blob/main/docs/images/chat.png"><img src="docs/images/chat.png" width="380" alt="InkBot answers a question about a seedling experiment and cites the open garden journal."></a>
-  <a href="https://github.com/CarlSchader/inkbot/blob/main/docs/images/ink.png"><img src="docs/images/ink.png" width="380" alt="A hand-drawn growth chart in the Ink pad, ready to send as a follow-up."></a>
+  <a href="https://github.com/CarlSchader/inkbot/blob/main/docs/images/chat.png"><img src="docs/images/chat.png" width="380" alt="InkBot explains how to spot a mountain saddle and cites page 2 of the field notes beside the sketch."></a>
+  <a href="https://github.com/CarlSchader/inkbot/blob/main/docs/images/ink.png"><img src="docs/images/ink.png" width="380" alt="A full-screen ink draft with an arrow, then a typed follow-up with Ink + showing the sketch is still included."></a>
 </p>
-<p align="center"><em>Earlier desktop previews with sample notes and replies. <a href="https://github.com/CarlSchader/inkbot/blob/main/docs/manual.md#optional-paper-pro-page-images">Attach view</a> requires separate setup on supported tablets.</em></p>
+<p align="center"><em>Desktop previews with sample notes and replies. The second image combines the expanded pad and a cropped view of the draft. Done returns your sketch to chat without sending it.</em></p>
 
-**History is on by default** on supported tablets, even in demo. InkBot stores chat text, ink, activity times and page references locally, **without encryption**. Turning off saving in **History → Settings** deletes **all chats for this document and profile**. Live questions include up to five recent exchanges from the active chat, even with saving off. [How history works][history]
+**History is on by default** on supported tablets, even in demo. InkBot stores chat text, ink, activity times and page references locally, **without encryption**. Turning off saving in **Chats → Settings** deletes **all chats for this document and profile**. Live questions include up to five recent exchanges from the active chat, even with saving off. [How history works][history]
 
-**Before sending in [0.12.0](docs/manual.md#release-notes):** In live chats with tools, **Saved text, Search library, Saved images and Web default on** when available. The model can request excerpts from other files and images of one saved page per question, including scans or handwriting, without preview. Turn off **Document access → Saved text** to block all three saved-document options. Even local models can send DuckDuckGo queries based on chat or notes. Choose **Web: On → Turn off** separately. Both choices persist.
+**Before sending in [0.13.0](docs/manual.md#release-notes), tap Sharing.** In live chats with tools, **Saved text, Search library, Saved images and Web default on** when available. The model can request excerpts from other files and images of one saved page per question, including scans or handwriting, without preview. Turn off **Sharing → Document access → Saved text** to block all three saved-document options. Even local models can send DuckDuckGo queries based on chat or notes. Choose **Sharing → Web: On → Turn off** separately. Both choices persist.
 
-With **Web on**, OpenRouter now requires an endpoint that supports tools. That can change availability and price. [Check whether a search actually ran](docs/manual.md#web-search) before relying on current information.
+With **Web on**, OpenRouter requires an endpoint that supports tools. That can change availability and price. [Check whether a search actually ran](docs/manual.md#web-search) before relying on current information.
 
 ## Quick install from macOS or Linux
 
-Already using a standalone release from 0.6.0 through 0.11.0? [Update from the panel][updates] if eligible.
+Already using a standalone release from 0.6.0 through 0.12.0? [Update from the panel][updates] if eligible.
 For a new install, an upgrade from 0.4.0 or 0.5.0, or an unregistered official build, use the steps below. No Vellum or build tools needed. Setup offers XOVI if missing.
 
 1. **Back up first.** Enabling Developer Mode on a Paper Pro, Move or Pure **factory-resets it and erases local data**.
@@ -28,7 +28,7 @@ For a new install, an upgrade from 0.4.0 or 0.5.0, or an unregistered official b
 
    ```sh
    curl -qfsSL --proto '=https' --proto-redir '=https' \
-     https://github.com/CarlSchader/inkbot/releases/download/v0.12.0/inkbot-setup \
+     https://github.com/CarlSchader/inkbot/releases/download/v0.13.0/inkbot-setup \
      -o inkbot-setup && bash inkbot-setup
    ```
 
@@ -39,14 +39,13 @@ For a new install, an upgrade from 0.4.0 or 0.5.0, or an unregistered official b
 
 ## Ask about a page
 
-With a live provider, try “How can I make this a fair test?” Tap **Type** or **Ink**, then **Send**.
-Keep writing while the reply streams, or tap **Stop**.
+Tap the provider name to check which mode is active. With a live model, try “How can I spot a saddle?” Use **Type**, **Ink** or both. For more room, tap **Ink → Expand** and turn the tablet left if prompted. **Done** returns to the draft without sending or adding ink to the notebook.
 
-Tap **Bottom** to put chat below the page, or **Side** to put it back on the right. Drag the divider to resize; double-tap it to reset. InkBot remembers both sizes and your choice of dock.
+Tap **Send**. Keep drafting while the reply streams, tap **Read** for more space or **Stop** to cancel. Tap **Go →** beside a supported source to jump to its page.
 
-[Circle a passage](docs/manual.md#circle-and-ask) to limit saved reads to the outlined box. **Crop image** needs separate permission each time. **Quick actions** add editable prompts. Tap **Go →** beside a supported source to jump to its page.
-
-**New chat** starts a separate conversation. Tap **History** to browse this profile’s chats by document or page. Other documents’ chats are read-only until you reopen the original. Switching documents discards drafts. [What gets shared?][privacy]
+- **Tools → [Circle](docs/manual.md#circle-and-ask)** limits saved reads to a box. To allow one crop without preview, choose **Sharing → Selection access → Crop image**. Use **Tools → Quick actions** for editable prompts. [Attach view](docs/manual.md#optional-paper-pro-page-images) needs separate setup on supported tablets.
+- **Menu → Bottom** moves chat below the page. **Menu → Side** puts it back on the right. Drag the divider to resize or double-tap to reset. InkBot remembers each size.
+- **Menu → New chat** starts a separate conversation. Tap **Chats** to browse this profile’s chats by document or page. Other documents’ chats are read-only until you reopen the original. Switching documents discards drafts. [What gets shared?][privacy]
 
 With the installer matching your InkBot version:
 

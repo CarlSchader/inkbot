@@ -61,6 +61,13 @@ Item {
             verify(!!item, name)
             return item
         }
+        function tap(name) {
+            const item = control(name)
+            if (item.sourceSheet && !chat.sheet) tap(item.sourceSheet + "Button")
+            waitForRendering(chat, 50)
+            verify(item.visible && item.enabled, name)
+            mouseClick(item)
+        }
         function init() {
             host.width = 1404
             host.height = 1872
@@ -103,14 +110,14 @@ Item {
             const original = {left: 0, top: 0, right: 618, bottom: 1872}
             compare(panel.width, 786)
             compare(broker.bounds(notebook, panel, context.current.rect), original)
-            mouseClick(control("documentAccess"))
+            tap("documentAccess")
             verify(!grip.visible)
             tryVerify(() => control("savedImages").y > control("searchLibrary").y)
             mouseClick(control("searchLibrary"))
             mouseClick(control("savedImages"))
             mouseClick(control("accessDone"))
             verify(control("documentAccess").selected)
-            mouseClick(control("attachView"))
+            tap("attachView")
             verify(chat.attachView)
             drag(-160)
             compare(panel.width, 946)
@@ -208,7 +215,7 @@ Item {
         }
         function test_modalAndInterrupted() {
             const original = panel.width
-            mouseClick(control("updates"))
+            tap("updates")
             verify(!grip.visible)
             mouseDrag(host, panel.x + 4, 900, -100, 0)
             compare(panel.width, original)
@@ -248,13 +255,23 @@ Item {
                 compare(panel.width, narrow ? panel.minimumWidth : panel.maximumWidth)
                 verify(panel.width >= 320 && panel.x >= host.width * 0.22)
                 waitForRendering(chat, 50)
-                for (const name of ["key_q", "key_Back", "send", "inkMode", "updates", "newChat", "closeChat",
-                                    "manageUsage", "historyButton", "providerStatus", "documentAccess"]) {
+                for (const name of ["key_q", "key_Back", "send", "inkMode", "toolsButton", "menuButton", "closeChat",
+                                    "sharingButton", "historyButton", "providerStatus", "documentAccessSummary"]) {
                     const item = control(name)
                     const p = item.mapToItem(panel, 0, 0)
                     verify(item.visible && item.width > 0 && item.height > 0 && p.x >= grip.width - 1
                            && p.x + item.width <= panel.width + 1 && p.y >= 0 && p.y + item.height <= panel.height + 1,
                            name + " outside the resized panel")
+                }
+                for (const button of ["menuButton", "sharingButton"]) {
+                    tap(button)
+                    waitForRendering(chat, 50)
+                    for (const name of button === "menuButton" ? ["newChat", "updates", "manageUsage"] : ["documentAccess"]) {
+                        const item = control(name), p = item.mapToItem(panel, 0, 0)
+                        verify(item.visible && p.x >= grip.width - 1 && p.x + item.width <= panel.width + 1
+                               && p.y >= 0 && p.y + item.height <= panel.height + 1, name)
+                    }
+                    tap("sheetBack")
                 }
             }
             compare(pagePresses, 0)

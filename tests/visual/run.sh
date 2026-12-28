@@ -43,7 +43,7 @@ env -i PATH="$PATH" HOME="$work/home" TMPDIR="$work/home/tmp" \
     QT_QUICK_BACKEND=software QSG_RENDER_LOOP=basic QT_SCALE_FACTOR=1 \
     QT_FATAL_WARNINGS=1 QML_DISABLE_DISK_CACHE=1 QML_IMPORT_PATH="${QML_IMPORT_PATH:-}" \
     QML2_IMPORT_PATH="${QML2_IMPORT_PATH:-}" QT_PLUGIN_PATH="${QT_PLUGIN_PATH:-}" \
-    FONTCONFIG_FILE="${FONTCONFIG_FILE:-}" QMLTESTRUNNER="${QMLTESTRUNNER:-qmltestrunner}" \
+    ${FONTCONFIG_FILE:+"FONTCONFIG_FILE=$FONTCONFIG_FILE"} QMLTESTRUNNER="${QMLTESTRUNNER:-qmltestrunner}" \
     MAGICK_THREAD_LIMIT=1 MAGICK_MEMORY_LIMIT=160MiB MAGICK_MAP_LIMIT=224MiB \
     timeout 180s unshare -Urn -- bash -ec 'ip link set lo up; exec node render.mjs'
 mv -T frames "$output/frames"

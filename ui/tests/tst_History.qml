@@ -74,8 +74,9 @@ Item {
             return item
         }
         function tap(name) {
-            waitForRendering(chat, 75)
             const item = control(name)
+            if (item.sourceSheet && !chat.sheet) tap(item.sourceSheet + "Button")
+            waitForRendering(chat, 75)
             verify(item.enabled && item.visible, name)
             const p = item.mapToItem(host, 0, 0)
             verify(p.x >= 0 && p.x + item.width <= host.width + 1 && p.y >= 0
@@ -441,7 +442,8 @@ Item {
             compare(chat.messages.length, 40)
             verify(!JSON.stringify(chat.messages).includes("LOCAL_ONLY"))
             compare(chat.messages[38].ink.strokes[0][1], [51, 62])
-            compare(control("historyButton").text, "History: On")
+            compare(control("historyButton").text, "Chats")
+            compare(control("historyStatusLabel").text, "History on (unencrypted)")
             chat.mode = "ink"
             const pad = control("inkSurface")
             pad.addPoint(Qt.point(4, 8), true)
@@ -709,9 +711,12 @@ Item {
             load(pair)
             const label = control("providerStatus"), button = control("historyButton")
             waitForRendering(chat, 75)
-            verify(label.width + label.x < button.x && label.contentWidth <= label.width + 1,
-                   "Provider " + label.contentWidth + " in " + label.width + " before button at " + button.x)
-            verify(button.x + button.width < control("manageUsage").x)
+            verify(label.mapToItem(button, label.width, 0).x < 0 && label.contentWidth <= label.width + 1,
+                   "Provider and Chats must not overlap")
+            verify(button.mapToItem(control("menuButton"), button.width, 0).x <= 0)
+            tap("menuButton")
+            verify(control("manageUsage").visible)
+            tap("sheetBack")
             tap("historyButton")
             tap("historyToggle")
             tap("historyCancel")

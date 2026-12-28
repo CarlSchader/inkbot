@@ -70,6 +70,7 @@ Item {
         }
         function tap(name) {
             const item = control(name)
+            if (item.sourceSheet && !chat.sheet) tap(item.sourceSheet + "Button")
             waitForRendering(chat, 80) // Positioners polish after state changes.
             verify(item.enabled && item.visible, name + " not active")
             const p = item.mapToItem(host, 0, 0)
@@ -125,6 +126,7 @@ Item {
 
         function test_legacyAndManaged() {
             health("custom", null)
+            tap("menuButton")
             verify(!control("updates").visible)
             chat.opened = false
             chat.opened = true
@@ -150,6 +152,7 @@ Item {
             tryVerify(() => chat.requests.length === 1, 2000)
             take("status").reply(200, state("available"))
             const button = control("updates")
+            verify(control("menuButton").text.includes("Update"))
             verify(button.selected && button.text.includes(latest) && !button.enabled)
             verify(chat.busy && control("stop").visible && !panel.editing)
             model.reply(200, {reply: "Private reply"})
@@ -222,7 +225,7 @@ Item {
             take("open").reply(200, state("available"))
             chat.mode = "ink"
             const pad = control("inkSurface")
-            const buttons = ["send", "undoInk", "clearInk", "newChat", "updates", "documentAccess"].map(control)
+            const buttons = ["send", "undoInk", "clearInk", "menuButton", "toolsButton", "sharingButton"].map(control)
             function appearance(button) {
                 const label = button.children.find(child => child instanceof Text)
                 return [String(button.color), String(button.border.color), String(label.color)]
@@ -345,6 +348,7 @@ Item {
             const install = control("updateInstall")
             verify(!install.enabled && install.text === "Install & restart")
             verify(control("updateMessage").text.includes("Save your work"))
+            verify(control("updateMessage").text.includes("Unsaved chats and drafts will be lost."))
             mouseClick(install)
             tap("updateSaved")
             keyClick(Qt.Key_Return, Qt.ControlModifier)
@@ -433,9 +437,11 @@ Item {
             tap("updateCancel")
             take("cancel").reply(200, state("available"))
             tap("updateBack")
-            const title = control("chatTitle"), button = control("updates")
-            verify(title.contentWidth <= title.width + 1 && title.width + title.x < button.x)
-            verify(button.x + button.width < control("newChat").x)
+            const title = control("providerStatus"), button = control("menuButton")
+            verify(title.contentWidth <= title.width + 1 && title.mapToItem(button, title.width, 0).x <= 0)
+            tap("menuButton")
+            verify(control("updates").visible && control("updates").y > control("newChat").y)
+            tap("sheetBack")
             verify(chat.canEdit && !chat.busy)
         }
     }

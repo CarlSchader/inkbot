@@ -6,7 +6,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
-import { findLauncher } from './record/ink.mjs';
+import { findLauncher, footer, bottomFooter, activeMode } from './record/ink.mjs';
 
 const [source, evidence, ...options] = process.argv.slice(2);
 const stock = options.includes('--stock');
@@ -45,6 +45,12 @@ function dark(x, y, w, h, before, frame = dev.fb) {
 
 const selected = (x, y) => dark(x - 60, y - 24, 120, 48) > 2900 * scale * scale;
 const launcher = () => findLauncher(dark, Math.round(dev.width * scale));
+const mode = () => activeMode(dark);
+const bottomMode = () => activeMode(dark, bottomFooter);
+// Compare the Tools + label with the initial unarmed state on this firmware.
+// A disabled/pressed button or a sheet is not evidence of an attachment.
+let disarmed;
+const viewArmed = () => dark(762, 2055, 134, 50, disarmed) > 150 * scale * scale;
 const api = (path, headers) => fetch(`http://127.0.0.1:47831${path}`, {
   headers, redirect: 'error', signal: AbortSignal.timeout(3000),
 });
@@ -71,14 +77,26 @@ async function openPanel() {
   await tap(...target);
 }
 
+async function openTools() {
+  await tap(footer.tools, footer.y);
+  await until(() => !mode() && dark(760, 295, 360, 97) > 700, 'Tools did not show the view action');
+}
+
+async function openMenu(bottom = false) {
+  if (bottom) await tap(605, 1499);
+  else await tap(1373, 78);
+  await until(() => bottom ? !bottomMode() && dark(35, 1564, 315, 95) > 700 :
+    !mode() && dark(760, 156, 334, 92) > 700, 'Menu did not show New chat');
+}
+
 async function type(text) {
   for (const key of text) {
     const row = 'qwertyuiop'.includes(key) ? 0 : 1;
     const column = ['qwertyuiop', "asdfghjkl'"][row].indexOf(key);
     assert(column >= 0);
-    await gesture({ op: 'tap', x: 778 + column * 86.4, y: 1834 + row * 87 }, 150);
+    await gesture({ op: 'tap', x: 788 + column * 84.2, y: 1718 + row * 87 }, 150);
   }
-  assert(selected(1492, 1603), 'Typing did not enable Send');
+  assert(selected(footer.send, footer.y), 'Typing did not enable Send');
 }
 
 async function draw(points, rect) {
@@ -94,9 +112,9 @@ const noSubmission = async () => assert.equal((await observations()).length, att
 async function send(text, page, strokes = 0, reviewed = false) {
   assert((await (await api('/health')).json()).demo === true, 'Lost the offline demo bridge');
   if (reviewed) await tap(1386, 2094); // Send once, separate from opening the preview
-  else await tap(1492, strokes ? 1545 : 1603);
-  await until(() => selected(1275, 2095), 'No reply: did not return to Read mode');
-  assert(!selected(1469, 167), 'View stayed armed');
+  else await tap(footer.send, footer.y);
+  await until(() => mode() === 'read' && !selected(footer.send, footer.y), 'No reply: did not return to Read mode');
+  assert(!viewArmed(), 'View stayed armed');
   if (stock) return;
   const records = await observations();
   assert.equal(records.length, ++attempts, 'Expected one request per Send');
@@ -122,27 +140,30 @@ async function send(text, page, strokes = 0, reviewed = false) {
 }
 
 async function typedTurn(text, page) {
-  await tap(840, 2095);
+  await tap(footer.type, footer.y);
   await type(text);
   return send(text, page);
 }
 
 async function review() {
-  if (!selected(1469, 167)) await tap(1469, 167);
-  assert(selected(1469, 167), 'Attachment unavailable');
-  await tap(1492, 1603); // Review
-  await until(() => selected(1386, 2094) && !selected(840, 1603), 'Preview not ready');
+  if (!viewArmed()) {
+    await openTools();
+    await tap(1167, 340); // Attach view
+  }
+  assert(mode() === 'type' && viewArmed(), 'Attachment unavailable');
+  await tap(footer.send, footer.y); // Review
+  await until(() => selected(1386, 2094) && !mode(), 'Preview not ready');
   if (!stock) await noSubmission();
 }
 
 async function checkViews(zoomed) {
-  await tap(840, 2095);
+  await tap(footer.type, footer.y);
   await type('look');
   await review();
   save('review-blank');
   const blank = Buffer.from(dev.fb);
   await tap(947, 2094); // Cancel
-  await until(() => selected(840, 1603), 'Cancel did not restore editor');
+  await until(() => mode() === 'type', 'Cancel did not restore editor');
   await noSubmission();
 
   // Compare the same central preview region to exclude static toolbar pixels.
@@ -154,11 +175,11 @@ async function checkViews(zoomed) {
   save('review-sent');
   await typedTurn('ok', 2); // One-shot; no image
 
-  await tap(840, 2095);
+  await tap(footer.type, footer.y);
   await type('see');
   await review();
   await gesture({ op: 'pinch', cx: 385, cy: 1170, r0: 245, r1: 65 }, 850);
-  await until(() => selected(840, 1603), 'Stale preview was not dismissed');
+  await until(() => mode() === 'type', 'Stale preview was not dismissed');
   await noSubmission();
   save('review-stale');
   await review(); // Retained draft, but a fresh capture is required
@@ -171,16 +192,38 @@ async function writeOnPage() {
   save('07-written');
 }
 
+// In portrait the 2:1 sheet turns sideways. This vertical pen stroke should
+// return as a horizontal line below the two original inline marks.
+const expandedStroke = [325, 320, 35, 1020];
+async function checkFullInk() {
+  const compact = Buffer.from(dev.fb);
+  await tap(1105, 1540); // Expand
+  await until(() => !mode() && selected(1350, 1945), 'Expected the full ink sheet');
+  await noSubmission();
+  await draw([[342, 340], [342, 820], [342, 1320]], expandedStroke);
+  save('03-expanded-ink');
+  await tap(1350, 1945); // Done, not Send
+  const extra = [858, 1948, 425, 28];
+  await until(() => mode() === 'ink' && selected(footer.send, footer.y) && dark(...extra, compact) > 100,
+    'Expanded stroke did not return to the inline draft');
+  await noSubmission();
+  await tap(1321, 1540); // Undo only the expanded stroke
+  await until(() => mode() === 'ink' && dark(...extra, compact) < 40, 'Expanded stroke did not undo');
+  await noSubmission();
+}
+
 // A drag can move the page of replies perfectly, then snap back on release.
 // Use the pinned rmemu finger protocol so we can sample *before* the lift.
 async function checkReadScroll(dock, whileAway) {
   const bottom = dock === 'Bottom';
-  const [x, y, distance, ms] = bottom ? [680, 1730, 230, 600] : [1050, 680, 1110, 850];
-  const [sx, top, end] = bottom ? [1590, 1632, 2051] : [1575, 450, 2020];
+  // At full resolution 1110px can align three repeated demo answers almost
+  // exactly. Aim between repeats instead; keep both text and thumb gates.
+  const [x, y, distance, ms] = bottom ? [680, 1730, 230, 600] : [1050, 680, scale === 1 ? 925 : 1110, 850];
+  const [sx, top, end] = bottom ? [1590, 1602, 2049] : [1575, 294, 2020];
   const body = bottom ? [110, 1650, 1390, 390] : [800, 510, 740, 1420];
   const prefix = bottom ? '12-bottom' : '13-side';
   function thumb(held = false) {
-    assert(bottom ? selected(1312, 2103) : selected(1275, 2095), `Lost ${dock} Read`);
+    assert.equal(bottom ? bottomMode() : mode(), 'read', `Lost ${dock} Read`);
     let first = end, last = top, rows = 0;
     for (let j = top; j < end; j++) {
       if (dark(sx, j, 12, 1) < 2) continue;
@@ -250,31 +293,33 @@ async function checkLongChat() {
       return info.layout?.dock === expected && info.layout.side === 0 && info.layout.bottom === 0;
     }, `Expected the default ${expected} dock`);
   }
-  const keyGrid = [751, 1781, 831, 345]; // keys and gaps, not the blinking editor
-  const actions = [751, 1553, 831, 98]; // includes gap above the draft field
+  const keyGrid = [751, 1674, 831, 346]; // keys and gaps, not the blinking editor
+  const actions = [751, 2021, 831, 106]; // footer below the keyboard
+  const fieldGap = [751, 1532, 831, 12]; // between the transcript and the draft
   async function showKeyboard() {
-    await tap(849, 2084); // Type from Side Read
-    await until(() => selected(849, 1595) && !selected(1484, 1595), 'Expected an empty Side draft');
+    await tap(footer.type, footer.y);
+    await until(() => mode() === 'type' && !selected(footer.send, footer.y), 'Expected an empty Side draft');
     await delay(650); // a partial repaint can still show the old Read surface
     assert(dark(...keyGrid) > 3000, 'Missing keyboard');
   }
   await dock('side');
-  await until(() => selected(1275, 2095), 'Reopen immediately after stock smoke');
-  const thumb = [1575, 500, 12, 1510];
+  await until(() => mode() === 'read', 'Reopen immediately after stock smoke');
+  const thumb = [1575, 294, 12, 1726];
   assert(dark(...thumb) < 40, 'Expected a short stock conversation, not an existing long chat');
   await showKeyboard();
   const blank = Buffer.from(dev.fb);
   save('11-short-keyboard');
-  await tap(974, 76); // Bottom
+  await openMenu();
+  await tap(1167, 340); // Bottom
   await dock('bottom');
   for (let i = 0; i < 8; i++) {
-    if (i) await tap(924, 2103); // Type from Bottom Read
-    await until(() => selected(924, 1678) && !selected(1506, 1678), 'Expected an empty Bottom draft');
-    await tap(868 + i * 77, 1878); // q, w, e, r, t, y, u, i
-    assert(selected(1506, 1678), 'Expected a typed question');
+    if (i) await tap(bottomFooter.type, bottomFooter.y);
+    await until(() => bottomMode() === 'type' && !selected(bottomFooter.send, bottomFooter.y), 'Expected an empty Bottom draft');
+    await tap(868 + i * 77, 1787); // q, w, e, r, t, y, u, i
+    assert(selected(bottomFooter.send, bottomFooter.y), 'Expected a typed question');
     await dock('bottom');
-    await tap(1506, 1678);
-    await until(() => selected(1312, 2103) && !selected(1506, 2103), 'No Bottom reply');
+    await tap(bottomFooter.send, bottomFooter.y);
+    await until(() => bottomMode() === 'read' && !selected(bottomFooter.send, bottomFooter.y), 'No Bottom reply');
   }
   await delay(650);
   assert(dark(1590, 1974, 12, 75) > 60, 'Missing Bottom scrollbar at latest reply');
@@ -284,31 +329,33 @@ async function checkLongChat() {
     const before = Buffer.from(dev.fb);
     await gesture({ op: 'draw', points: [[x, y], [x + 32, y + 66], [x + 72, y + 12]], ms: 470 }, 720);
     await delay(375);
-    assert(selected(1312, 2103) && dark(x - 12, y - 11, 102, 105, before) > 250 * scale * scale,
+    assert(bottomMode() === 'read' && dark(x - 12, y - 11, 102, 105, before) > 250 * scale * scale,
       `Incomplete pen stroke above Bottom Read at ${x},${y}`);
   }
   save('12-bottom-ink');
   await checkReadScroll('Bottom');
-  await tap(924, 2103);
-  await until(() => selected(924, 1678), 'Expected Bottom Type');
-  await tap(259, 1497); // Side
+  await tap(bottomFooter.type, bottomFooter.y);
+  await until(() => bottomMode() === 'type', 'Expected Bottom Type');
+  await openMenu(true);
+  await tap(810, 1727); // Side
   await dock('side');
-  await until(() => selected(849, 1595), 'Expected Side Type');
-  await tap(1272, 1595); // Read
-  await until(() => selected(1275, 2095), 'Expected Side Read');
+  await until(() => mode() === 'type', 'Expected Side Type');
+  await tap(footer.read, footer.y);
+  await until(() => mode() === 'read', 'Expected Side Read');
   await delay(650);
   assert(dark(...thumb) > 100, 'Expected a scrollable Side transcript');
   await checkReadScroll('Side', async () => {
     await showKeyboard();
     save('14-long-keyboard');
-    assert(dark(...actions, blank) < 40 && dark(...keyGrid, blank) < 40, 'Reply visible through Side composer');
+    assert(dark(...actions, blank) < 40 && dark(...fieldGap, blank) < 40 && dark(...keyGrid, blank) < 40,
+      'Reply visible through Side composer');
     await type('q');
     await delay(650);
-    assert(dark(...keyGrid, blank) < 40, 'Reply visible through Side keys after typing');
-    await tap(1525, 1998); // Backspace; never send this draft
-    await until(() => !selected(1484, 1595), 'Backspace did not clear test draft');
-    await tap(1272, 1595);
-    await until(() => selected(1275, 2095), 'Expected Side Read after typing');
+    assert(dark(...keyGrid, blank) < 40 && dark(...fieldGap, blank) < 40, 'Reply visible through Side keys after typing');
+    await tap(1525, 1892); // Backspace; never send this draft
+    await until(() => mode() === 'type' && !selected(footer.send, footer.y), 'Backspace did not clear test draft');
+    await tap(footer.read, footer.y);
+    await until(() => mode() === 'read', 'Expected Side Read after typing');
     await delay(750);
   });
   await tap(1508, 76);
@@ -332,9 +379,11 @@ async function run() {
     if (longChat) return checkLongChat();
     // Changing from the observer to the release bridge invalidates the
     // previous chat, even though both were deliberately in demo mode.
-    await tap(1318, 66); // New chat
-    await tap(1318, 66); // Clear?
-    await until(() => selected(840, 1603), 'New chat did not restore the editor');
+    await openMenu();
+    await tap(1167, 207); // New chat
+    await tap(1167, 207); // Clear this stale panel
+    await until(() => mode() === 'type', 'New chat did not restore the editor');
+    disarmed = Buffer.from(dev.fb);
     await type('ok');
     if (views) {
       await review();
@@ -360,17 +409,19 @@ async function run() {
   await tap(810, 1430);                   // Collapse the pen palette
   save('01-notebook');
   const notebook = Buffer.from(dev.fb);
-  const pad = [900, 1780, 470, 260];
+  const pad = [900, 1672, 470, 260];
   await openPanel();
-  assert(selected(840, 1603), 'InkBot did not open on Type');
+  assert.equal(mode(), 'type', 'InkBot did not open on Type');
+  disarmed = Buffer.from(dev.fb);
   await type('hello');
   save('02-typed');
-  await tap(1058, 1603);
-  assert(selected(1058, 1545), 'Ink pad did not open');
-  await gesture({ op: 'tap', tool: 'pen', x: 1020, y: 1810 });
-  await draw([[925, 1900], [1040, 2010], [1340, 1810]], pad);
+  await tap(footer.ink, footer.y);
+  assert.equal(mode(), 'ink', 'Ink pad did not open');
+  await gesture({ op: 'tap', tool: 'pen', x: 1020, y: 1702 });
+  await draw([[925, 1792], [1040, 1902], [1340, 1702]], pad);
+  await checkFullInk();
   save('03-ink');
-  assert(dark(1004, 1794, 32, 32) > 1, 'Pen dot not visible');
+  assert(dark(1004, 1686, 32, 32) > 1, 'Pen dot not visible');
   const first = await send('hello', 1, 2);
   await until(() => dark(980, 390, 540, 230) > 60, 'Sent handwriting preview is blank');
   save('04-reply');
@@ -378,19 +429,24 @@ async function run() {
   await tap(1518, 66);
   await until(launcher, 'Panel did not close');
   save('05-pad-check');
-  assert(dark(...pad, notebook) < 50, 'Possible ink bleed behind the handwriting pad');
+  assert(dark(...pad, notebook) < 50 && dark(...expandedStroke, notebook) < 50, 'Possible ink bleed behind the handwriting pad');
   // The first swipe past the end can display a prompt instead of adding a page.
   for (let i = 0; i < 2; i++) {
     if (i) await tap(1518, 66);
     await gesture({ op: 'swipe', x0: 1350, x1: 320, y0: 1050, y1: 1050, ms: 300 }, 1200);
     await openPanel();
-    await until(() => selected(1275, 2095), 'Panel did not reopen');
-    if (dark(1200, 125, 130, 41, pageOne) > 20) break;
+    await until(() => mode() === 'read', 'Panel did not reopen');
+    if (dark(1260, 134, 135, 55, pageOne) > 20) break;
   }
   await gesture({ op: 'pinch', cx: 385, cy: 1170, r0: 110, r1: 245 }, 850);
   // Without the optional plugins a tap must leave page capture disabled.
-  if (!views) await tap(1469, 167);
-  assert(!selected(1469, 167), 'Unexpectedly armed page capture');
+  if (!views) {
+    await openTools();
+    await tap(1167, 340); // View unavailable must leave Tools open.
+    assert(!mode(), 'Unavailable view action dismissed Tools');
+    await tap(1504, 78); // Back
+  }
+  assert(mode() === 'read' && !viewArmed(), 'Unexpectedly armed page capture');
   save('06-page');
   const zoomed = await typedTurn('page', 2);
   assert(zoomed.viewport.width < first.viewport.width * 0.9, 'Pinch did not narrow the viewport');

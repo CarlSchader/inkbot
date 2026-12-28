@@ -183,6 +183,8 @@ Item {
                 list.contentY = list.contentHeight - list.height
                 exercise(0.94, 0.88)
                 const before = chat.bottomDocked
+                tap("menuButton")
+                waitForRendering(chat, 50)
                 tap("dockToggle")
                 compare(chat.bottomDocked, !before)
                 exercise(0.5, 0.38)

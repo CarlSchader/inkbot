@@ -425,12 +425,14 @@ Item {
         bookmark = null
     }
     function reflow() {
-        // Settle wrapped credits before restoring the bookmark on resize.
-        // Do not move a reader when new sources arrive below a live reply.
+        // A Loader can retire this panel before the queued resize runs.
+        // Do not invoke methods on hidden delegates. Reflow when shown.
+        if (!visible) return
+        // The outer stack cannot settle its rows until wrapped text and
+        // credits have laid out at the new width. Do this only on resize.
         for (let i = 0; i < bubbles.count; i++) {
             const b = bubbles.itemAt(i)
-            if (b && b.hasSources)
-                b.layoutCredits()
+            if (b) b.layoutContents()
         }
         if (following) {
             revealLatest()
@@ -451,12 +453,13 @@ Item {
         if (!last)
             return
         const bottom = Math.max(0, list.contentHeight - list.height)
-        list.contentY = sawPartial ? bottom : Math.min(last.y, bottom)
+        list.contentY = sawPartial || list.returned ? bottom : Math.min(last.y, bottom)
     }
     onMessagesChanged: {
         const live = !!messages.length && !!messages[messages.length - 1].pending
         if (live || !pending) {
             list.cancelFlick()
+            list.returned = false
             following = true
             bookmark = null
             sawPartial = false
@@ -474,7 +477,7 @@ Item {
             Qt.callLater(thread.revealLatest)
         }
     }
-    onVisibleChanged: if (visible) Qt.callLater(revealLatest)
+    onVisibleChanged: if (visible) Qt.callLater(reflow)
 
     Column {
         anchors.centerIn: parent
@@ -512,9 +515,15 @@ Item {
         // Preserve the top row for small changes only (up to a three-line
         // footer and gaps). Two pixels of travel past Qt's end tolerance let
         // the next deliberate scroll reach the end and drop the extra room.
-        readonly property real shortage: !thread.following && thread.bookmark && thread.bookmark.width === width
-                                         ? thread.bookmark.top + height - stack.height : 0
-        contentHeight: stack.height + (shortage > 1 && shortage <= 5 * thread.em ? shortage + 2 : 0)
+        // Changing the extent can synchronously finish a flick and update the
+        // bookmark. Only a real change to the extra space should resize it.
+        readonly property real shortage: {
+            if (thread.following || !thread.bookmark || thread.bookmark.width !== width)
+                return 0
+            const gap = thread.bookmark.top + height - stack.height
+            return gap > 1 && gap <= 5 * thread.em ? gap + 2 : 0
+        }
+        contentHeight: stack.height + shortage
         boundsBehavior: Flickable.StopAtBounds
         flickableDirection: Flickable.VerticalFlick
         // Count the drag from the press, not just the fraction left after
@@ -524,13 +533,19 @@ Item {
         maximumFlickVelocity: thread.em * 45
         pixelAligned: true
         property bool leavingEnd: false
+        // A bounds adjustment can outlive the lift. Remember a deliberate
+        // return to the end even if a mode change now rewraps the reply.
+        property bool returned: false
+        onDraggingChanged: returned = !dragging && !flicking && !thread.following && atYEnd
         onMovementStarted: {
+            returned = false // A wheel or trackpad need not start a drag.
             leavingEnd = thread.following && verticalVelocity < 0
             thread.following = false
             if (!thread.bookmark || thread.bookmark.width !== width)
                 thread.rememberPosition() // A save can finish before the finger lifts.
         }
         onFlickStarted: {
+            returned = false
             // Near the end, a fast lift can impart momentum opposite to a
             // reading drag. Keep the release position, not that last flick.
             if (leavingEnd && verticalVelocity > 0 && contentHeight - height - contentY < 3 * thread.em)
@@ -538,11 +553,18 @@ Item {
         }
         onMovementEnded: {
             leavingEnd = false
-            thread.following = atYEnd
+            // A new model can take over while the old gesture is still held.
+            if (thread.following) {
+                Qt.callLater(thread.revealLatest)
+                return
+            }
+            if (returned && !atYEnd) Qt.callLater(thread.revealLatest)
+            returned = returned || atYEnd
+            thread.following = returned
             thread.rememberPosition()
         }
-        onContentHeightChanged: if (thread.pending && thread.following) Qt.callLater(thread.revealLatest)
-        onHeightChanged: if (thread.pending && thread.following) Qt.callLater(thread.revealLatest)
+        onContentHeightChanged: if ((thread.pending || returned) && thread.following) Qt.callLater(thread.revealLatest)
+        onHeightChanged: if ((thread.pending || returned) && thread.following) Qt.callLater(thread.revealLatest)
         Column {
             id: stack
             width: list.width - thread.inset
@@ -565,8 +587,15 @@ Item {
                                                        && Array.isArray(original.sources) && original.sources.length > 0
                     readonly property var targets: hasSources ? thread.sourceTargets(original) : []
                     readonly property real padding: thread.inset * 1.3
-                    readonly property var layout: mine || live ? null :
-                        thread.format(modelData.text, stack.width * 0.93 - padding * 2)
+                    // A dock change cascades through several widths and font
+                    // metrics. Measure only the final geometry in reflow(),
+                    // but never show one row's rich layout for new content.
+                    readonly property string richText: mine || live ? "" : modelData.text || ""
+                    property var layout: null
+                    property real measuredWidth: -1
+                    property int measuredEm: -1
+                    onRichTextChanged: if (measuredEm >= 0) layoutContents(true)
+                    Component.onCompleted: layoutContents(true)
                     // Layout heights remain stable while offscreen. Only keep
                     // drawing items for this screen and a one-screen margin.
                     readonly property bool nearby: y + height >= list.contentY - list.height
@@ -595,7 +624,15 @@ Item {
                         border.width: Math.max(1, Math.round(thread.em * 0.05))
                     }
 
-                    function layoutCredits() { contents.forceLayout() }
+                    function layoutContents(changed = false) {
+                        const target = stack.width * 0.93 - padding * 2
+                        if (changed || target !== measuredWidth || thread.em !== measuredEm) {
+                            measuredWidth = target
+                            measuredEm = thread.em
+                            layout = richText ? thread.format(richText, target) : null
+                        }
+                        contents.forceLayout()
+                    }
                     Column {
                         id: contents
                         parent: band

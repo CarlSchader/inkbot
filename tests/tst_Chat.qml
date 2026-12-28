@@ -46,6 +46,7 @@ Item {
         when: windowShown
         property int pageEvents: 0
         readonly property var chat: loader.item
+        SignalSpy { id: preparing; target: test.chat; signalName: "preparingChanged" }
 
         function initTestCase() {
             // Refuse to post if another HTTP bridge (possibly billable) is present.
@@ -73,6 +74,24 @@ Item {
             touchEvent(item).press(0).commit().release(0).commit()
         }
 
+        function openSheet(name) {
+            tryCompare(control(name + "Button"), "enabled", true)
+            tap(name + "Button")
+            tryCompare(chat, "sheet", name)
+            waitForRendering(page, 100) // Allow a newly visible column to position its keys.
+        }
+
+        function attach() {
+            openSheet("tools")
+            const view = control("attachView")
+            tryCompare(view, "enabled", true)
+            verify(!view.selected && !chat.attachView)
+            tap("attachView")
+            tryCompare(chat, "sheet", "")
+            verify(view.selected && chat.attachView)
+            return view
+        }
+
         function openChat(width, height) {
             page.width = width
             page.height = height
@@ -86,7 +105,7 @@ Item {
             tap("chatTab")
             tryCompare(chat, "opened", true)
             tryCompare(chat, "checking", false)
-            compare(control("chatTitle").text, "InkBot")
+            verify(control("providerStatus").text.length > 0, "The header should identify the connection")
             compare(pageEvents, 1, "Launcher tap leaked onto page")
         }
 
@@ -127,6 +146,44 @@ Item {
             gesture.release(0, item, 4, 20).release(1, item, 4, 90).commit()
         }
 
+        function expandInk(panel, pad) {
+            const original = JSON.stringify(pad.snapshot()), inlineWidth = pad.width
+            const draft = chat.draft, count = chat.messages.length, contacts = pageEvents
+            preparing.clear()
+            inPanel(panel, "fullInk")
+            tap("fullInk")
+            const sheet = control("inkSheet"), done = findChild(chat, "doneInk")
+            verify(done.visible && done.enabled && !panel.enabled && !chat.canSend)
+            compare(pad, findChild(chat, "inkSurface"))
+            verify(pad.width > inlineWidth && pad.width === 2 * pad.height)
+            compare(JSON.stringify(pad.snapshot()), original)
+            // In portrait the sheet is rotated. Test the displayed targets,
+            // not the unrotated item dimensions or a direct call to Done.
+            for (const target of [pad, done]) {
+                const box = target.mapToItem(page, 0, 0, target.width, target.height)
+                verify(box.x >= -1 && box.y >= -1 && box.x + box.width <= page.width + 1
+                       && box.y + box.height <= page.height + 1, target.objectName + " outside full sheet")
+            }
+            keyClick(Qt.Key_Return, Qt.ControlModifier)
+            const finger = touchEvent(pad)
+            finger.press(0, pad, pad.width / 4, pad.height / 2).commit()
+            finger.move(0, pad, pad.width / 2, pad.height / 2).commit()
+            verify(pad.writing && !done.enabled)
+            finger.release(0, pad, 3 * pad.width / 4, pad.height / 2).commit()
+            compare(pad.strokes.length, 2)
+            const edited = JSON.stringify(pad.snapshot())
+            touchEvent(done).press(0).commit().release(0).commit()
+            tryCompare(sheet, "visible", false)
+            verify(panel.enabled && chat.mode === "ink" && chat.canSend && !chat.busy && !chat.checking)
+            compare(preparing.count, 0, "Expand and Done must never submit")
+            compare(chat.messages.length, count)
+            compare(chat.draft, draft)
+            compare(pad.width, inlineWidth)
+            compare(JSON.stringify(pad.snapshot()), edited)
+            compare(pageEvents, contacts, "Full-screen ink leaked through to the document")
+            return edited
+        }
+
         function test_layout(size) {
             openChat(size.w, size.h)
             // Set presentation directly: this matrix must not save layout
@@ -139,16 +196,24 @@ Item {
             compare(edge.y + panel.height, page.height)
             verify(size.bottom ? edge.x === 0 && edge.y > 0 : edge.y === 0 && edge.x > 0,
                    "Leave the page exposed above Bottom or to the left of Side")
-            compare(inPanel(panel, "dockToggle").text, size.bottom ? "Side" : "Bottom")
-            for (const name of ["chatTitle", "providerStatus", "documentAccessSummary"]) {
+            for (const name of ["providerStatus", "historyStatusLabel", "webSummary", "documentAccessSummary"]) {
                 const label = inPanel(panel, name)
                 verify(!label.truncated && label.contentWidth <= label.width + 1 && label.contentHeight <= label.height + 1,
                        name + " does not fit")
             }
-            for (const name of ["newChat", "closeChat", "circle", "attachView", "quickActions", "resizeHandle",
-                                "typeMode", "inkMode", "readMode", "send",
+            for (const name of ["providerButton", "contextIndicator", "menuButton", "closeChat", "resizeHandle",
+                                "sharingButton", "toolsButton", "typeMode", "inkMode", "readMode", "send",
                                 "key_q", "key_p", "key_Shift", "key_Back", "key_123", "key_Enter"])
                 inPanel(panel, name)
+            openSheet("menu")
+            compare(inPanel(panel, "dockToggle").text, size.bottom ? "Side" : "Bottom")
+            inPanel(panel, "newChat")
+            tap("sheetBack")
+            openSheet("tools")
+            for (const name of ["circle", "attachView", "quickActions", "sheetBack"])
+                inPanel(panel, name)
+            tap("sheetBack")
+            compare(chat.sheet, "")
             mouseDrag(scene, 5, 10, 0, 110)
             compare(pageEvents, 2, "Exposed page should accept drawing")
             mouseWheel(scene, 4, 20, 0, 120)
@@ -174,6 +239,10 @@ Item {
             mouseDrag(pad, 10, 10, pad.width / 2, pad.height / 2)
             compare(pad.strokes.length, 1)
             verify(pad.strokes[0].length > 1 && chat.hasText && chat.hasInk && chat.canSend)
+            const original = JSON.stringify(pad.snapshot())
+            expandInk(panel, pad)
+            tap("undoInk")
+            compare(JSON.stringify(pad.snapshot()), original, "Undo must remove just the expanded stroke")
             tap("clearInk")
             compare(pad.strokes.length, 0)
             tap("readMode")
@@ -209,8 +278,7 @@ Item {
             page.width = 1696
             page.height = 954
             verify(waitForRendering(page))
-            tap("attachView")
-            compare(control("attachView").selected, true)
+            attach()
             scene.visible = false
             tap("send")
             tryVerify(() => !chat.busy && chat.errorText.length > 0)
@@ -239,7 +307,10 @@ Item {
             compare(chat.mode, "read")
             compare(chat.provider, "demo")
             verify(control("providerStatus").text.includes("Offline demo"))
-            verify(!findChild(chat, "documentAccess").visible, "Demo cannot grant saved file access")
+            openSheet("sharing")
+            verify(!chat.documentsAvailable && !findChild(chat, "documentAccess").visible,
+                   "Demo cannot grant saved file access")
+            tap("sheetBack")
             const transcript = control("transcript")
             tryVerify(() => transcript.contentHeight > 0)
             const messages = chat.messages
@@ -263,17 +334,12 @@ Item {
             const first = label.text
             scene.page++
             tryVerify(() => label.text !== first, 2000, "Page change did not reach the header")
-            const view = control("attachView")
-            tryCompare(view, "enabled", true)
-            compare(view.selected, false)
-            tap("attachView")
-            compare(view.selected, true)
+            const view = attach()
             tap("closeChat")
             tap("chatTab")
             tryCompare(chat, "checking", false)
             compare(view.selected, false, "Closing should disarm capture")
-            tap("attachView")
-            compare(view.selected, true)
+            attach()
             scene.document = {id: "0a773171-91d9-46a6-ba51-2a542cf5d2d7", visibleName: "Journal", pageCount: 6}
             tryVerify(() => label.text.includes("Journal"))
             compare(view.selected, false, "Document switch should disarm capture")
@@ -321,8 +387,10 @@ Item {
             compare(control("assistantLabel").text, "OFFLINE DEMO")
             tap("inkMode")
             tap("inkSurface")
-            tap("attachView")
+            const expanded = expandInk(control("chatPanel"), pad)
+            attach()
             sendAndCheckReply("", true, true)
+            compare(JSON.stringify(chat.messages[2].ink), expanded, "Explicit Send preserves the full ink draft")
             compare(view.selected, false, "Capture must be one shot")
             for (let i = 0; i < 5; ++i) {
                 tap("typeMode")
@@ -340,7 +408,8 @@ Item {
             const from = thread.contentY
             mouseDrag(thread, thread.width / 2, thread.height / 2, 0, from > 30 ? 120 : -120)
             tryVerify(() => Math.abs(thread.contentY - from) > 10, 1000, "Transcript should scroll")
-            tap("attachView")
+            attach()
+            openSheet("menu")
             tap("newChat")
             compare(chat.messages.length, 10, "New Chat should require confirmation")
             tap("newChat")
@@ -349,7 +418,9 @@ Item {
             compare(chat.errorText, "")
             compare(view.selected, false, "New chat should disarm capture")
             loader.rmSceneView = null
-            tryCompare(view, "enabled", false)
+            openSheet("tools")
+            tryCompare(control("attachView"), "enabled", false)
+            tap("sheetBack")
             tap("typeMode")
             tap("key_q")
             sendAndCheckReply("q", false)

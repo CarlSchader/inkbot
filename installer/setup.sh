@@ -6,7 +6,7 @@ umask 077
 export LC_ALL=C
 shopt -u nocasematch
 
-version=0.12.0
+version=0.13.0
 app_sha=@APP_SHA256@
 helper_sha=@HELPER_SHA256@
 
@@ -188,7 +188,7 @@ fi
 ssh "${common[@]}" "${master[@]}" "$host" || die 'Could not open SSH. Check USB, the host key and any other sign-in using port 47832.'
 connected=yes
 probe=$(bootstrap probe) || die 'Tablet preflight failed. Resolve the reported problem before retrying.'
-probe_re='^(armv7|arm64) (absent|0\.4\.0|0\.5\.0|0\.6\.0|0\.7\.0|0\.7\.1|0\.8\.0|0\.9\.0|0\.10\.0|0\.11\.0|0\.12\.0|manual) (absent|ready) (active|stock)$'
+probe_re='^(armv7|arm64) (absent|0\.4\.0|0\.5\.0|0\.6\.0|0\.7\.0|0\.7\.1|0\.8\.0|0\.9\.0|0\.10\.0|0\.11\.0|0\.12\.0|0\.13\.0|manual) (absent|ready) (active|stock)$'
 [[ $probe =~ $probe_re ]] || die 'Unrecognized tablet preflight reply. No install attempted.'
 IFS=' ' read -r arch app xovi ui <<< "$probe"
 say "Tablet: $arch · InkBot: $app · XOVI: $xovi · UI: $ui"
@@ -202,22 +202,22 @@ fi
 say 'In live chats with tools, Saved text, Search library and Saved images are on by default.'
 say 'The model can request excerpts from your library and images of one saved page per question without a preview.'
 say 'That can include scans or handwriting from other documents.'
-say 'Document access remembers choices across providers. Turn off Saved text before sending to block all three.'
+say 'Before sending, open Sharing → Document access and turn off Saved text to block all three. Choices persist across providers.'
 say 'Circle uses only its box. Crop image and Attach view each need separate approval every time.'
 say 'Web search is on by default in live chats with tools, even with a local model.'
 say 'InkBot can send terms the model picks from your chat or notes to DuckDuckGo.'
 say 'On OpenRouter with Web on, requiring tool support can change the route and price. InkBot does not change your selected model ID.'
-say 'To opt out before sending a question, tap Web: On → Turn off.'
+say 'To opt out of Web separately before sending, tap Sharing → Web: On → Turn off.'
 if [[ $app != "$version" ]]; then
     say 'InkBot saves separate chats on the tablet by default, including in demo.'
     say 'Text, ink, replies, activity times and page references are not encrypted.'
-    say 'New chat keeps saved chats. Turning off History deletes all chats for this document and provider profile.'
+    say 'New chat keeps saved chats. Turning off History in Chats → Settings deletes all chats for this document and provider profile.'
     say 'Back up first. Versions before 0.11.0 cannot read chats saved in the new format.'
     say 'Rolling back the app does not restore chat history. Keep the files intact and use 0.11.0 or later to read them.'
 fi
 if [[ $app == manual ]]; then
     say "The existing manual installation matches the official InkBot $version release. No files need replacing."
-    say 'Live chat can check GitHub daily; you can turn this off in Updates. Downloads and installs need approval.'
+    say 'Live chat can check GitHub daily; you can turn this off in Menu → Updates. Downloads and installs need approval.'
     confirm 'Register this installation for in-app updates and continue to provider setup?' 'No registration attempted.'
 elif [[ $app != "$version" ]]; then
     say 'Back up your tablet before proceeding. Setup plan:'
@@ -298,7 +298,8 @@ if [[ $ui == stock && $action != login ]]; then
     ui=active
 fi
 if [[ $ui == active ]]; then
-    say 'Open a notebook and tap the InkBot speech bubble near the upper right. Use Bottom or Side to move the panel.'
+    say 'Open a notebook and tap the InkBot speech bubble near the upper right. Use Menu → Bottom or Menu → Side to move the panel.'
+    say 'Ink → Expand opens the full-screen pad. Done returns to your draft without sending or writing on the page.'
 else
     say 'Left the UI in stock mode. Run with --resume to activate the panel.'
 fi

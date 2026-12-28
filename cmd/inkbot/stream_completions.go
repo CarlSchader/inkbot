@@ -150,6 +150,56 @@ func trailerFields(data []byte, allowed ...string) map[string]json.RawMessage {
 	return fields
 }
 
+func openRouterFailure(reason string) *problem {
+	return &problem{502, reason + " Not saved in InkBot. Retry may cost extra."}
+}
+
+// Only called for an already rejected, fully decoded event. Never show raw
+// provider text or diagnose a conflicting output, duplicate key or tool call.
+func openRouterFailedFinish(data []byte, finish string) *problem {
+	unknown := streamProblem(errSSE)
+	header := trailerFields(data, "id", "model", "object", "provider", "created", "system_fingerprint", "choices", "error")
+	var choices []json.RawMessage
+	if obj := header["object"]; (obj != nil && string(obj) != `"chat.completion.chunk"`) ||
+		decodeList(header["choices"], &choices, 1) != nil || len(choices) != 1 {
+		return unknown
+	}
+	choice := trailerFields(choices[0], "index", "finish_reason", "native_finish_reason", "delta")
+	delta := trailerFields(choice["delta"], "role", "content")
+	if string(choice["index"]) != "0" || delta == nil ||
+		(hasProviderError(delta["role"]) && string(delta["role"]) != `"assistant"`) ||
+		(hasProviderError(delta["content"]) && string(delta["content"]) != `""`) {
+		return unknown
+	}
+	if raw := choice["native_finish_reason"]; hasProviderError(raw) {
+		var native string
+		if json.Unmarshal(raw, &native) != nil || (!strings.EqualFold(native, finish) &&
+			!(finish == "length" && strings.EqualFold(native, "max_tokens"))) {
+			return unknown
+		}
+	}
+	if finish == "error" {
+		fields := trailerFields(header["error"], "code", "message", "metadata")
+		var code int
+		var message string
+		if json.Unmarshal(fields["code"], &code) != nil || code < 400 || code > 599 ||
+			json.Unmarshal(fields["message"], &message) != nil || strings.TrimSpace(message) == "" ||
+			(hasProviderError(fields["metadata"]) && fields["metadata"][0] != '{') {
+			return unknown
+		}
+		return openRouterFailure("OpenRouter error.")
+	}
+	if !hasProviderError(header["error"]) {
+		switch finish {
+		case "length":
+			return openRouterFailure("Reply limit hit.")
+		case "content_filter":
+			return openRouterFailure("Reply filtered.")
+		}
+	}
+	return unknown
+}
+
 // Some local Chat Completions servers ignore stream:true and send one normal
 // JSON completion. Accept it on this same request, without replaying a prompt
 // or pretending it streamed. An advertised SSE response must actually finish.
@@ -178,6 +228,9 @@ func readCompletionsStream(resp *http.Response, t *modelTurn, provider string) (
 	invalid := streamProblem(errSSE)
 	for {
 		if err := events.next(); err != nil {
+			if provider == "openrouter" && (err == io.EOF || err == io.ErrUnexpectedEOF) {
+				return "", openRouterFailure("Stream cut short.")
+			}
 			return "", streamProblem(err)
 		}
 		if !events.matches("") {
@@ -186,19 +239,26 @@ func readCompletionsStream(resp *http.Response, t *modelTurn, provider string) (
 		if events.done() {
 			break
 		}
-		if usageTrailer {
-			return "", invalid // Only [DONE] may follow either OpenRouter trailer.
-		}
 		if finish != "" && provider == "openrouter" {
-			if !openRouterTrailer(events.data, finish) {
-				return "", invalid
+			// Only [DONE] may follow either OpenRouter trailer.
+			if usageTrailer || !openRouterTrailer(events.data, finish) {
+				return "", openRouterFailure("Invalid reply ending.")
 			}
 			usageTrailer = true
 			continue
 		}
 		var chunk completionChunk
-		if json.Unmarshal(events.data, &chunk) != nil || hasProviderError(chunk.Error) ||
-			(chunk.Object != "" && chunk.Object != "chat.completion.chunk") || chunk.Choices == nil || len(chunk.Choices) > 1 {
+		if json.Unmarshal(events.data, &chunk) != nil || (chunk.Object != "" && chunk.Object != "chat.completion.chunk") ||
+			chunk.Choices == nil || len(chunk.Choices) > 1 {
+			return "", invalid
+		}
+		if provider == "openrouter" && len(chunk.Choices) == 1 && calls.count == 0 && !refusal {
+			switch reason := chunk.Choices[0].Finish; reason {
+			case "length", "content_filter", "error":
+				return "", openRouterFailedFinish(events.data, reason)
+			}
+		}
+		if hasProviderError(chunk.Error) {
 			return "", invalid
 		}
 		if len(chunk.Choices) == 0 { // optional usage-only chunk

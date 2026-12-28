@@ -13,7 +13,25 @@ Rectangle {
     readonly property int keyHeight: Math.round(em * 2.22)
     readonly property int gap: Math.max(2, Math.round(em * 0.2))
     readonly property real keyWidth: (width - 9 * gap) / 10
-    implicitHeight: field.height + 5 * gap + 4 * keyHeight
+    // Only the draft grows. The keys keep their bottom anchors and hit areas.
+    readonly property int keysHeight: 5 * gap + 4 * keyHeight
+    implicitHeight: Math.round(em * 3.25) + keysHeight
+
+    // A held key or caret tap belongs to one editor state, even if the
+    // layout, key label or draft changes back before lift. Sample the owner
+    // only at press and release; never retain draft text in a press token.
+    property var pressScope: null
+    property int contactRevision: 0
+    onVisibleChanged: ++contactRevision
+    onEnabledChanged: ++contactRevision
+    onWidthChanged: ++contactRevision
+    onHeightChanged: ++contactRevision
+    onPageChanged: ++contactRevision
+    onShiftedChanged: ++contactRevision
+    onTextChanged: ++contactRevision
+    function contactScope() {
+        return keyboard.contactRevision + ":" + (keyboard.pressScope ? keyboard.pressScope() : "")
+    }
 
     // Uppercase is one-shot. Both symbol pages return straight to letters.
     readonly property var layouts: [
@@ -30,6 +48,7 @@ Rectangle {
     ]
 
     function reset() {
+        ++contactRevision
         editor.clear()
         page = 0
         shifted = false
@@ -68,6 +87,9 @@ Rectangle {
     }
 
     function hardwareKey(event) {
+        // Explicit shortcuts (such as Send) are handled by the caller.
+        if (event.modifiers & (Qt.ControlModifier | Qt.MetaModifier))
+            return
         switch (event.key) {
         case Qt.Key_Backspace: press("Back"); break
         case Qt.Key_Delete: press("Delete"); break
@@ -86,14 +108,21 @@ Rectangle {
     Rectangle {
         id: field
         width: parent.width
-        height: Math.round(keyboard.em * 3.25)
+        height: Math.max(0, keyboard.height - keyboard.keysHeight)
         color: "white"
         border.width: Math.max(1, Math.round(keyboard.em * 0.055))
         radius: keyboard.em * 0.3
 
         Item {
-            anchors.fill: parent
-            anchors.margins: Math.round(keyboard.em * 0.25)
+            // In an expanded field show whole lines above the caret, not a
+            // sliver of the preceding line at the top of a scrolled draft.
+            readonly property int inset: Math.round(keyboard.em * 0.25)
+            readonly property real room: field.height - 2 * inset
+            readonly property real line: Math.max(1, editor.cursorRectangle.height)
+            x: inset
+            y: inset
+            width: field.width - 2 * inset
+            height: keyboard.height > keyboard.implicitHeight && room >= line ? Math.floor(room / line) * line : room
             clip: true
 
             // The in-panel keyboard is the editor. Read-only Qt input avoids
@@ -114,6 +143,7 @@ Rectangle {
                 activeFocusOnPress: false
                 selectByMouse: false
                 cursorVisible: false
+                onCursorPositionChanged: ++keyboard.contactRevision
             }
             Text {
                 objectName: "draftPlaceholder"
@@ -131,11 +161,23 @@ Rectangle {
                 width: Math.max(1, Math.round(keyboard.em * 0.07))
                 color: "black"
             }
-            TapHandler {
-                gesturePolicy: TapHandler.ReleaseWithinBounds
-                onTapped: function(point) {
-                    editor.cursorPosition = editor.positionAt(point.position.x - editor.x,
-                                                              point.position.y - editor.y)
+            // Hit-test before the read-only TextEdit, which otherwise takes
+            // the press without delivering the tap to its parent's handler.
+            Item {
+                anchors.fill: parent
+                TapHandler {
+                    gesturePolicy: TapHandler.ReleaseWithinBounds
+                    grabPermissions: PointerHandler.TakeOverForbidden
+                    property string initialScope: ""
+                    onPressedChanged: if (pressed) initialScope = keyboard.contactScope()
+                    onCanceled: initialScope = ""
+                    onTapped: function(point) {
+                        const valid = keyboard.visible && keyboard.enabled && initialScope === keyboard.contactScope()
+                        initialScope = ""
+                        if (valid)
+                            editor.cursorPosition = editor.positionAt(point.position.x - editor.x,
+                                                                      point.position.y - editor.y)
+                    }
                 }
             }
         }
@@ -168,6 +210,7 @@ Rectangle {
                             key.length === 1 && keyboard.shifted ? key.toUpperCase() : key
                         selected: key === "Shift" && keyboard.shifted
                         shaded: key.length > 1 && key !== "Space"
+                        pressScope: keyboard.contactScope
                         onClicked: keyboard.press(key)
                     }
                 }

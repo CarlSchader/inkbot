@@ -689,7 +689,7 @@ Item {
             compare(fields, {context: {title: "Notes", page: 3, pages: 12}})
             context.prepare(true, receive)
             compare(fields, null, "Never downgrade an opted-in image to metadata only")
-            verify(failure.includes("Attach view"))
+            verify(failure.includes("Tools + → Remove view"))
         }
         function test_capture_data() {
             return [{tag: "standard"}, {tag: "overhanging"}, {tag: "downscale"},
