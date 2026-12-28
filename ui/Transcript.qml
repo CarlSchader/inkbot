@@ -425,6 +425,9 @@ Item {
         bookmark = null
     }
     function reflow() {
+        // A Loader can retire this panel before the queued resize runs.
+        // Do not invoke methods on hidden delegates. Reflow when shown.
+        if (!visible) return
         // The outer stack cannot settle its rows until wrapped text and
         // credits have laid out at the new width. Do this only on resize.
         for (let i = 0; i < bubbles.count; i++) {
@@ -474,7 +477,7 @@ Item {
             Qt.callLater(thread.revealLatest)
         }
     }
-    onVisibleChanged: if (visible) Qt.callLater(revealLatest)
+    onVisibleChanged: if (visible) Qt.callLater(reflow)
 
     Column {
         anchors.centerIn: parent
