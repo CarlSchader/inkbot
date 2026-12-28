@@ -99,7 +99,7 @@ Item {
             test.parent.height = 1872
             compare(chat.sent.length, 0)
         }
-        function drag(offsets, delay, held) {
+        function drag(offsets, delay, held, lifted) {
             waitForRendering(chat, 60)
             const finger = touchEvent(list), y = Math.floor(list.height / 2)
             moved.clear()
@@ -112,6 +112,7 @@ Item {
             wait(delay)
             if (held) held()
             finger.release(0, list, 120, y + offsets[offsets.length - 1]).commit()
+            if (lifted) lifted()
             tryVerify(() => moved.count > 0 && !list.moving, 1500, "No completed flick")
         }
         function verifyLatest() {
@@ -170,6 +171,97 @@ Item {
             drag([-24, -44, -64, -88], 20)
             verifyLatest()
         }
+        // At the default Bottom height, opening Type narrows the reply lane
+        // and the Web disclosure makes it shorter. The same text rewraps.
+        function startWide(tall = false) {
+            chat = createTemporaryObject(panel, test.parent)
+            chat.bottomDocked = true
+            chat.opened = true
+            take("/health").receive({ok: true, provider: "openrouter", demo: false, session: "a".repeat(32),
+                                     history: true, historyThreads: true, documents: true, webSearch: true,
+                                     documentAccess: {text: true, library: true, images: true}})
+            const pairs = []
+            for (let i = 0; i < 9; ++i)
+                pairs.push({role: "user", text: "Question " + i}, {role: "assistant",
+                            text: "A reply long enough to take another line when the dock narrows for the keyboard."})
+            if (tall) pairs[17].text = "A long answer line.\n".repeat(43)
+            take("/v1/history", "load").receive({remember: true, thread: active, revision, messages: pairs})
+            verify(chat.mode === "read" && chat.documentsAvailable && chat.web.allowed)
+            list = findChild(chat, "transcript")
+            tryVerify(() => list.width > 1200 && list.contentHeight > 3 * list.height)
+            waitForRendering(chat, 80)
+        }
+        function test_wrappedBookmark() {
+            startWide()
+            verifyLatest()
+            mouseClick(findChild(chat, "typeMode"))
+            tryVerify(() => list.width < 700)
+            waitForRendering(chat, 80)
+            verifyLatest()
+            mouseClick(findChild(chat, "readMode"))
+            waitForRendering(chat, 80)
+            verifyLatest()
+            drag([18, 41, 69, 93, 120, 156], 20, () => wait(170))
+            const top = list.contentY, stack = list.contentItem.children[0]
+            const row = stack.children.find(b => b.modelData && b.y + b.height > top)
+            const fraction = (top - row.y) / row.height
+            mouseClick(findChild(chat, "typeMode"))
+            waitForRendering(chat, 80)
+            tryVerify(() => list.width < 700 && !list.parent.following && Math.abs(row.y + row.height * fraction - list.contentY) <= 2)
+            mouseClick(findChild(chat, "readMode"))
+            waitForRendering(chat, 80)
+            tryVerify(() => list.width > 1200 && !list.parent.following && Math.abs(list.contentY - top) <= 2)
+        }
+        function test_reflowAtLift_data() { return [{tag: "short"}, {tag: "tall", tall: true}] }
+        function test_reflowAtLift(data) {
+            startWide(!!data.tall)
+            if (data.tall) {
+                const last = list.contentItem.children[0].children.find(b => b.index === 17)
+                tryVerify(() => last.height > 3 * list.height && Math.abs(list.contentY - last.y) <= 2)
+                for (let i = 0; i < 12 && !list.atYEnd; ++i) drag([-36, -80, -120, -170], 15)
+            }
+            verifyLatest()
+            const width = list.width, height = list.height, extent = list.contentHeight
+            drag([18, 41, 69, 93, 120, 156], 20, () => wait(170))
+            verify(!list.atYEnd && !list.parent.following)
+            // The reader reached the end, but Qt may still be settling the
+            // bounds when the keyboard changes the layout under the list.
+            drag([-32, -65, -101, -145, -175, -188], 20, () => {
+                wait(210)
+                verify(list.dragging && list.atYEnd)
+            }, () => {
+                wait(40)
+                mouseClick(findChild(chat, "typeMode"))
+            })
+            tryVerify(() => list.width < width && list.height < height && list.contentHeight > extent)
+            verifyLatest()
+            if (data.tall) {
+                drag([14, 38, 60, 89], 20)
+            } else {
+                mouseMove(list, 160, 130)
+                for (let i = 0; i < 3; ++i) mouseWheel(list, 160, 130, 0, 120, Qt.NoButton, Qt.NoModifier, 30)
+            }
+            tryVerify(() => !list.moving && !list.parent.following && !list.atYEnd)
+            waitForRendering(chat, 80)
+            verify(!list.atYEnd, "A later gesture must override the previous return")
+        }
+        function test_replaceWhileMoving_data() { return [{tag: "held"}, {tag: "flick", flick: true}] }
+        function test_replaceWhileMoving(data) {
+            startWide()
+            verifyLatest()
+            const replace = () => {
+                verify(list.moving)
+                chat.messages = [{role: "user", text: "New"}, {role: "assistant", text: "Another line.\n".repeat(40)}]
+            }
+            if (data.flick) {
+                list.flick(0, 1030)
+                tryVerify(() => list.flicking)
+                replace()
+            } else drag([20, 60, 95, 140], 20, replace)
+            const row = list.contentItem.children[0].children.find(b => b.index === 1)
+            tryVerify(() => !list.moving && list.parent.following && !list.atYEnd && Math.abs(list.contentY - row.y) <= 2)
+        }
+
         function reply(stream) {
             chat.draft = "Next question"
             chat.send()
