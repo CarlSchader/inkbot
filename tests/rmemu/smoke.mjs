@@ -17,7 +17,7 @@ assert(source && evidence && options.every(x => ['--stock', '--rm-shot', '--capt
 assert(!longChat || (stock && !views && !options.includes('--capture-only')),
   'Use --stock --long-chat after the normal stock smoke only');
 const host = name => import(pathToFileURL(resolve(source, 'host', `${name}.mjs`)));
-const { Device } = await host('device');
+const { Device, record } = await host('device');
 const { play } = await host('gestures');
 const { encodePNG } = await host('png');
 mkdirSync(evidence, { recursive: true, mode: 0o700 });
@@ -31,13 +31,13 @@ function save(name) {
 // Touch and Marker coordinates always span 1620×2160. Some emulator boots
 // render a 1404×1872 UI in the top-left of that framebuffer instead.
 let scale = 1;
-function dark(x, y, w, h, before) {
+function dark(x, y, w, h, before, frame = dev.fb) {
   [x, y, w, h] = [x, y, w, h].map(n => Math.round(n * scale));
   let n = 0;
   for (let j = y; j < y + h; j++) {
     for (let i = x; i < x + w; i++) {
       const p = 4 * (j * dev.width + i);
-      if (dev.fb[p] < 120 && (!before || before[p] > 180)) n++;
+      if (frame[p] < 120 && (!before || before[p] > 180)) n++;
     }
   }
   return n;
@@ -171,6 +171,75 @@ async function writeOnPage() {
   save('07-written');
 }
 
+// A drag can move the page of replies perfectly, then snap back on release.
+// Use the pinned rmemu finger protocol so we can sample *before* the lift.
+async function checkReadScroll(dock, whileAway) {
+  const bottom = dock === 'Bottom';
+  const [x, y, distance, ms] = bottom ? [680, 1730, 230, 600] : [1050, 680, 1110, 850];
+  const [sx, top, end] = bottom ? [1590, 1632, 2051] : [1575, 450, 2020];
+  const body = bottom ? [110, 1650, 1390, 390] : [800, 510, 740, 1420];
+  const prefix = bottom ? '12-bottom' : '13-side';
+  function thumb(held = false) {
+    assert(bottom ? selected(1312, 2103) : selected(1275, 2095), `Lost ${dock} Read`);
+    let first = end, last = top, rows = 0;
+    for (let j = top; j < end; j++) {
+      if (dark(sx, j, 12, 1) < 2) continue;
+      first = Math.min(first, j);
+      last = j;
+      rows++;
+    }
+    // During contact the old trailing edge can still be on screen. Only
+    // accept a single, fully repainted thumb for all settled comparisons.
+    assert(rows >= 40 && (held || (rows < (end - top) * 0.8 && last - first + 1 <= rows + 3)),
+      `Missing or partially repainted ${dock} scrollbar`);
+    return { first, last, rows };
+  }
+  const latest = thumb();
+  assert(end - latest.last <= 8 && dark(...body) > 1000, `Expected ${dock} at the latest reply`);
+  const before = Buffer.from(dev.fb);
+  function earlier(phase) {
+    const held = phase === 'held';
+    const now = thumb(held);
+    // Require both newly drawn and erased text. A blank or a second copy
+    // of the old frame must not look like a successful scroll.
+    const text = Math.min(dark(...body, before), dark(...body, dev.fb, before));
+    const displacement = latest.first - now.first;
+    console.log(`${dock} ${phase}: thumb moved ${displacement}px, ${text} contrasting text pixels`);
+    // Healthy movement on the 1620 grid was over 40px Bottom / 500px Side.
+    assert((held || Math.abs(now.rows - latest.rows) <= 10) && displacement >= (bottom ? 12 : 80)
+      && text > 750 * scale * scale, `${dock} Read did not stay on older replies (${phase})`);
+  }
+  save(`${prefix}-latest`);
+  const steps = Math.ceil(distance / 7);
+  dev.send(record('T', 16, x, y));
+  try {
+    for (let i = 1; i <= steps; i++) {
+      await delay(Math.round(ms / steps));
+      dev.send(record('T', 16, x, y + Math.round(distance * i / steps)));
+    }
+    await delay(400);
+    earlier('held');
+    save(`${prefix}-held`);
+  } finally {
+    dev.send(record('T', 0, x, y + distance));
+  }
+  await dev.waitIdle(450, 8000, 1300);
+  await delay(1650);
+  earlier('settled');
+  save(bottom ? '12-bottom-earlier' : '13-long-read');
+  if (whileAway) {
+    await whileAway();
+    earlier('after keyboard');
+  }
+  const [y0, y1] = bottom ? [2010, 1684] : [1810, 600];
+  await gesture({ op: 'swipe', x0: x, x1: x, y0, y1, ms: 310 }, 1300);
+  await delay(1650);
+  const back = thumb();
+  assert(Math.abs(back.first - latest.first) <= 5 && end - back.last <= 8 &&
+    dark(...body, before) < 150 && dark(...body, dev.fb, before) < 150, `${dock} did not return to latest`);
+  save(`${prefix}-returned`);
+}
+
 // Start from the single stock reply. Never populate the conversation via
 // history writes: the native scroller, pen routing and keyboard must all run.
 async function checkLongChat() {
@@ -219,6 +288,7 @@ async function checkLongChat() {
       `Incomplete pen stroke above Bottom Read at ${x},${y}`);
   }
   save('12-bottom-ink');
+  await checkReadScroll('Bottom');
   await tap(924, 2103);
   await until(() => selected(924, 1678), 'Expected Bottom Type');
   await tap(259, 1497); // Side
@@ -228,21 +298,19 @@ async function checkLongChat() {
   await until(() => selected(1275, 2095), 'Expected Side Read');
   await delay(650);
   assert(dark(...thumb) > 100, 'Expected a scrollable Side transcript');
-  const read = Buffer.from(dev.fb);
-  // Drag toward older replies. Demo answers repeat: report thumb movement
-  // separately from text changes, without assuming a particular flick speed.
-  await gesture({ op: 'swipe', x0: 1050, x1: 1050, y0: 680, y1: 1790, ms: 850 }, 1300);
-  console.log(`Read drag: ${dark(...thumb, read)} new scrollbar pixels, ` +
-              `${dark(800, 510, 740, 1420, read)} new transcript pixels`);
-  save('13-long-read');
-  await showKeyboard();
-  save('14-long-keyboard');
-  assert(dark(...actions, blank) < 40 && dark(...keyGrid, blank) < 40, 'Reply visible through Side composer');
-  await type('q');
-  await delay(650);
-  assert(dark(...keyGrid, blank) < 40, 'Reply visible through Side keys after typing');
-  await tap(1525, 1998); // Backspace; never send this draft
-  await until(() => !selected(1484, 1595), 'Backspace did not clear test draft');
+  await checkReadScroll('Side', async () => {
+    await showKeyboard();
+    save('14-long-keyboard');
+    assert(dark(...actions, blank) < 40 && dark(...keyGrid, blank) < 40, 'Reply visible through Side composer');
+    await type('q');
+    await delay(650);
+    assert(dark(...keyGrid, blank) < 40, 'Reply visible through Side keys after typing');
+    await tap(1525, 1998); // Backspace; never send this draft
+    await until(() => !selected(1484, 1595), 'Backspace did not clear test draft');
+    await tap(1272, 1595);
+    await until(() => selected(1275, 2095), 'Expected Side Read after typing');
+    await delay(750);
+  });
   await tap(1508, 76);
   await until(launcher, 'Long chat did not close');
 }
