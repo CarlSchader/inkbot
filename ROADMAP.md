@@ -1,21 +1,18 @@
 # InkBot roadmap
 
-## 0.7.1 — Stable
+## Release history
 
-InkBot reopens [local chats](docs/manual.md#local-chat-history) by document and profile, renders Markdown and math, and lets you resize the sidebar. [0.7.1](docs/manual.md#release-notes) improves fast replies and reduces button flicker while writing.
+| Version | What changed |
+| --- | --- |
+| [0.9.0](https://github.com/CarlSchader/inkbot/releases/tag/v0.9.0) | [Circle and ask](docs/manual.md#circle-and-ask), [quick actions and page jumps](docs/manual.md#quick-actions-and-sources), [OpenRouter model picker and running ID](docs/providers.md#choose-an-openrouter-model), [web search](docs/manual.md#web-search) and [persistent document permissions](docs/manual.md#ask-about-saved-documents). |
+| [0.8.0](https://github.com/CarlSchader/inkbot/releases/tag/v0.8.0) | Fix for OpenRouter replies that disappeared when the stream ended with a repeated finish signal and usage data. |
+| [0.7.1](https://github.com/CarlSchader/inkbot/releases/tag/v0.7.1) | Steadier pen controls and better display of fast replies. |
+| [0.7.0](https://github.com/CarlSchader/inkbot/releases/tag/v0.7.0) | [Local chats](docs/manual.md#local-chat-history) by document and profile, Markdown and math, and a resizable sidebar. |
+| [0.6.0](https://github.com/CarlSchader/inkbot/releases/tag/v0.6.0) | User-controlled updates for eligible standalone installations. |
 
-## 0.11.0 — Unreleased preview
+**Version policy going forward:** Fixes and small changes advance the patch number (for example, 0.8.2 → 0.8.3). Only a large feature release advances the minor number and resets the patch to zero, as in 0.8.0 → 0.9.0. Earlier releases keep their original numbers.
 
-[PR #4](https://github.com/CarlSchader/inkbot/pull/4) combines these changes. The numbers track development steps, **not separate releases or downloads**.
-
-- **0.8.0** — [Circle and ask](docs/manual.md#circle-and-ask), editable quick actions, [same-document page jumps](docs/manual.md#quick-actions-and-sources) and optional [DuckDuckGo searches](docs/manual.md#web-search), on by default in live chats with tools.
-- **0.9.0** — Find a model in the [OpenRouter picker](docs/providers.md#choose-an-openrouter-model) in the browser or terminal ([#6](https://github.com/CarlSchader/inkbot/issues/6)).
-- **0.10.0** — See the running OpenRouter model ID or alias in the panel ([#7](https://github.com/CarlSchader/inkbot/issues/7)).
-- **0.11.0** — [Saved text, library search and saved images](docs/manual.md#ask-about-saved-documents) start on in eligible live chats. Opt-outs survive provider changes and restarts. Circle still requires a separate image grant for each selection.
-
-**Version policy going forward:** Each bug fix or backward-compatible feature advances the minor version once and resets the patch number to zero. Several such changes can ship together.
-
-**Still to verify on a physical Paper Pro:** live ink, streaming and **Stop**, upgrade and rollback from 0.6.0, chat restoration, formatting, resizing, selection accuracy and page jumps. Desktop previews don't establish hardware compatibility.
+**Still to verify on a physical Paper Pro:** live ink, streaming and **Stop**, upgrades and rollback from 0.6.0 through 0.8.0, restoring chats, formatted replies, resizing, selection accuracy and page jumps. Desktop previews don't establish hardware compatibility.
 
 The ideas below are tentative. No release dates or version numbers are assigned.
 

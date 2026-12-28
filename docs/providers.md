@@ -7,7 +7,7 @@ bash inkbot-setup --login        # browser wizard
 bash inkbot-setup --login --cli  # terminal picker
 ```
 
-**0.11.0 preview (unreleased): Check permissions before your first live question.** With tools enabled, [Saved text, Search library and Saved images](manual.md#ask-about-saved-documents) default on when available. The model can request excerpts from other files and images of **one saved page per question**, including scans or handwriting, without preview. Turn off **Document access → Saved text** to block all three. **Web** defaults on separately, even with a local model. DuckDuckGo may receive model-written terms based on chat or notes. Tap **Web: On → Turn off** to opt out. These choices persist across chats, providers and restarts.
+**Check permissions before your first live question in 0.9.0, even if you’re reusing saved settings.** With tools enabled, [Saved text, Search library and Saved images](manual.md#ask-about-saved-documents) default on when available. The model can request excerpts from other files and images of **one saved page per question**, including scans or handwriting, without preview. Turn off **Document access → Saved text** to block all three. **Web** defaults on separately, even with a local model. DuckDuckGo may receive model-written terms based on chat or notes. Tap **Web: On → Turn off** to opt out. These choices persist across chats, providers and restarts.
 
 **Local history is on by default** on supported tablets, including demo. InkBot saves recent chat text, pen prompts and replies per document and profile, without encryption. Use **History → Turn off & delete** to stop saving the current chat. Live questions include up to five recent exchanges, including previous ink, even with saving off. [What is saved and how to clear it](manual.md#local-chat-history)
 
@@ -36,7 +36,7 @@ Even with a local model, an eligible standalone install can contact GitHub for [
 
 ## Choose an OpenRouter model
 
-**Stable 0.7.1:** Enter the exact model ID, usually `vendor/model`. **In the unreleased 0.11.0 preview**, the setup wizard adds a searchable picker. Choose **OpenRouter** to start a new profile. If you already have one, **Use saved OpenRouter** skips the picker; **Replace saved settings** opens it.
+Choose **OpenRouter** in the setup wizard. For a new profile, search the list or enter the exact model ID, usually `vendor/model`. If you already have a profile, **Use saved OpenRouter** skips the picker; **Replace saved settings** opens it.
 
 - **Browser:** On **Choose an OpenRouter model**, type part of the vendor, model name or ID. Tap a result or use ↑/↓ and Enter. **Enter ID manually** works without JavaScript or if the catalog is unavailable.
 - **Terminal:** Choose `4` in `setup --cli`, or use `./inkbot.sh configure openrouter`. Type to filter, then press ↑/↓ and Enter to select. Press Tab to enter an exact ID instead. If the catalog is unavailable, enter the ID at the prompt. Esc or Ctrl+C cancels the picker without saving.
@@ -44,11 +44,11 @@ Even with a local model, an eligible standalone install can contact GitHub for [
 
 The tablet fetches OpenRouter’s [public catalog](https://openrouter.ai/api/v1/models) over HTTPS when choosing a new model. That request includes no API key, filter text, chats or notes. InkBot matches locally and never picks a substitute if the list is unavailable or nothing matches. Manual entry works offline; live questions still need a connection.
 
-**Check what’s running in the preview:** Reopen InkBot and tap the abbreviated ID or **Model** in the OpenRouter row for the full ID, even if tools are off. Tap **Back** to return. It shows the running bridge’s configured ID or alias (for example, `openrouter/auto`), not a later edit on disk or the downstream model chosen by an alias. This display makes no catalog request. InkBot omits values that look like secrets. Never put an API key in the model field.
+**Check what’s running:** Reopen InkBot and tap the abbreviated ID or **Model** in the OpenRouter row for the full ID, even if tools are off. Tap **Back** to return. It shows the running bridge’s configured ID or alias (for example, `openrouter/auto`), not a later edit on disk or the downstream model chosen by an alias. This display makes no catalog request. InkBot omits values that look like secrets. Never put an API key in the model field.
 
 ## Web search and document access
 
-**0.11.0 preview only.** With **Web: On**, the model can ask InkBot to search DuckDuckGo up to twice per question. InkBot sends the search terms, not your provider key or attachments. It returns short results to the model. Each tool round can add a billable model request. If a search fails, the panel says **Web search unavailable**; the model may still answer without web results.
+With **Web: On**, the model can ask InkBot to search DuckDuckGo up to twice per question. InkBot sends the search terms, not your provider key or attachments. It returns short results to the model without opening result pages. Each tool round can add a billable model request. **Web search unavailable** means a search failed or was blocked, for example by a DuckDuckGo challenge. **No web results** means no matches. The model may still answer without web results.
 
 **Document access** is independent of Web. To keep reads in the open document, turn **Search library** off. For ordinary text-only reads, turn **Saved images** off. **Saved text: Off** pauses both without forgetting their settings. A [Circle selection](manual.md#circle-and-ask) permits only the outlined box: never a library search, and no image unless you enable **Crop image** for that question. **Attach view** also needs a separate choice. Turning Web off does **not** prevent your selected provider from receiving the question, chat context or permitted excerpts.
 
@@ -66,14 +66,58 @@ cd /home/root/inkbot
 
 For OpenRouter or your own server, replace `openai` in **both** commands with `openrouter` or `custom`.
 
-1. Enter a model ID available to that account or server. For OpenRouter in the preview, [pick a model or enter its ID](#choose-an-openrouter-model). Choose image input for handwriting and page images.
+1. Enter a model ID available to that account or server. For OpenRouter, [pick a model or enter its ID](#choose-an-openrouter-model). Choose image input for handwriting and page images.
 2. Answer **yes** for document tools and web search only if the model and endpoint support function calling. **Yes** respects the tablet’s Document access and Web settings. **No** disables both tools for this profile. This doesn't turn off local history, ordinary page details, the ink pad or attachments you send yourself.
 3. For `custom`, enter the [API base URL](#connect-to-your-own-server) and review any HTTP warning.
 4. Paste the **selected provider's own API key only at the hidden prompt**. Wait for that prompt; don't paste multiple answers at once. For `custom`, press Enter for no authentication or use a dedicated key issued by that server. Never enter a ChatGPT token or a key for a different server. Don't put keys in URLs, command arguments, chat, shell history or bug reports.
 
-`configure` replaces just that saved profile. It **does not change the running bridge** or call a model. Only the preview’s OpenRouter picker requests a public model list. Ctrl+C cancels. `start` checks the local settings before switching, but only a successful reply confirms network access, credentials and model support. After switching, reopen InkBot, check the provider and History labels and test with non-sensitive text. No XOVI restart is needed just to change providers.
+`configure` replaces just that saved profile. It **does not change the running bridge** or call a model. Only the OpenRouter picker requests a public model list. Ctrl+C cancels. `start` checks the local settings before switching, but only a successful reply confirms network access, credentials and model support. After switching, reopen InkBot, check the provider and History labels and test with non-sensitive text. No XOVI restart is needed just to change providers.
 
 Run `start` again after edits or a reboot; you don't need to re-enter the key. `start demo` switches back to offline mode. If a check fails, the previous mode may still be running. Use `/home/root/inkbot/inkbot.sh stop` to stop it.
+
+## Switch from ChatGPT to OpenRouter
+
+You don’t need to reinstall InkBot or sign out of ChatGPT. Each profile keeps its own [chat history](manual.md#local-chat-history). **OpenRouter bills separately** from your ChatGPT plan and may route requests to other providers.
+
+Copy any draft, close the InkBot panel and connect the unlocked tablet to your computer with a USB data cable.
+
+**Standalone shortcut:** On your **computer**, run `bash inkbot-setup --login` from the folder with the installer matching your InkBot version. Choose **OpenRouter** in the browser and use saved settings or set up a profile. Enter your API key only in the masked key field. Finish in the terminal and [check the switch](#check-the-switch). For a terminal-only switch, follow the USB steps below.
+
+### Find the SSH password
+
+On the tablet, open **Menu → Settings → Help → Copyright and licenses → GPLv3 Compliance**. If **Help** isn’t in the sidebar, try **Settings → General → Help → About → Copyrights and licenses → GPLv3 Compliance** ([reMarkable Support](https://support.remarkable.com/articles/Knowledge/Developer-mode)). Use the tablet’s unique SSH password, not your reMarkable account password or lock PIN.
+
+### Use SSH over USB
+
+1. On your **computer**, open a private terminal and run (no Wi-Fi SSH needed):
+
+   ```sh
+   ssh root@10.11.99.1
+   ```
+
+2. Verify the tablet’s host key fingerprint before typing `yes` if prompted. Stop if the key changed unexpectedly. Enter the [tablet’s SSH password](#find-the-ssh-password) **only at the SSH password prompt**, then press Enter. Nothing appears as you type.
+
+3. The same terminal now runs commands **on the tablet**. Start the wizard:
+
+   ```sh
+   /home/root/inkbot/inkbot.sh setup --cli
+   ```
+
+4. Enter `4` for **OpenRouter**. If offered, choose `1` to use saved settings (skip to step 6) or `2` to replace them.
+
+5. For new or replacement settings, wait for each prompt:
+   - [Pick an OpenRouter model](#choose-an-openrouter-model) or press Tab to enter the [model ID](https://openrouter.ai/models) (`vendor/model`) manually. Choose a model with image input for **Ink**. In 0.7.1 and 0.8.0, enter the ID directly at `Model ID:`.
+   - At `Allow document tools and web search for this profile?`, enter `n` to disable both. Choose `y` only if your model supports tool calling and you want those tools. Review [what they can share by default](#web-search-and-document-access). In 0.7.1 and 0.8.0 the prompt is `Enable document tools for a tool-capable model? [Y/n]`.
+   - Paste your [OpenRouter API key](https://openrouter.ai/settings/keys) only at `Provider API key (hidden):`, never in a command.
+   - Check the model ID, then enter `y` to save the profile on the tablet and use it now.
+
+6. When the wizard prints `openrouter`, type `exit` and press Enter to return to your computer.
+
+### Check the switch
+
+Reopen InkBot and check that the provider label shows **OpenRouter**. Tap **Model** if available to check the full ID. If InkBot reports a changed connection, [reset the stale panel](manual.md#choose-a-provider). Review **Document access**, **Web** and **History**, then try a non-sensitive question in a test notebook to confirm model access.
+
+**To switch back**, [connect over USB](#use-ssh-over-usb) and run `/home/root/inkbot/inkbot.sh start chatgpt` in the **tablet shell** instead of the wizard. Type `exit` and reopen InkBot. This reuses your saved ChatGPT sign-in; a [new sign-in](manual.md#use-your-chatgpt-plan) requires a browser.
 
 ## Connect to your own server
 
@@ -85,7 +129,7 @@ Run `start` again after edits or a reboot; you don't need to re-enter the key. `
 - **HTTP is unencrypted.** An observer on the network path can read or change notebook data, conversation history, responses and any server key. The SSH session used to configure InkBot does **not** protect a separate HTTP connection. Only use HTTP on a trusted, protected route. You must check **Allow unencrypted HTTP** in the browser or type `YES` at the terminal prompt to opt in.
 - HTTP requires a numeric loopback, private LAN, IPv6 unique-local or Tailscale-range address. Examples: `http://192.168.1.25:11434/v1`, `http://100.64.0.5:1234/v1`, `http://[::1]:8080/v1`. Loopback means the **tablet**, not your computer. An address in `100.64.0.0/10` alone does not establish a Tailscale connection. HTTP hostnames and public IPs are refused. Don't expose a local model server to the internet.
 
-A custom server need not be local and can log or forward data. As with other live modes, messages can include recent history, ink and available title, page and position. When enabled, document tools can share the logical notebook path and return excerpts on demand. On stable 0.7.1, library search and saved images need separate permission per question. In the 0.11.0 preview, both start on and follow your saved preferences. Tool rounds can cause multiple billable model requests. Review [what leaves the tablet](manual.md#using-the-panel-and-what-leaves-the-tablet) before using sensitive material.
+A custom server need not be local and can log or forward data. As with other live modes, messages can include recent history, ink and available title, page and position. When enabled, document tools can share the logical notebook path and return excerpts on demand. Unlike 0.7.1 and 0.8.0, **Search library** and **Saved images** now start on when available and follow your saved preferences. Set `tools` to `false` to disable both document tools and web search for this profile. Tool rounds can cause multiple billable model requests. Review [what leaves the tablet](manual.md#using-the-panel-and-what-leaves-the-tablet) before using sensitive material.
 
 ## Private files and offline validation
 
@@ -123,4 +167,4 @@ Use one JSON object, at most 16 KiB, with unique, case-sensitive fields:
 
 To validate without starting the bridge or contacting a provider, run e.g. `/home/root/inkbot/inkbot -provider custom -check-profile`. Success is silent. The equivalent standalone setup and run flags are `-provider custom -configure` and `-provider custom`.
 
-**Removal:** `stop`, manual uninstall and normal Vellum removal preserve profiles and local chat history. To forget just one API profile, stop the bridge and remove its JSON file. This does **not** delete its chats. Clear them in the panel first or [erase all histories](manual.md#stop-roll-back-or-uninstall) before uninstalling. `vellum purge inkbot` also removes recognized local chats, private profiles, the Claude key and local ChatGPT settings. In the 0.11.0 preview, ordinary removal and upgrades preserve Web and Document access preferences. An explicit Vellum purge clears recognized preferences; missing settings default back to **On** after reinstalling. Deleting a local file doesn't revoke a key or plan grant. Revoke unused API keys with their issuers and use `inkbot.sh logout` for ChatGPT before uninstalling.
+**Removal:** `stop`, manual uninstall and normal Vellum removal preserve profiles and local chat history. To forget just one API profile, stop the bridge and remove its JSON file. This does **not** delete its chats. Clear them in the panel first or [erase all histories](manual.md#stop-roll-back-or-uninstall) before uninstalling. `vellum purge inkbot` also removes recognized local chats, private profiles, the Claude key and local ChatGPT settings. Ordinary removal and upgrades preserve Web and Document access preferences. An explicit Vellum purge clears recognized preferences; missing settings default back to **On** after reinstalling. Deleting a local file doesn't revoke a key or plan grant. Revoke unused API keys with their issuers and use `inkbot.sh logout` for ChatGPT before uninstalling.

@@ -10,11 +10,11 @@ Type or handwrite a question about a notebook, PDF or EPUB. Read the AI’s repl
 
 **Chat history is on by default** on supported tablets, including demo. InkBot saves recent text, pen prompts and replies locally per document and profile, without encryption. Choose **History → Turn off & delete** to opt out for that chat. Live questions include up to five recent exchanges, even with saving off. [How history works][history]
 
-**[0.11.0 preview](docs/manual.md#release-notes) · unreleased.** Circle a passage or [pick and check your OpenRouter model](docs/providers.md#choose-an-openrouter-model). In live chats with tools, **Saved text, Search library, Saved images and Web are on by default**. Models can request excerpts from other files and images of one saved page per question. Even local models can send DuckDuckGo queries based on your notes. Opt out under **Document access** and **Web** before sending.
+**Before sending in [0.9.0](docs/manual.md#release-notes):** In live chats with tools, **Saved text, Search library, Saved images and Web default on** when available. The model can request excerpts from other files and images of one saved page per question, including scans or handwriting, without preview. Turn off **Document access → Saved text** to block all three saved-document options. Even local models can send DuckDuckGo queries based on chat or notes. Choose **Web: On → Turn off** separately. Both choices persist.
 
 ## Quick install from macOS or Linux
 
-The installer below is for **stable 0.7.1**. Already using standalone 0.6.0 or 0.7.0? [Update from the panel][updates] if eligible.
+Already using standalone 0.6.0, 0.7.0, 0.7.1 or 0.8.0? [Update from the panel][updates] if eligible.
 For a new install, an upgrade from 0.4.0 or 0.5.0, or an unregistered official build, use the steps below. No Vellum or build tools needed. Setup offers XOVI if missing.
 
 1. **Back up first.** Enabling Developer Mode on a Paper Pro, Move or Pure **factory-resets it and erases local data**.
@@ -26,11 +26,12 @@ For a new install, an upgrade from 0.4.0 or 0.5.0, or an unregistered official b
 
    ```sh
    curl -qfsSL --proto '=https' --proto-redir '=https' \
-     https://github.com/CarlSchader/inkbot/releases/download/v0.7.1/inkbot-setup \
+     https://github.com/CarlSchader/inkbot/releases/download/v0.9.0/inkbot-setup \
      -o inkbot-setup && bash inkbot-setup
    ```
 
-3. Verify the SSH host key. Save and close documents before approving the plan and UI restarts.
+3. Verify the SSH host key. If asked, enter the [tablet’s SSH password](docs/providers.md#find-the-ssh-password) only at the SSH password prompt.
+   Save and close documents before approving the plan and UI restarts.
    In your browser, choose **Use offline demo** or [connect][provider] your ChatGPT plan, Claude API, OpenAI API, OpenRouter or a compatible server.
    Approve activation in the terminal, open a document and tap **InkBot**.
 
@@ -39,14 +40,15 @@ For a new install, an upgrade from 0.4.0 or 0.5.0, or an unregistered official b
 With a live provider, try “How can I make this a fair test?” Tap **Type** or **Ink**, then **Send**.
 Keep writing on the page while the reply streams, or tap **Stop**. Drag the sidebar’s left edge to resize it; double-tap the divider to reset.
 
-**On stable 0.7.1**, saved text from the open document is available on request by default.
-**Search library** and **Saved images** need separate permission for each question.
+[Circle a passage](docs/manual.md#circle-and-ask) to limit saved reads to the outlined box. **Crop image** needs separate permission each time. **Quick actions** add editable prompts. Tap **Go →** beside a supported source to jump to its page.
 Switching documents switches chats and discards unsent drafts. [What gets shared?][privacy]
 
 With the installer matching your InkBot version:
 
 - `bash inkbot-setup --login` — change provider or account. New ChatGPT sign-ins require a browser.
 - `bash inkbot-setup --resume` — after reboot, restart with your previous choice.
+
+[Switch from ChatGPT to OpenRouter](docs/providers.md#switch-from-chatgpt-to-openrouter) without reinstalling, or [pick and check the running model](docs/providers.md#choose-an-openrouter-model).
 
 [Setup and upgrades][setup] · [Troubleshooting][help] · [Uninstall][remove] · [Desktop preview][preview] · [Roadmap](ROADMAP.md)
 

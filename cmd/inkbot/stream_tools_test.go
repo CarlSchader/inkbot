@@ -35,7 +35,7 @@ func streamToolRound(provider string) (string, string) {
 			responsesData(`{"choices":[{"delta":{"tool_calls":[{"index":0,"id":"one","type":"function","function":{"name":"read_","arguments":"{\"ref\":\"cur"}}]}}]}`) +
 			responsesData(`{"choices":[{"delta":{"tool_calls":[{"index":1,"id":"two","type":"function","function":{"name":"search_documents","arguments":"{\"query\":\"pri"}}]}}]}`) +
 			responsesData(`{"choices":[{"delta":{"tool_calls":[{"index":1,"function":{"arguments":"vate α\"}"}},{"index":0,"function":{"name":"document","arguments":"rent\",\"page\":0}"}}]}}]}`) +
-			responsesData(`{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}`), completionDone
+			responsesData(`{"choices":[{"delta":{},"finish_reason":"tool_calls"}]}`), completionUsage(provider, "tool_calls") + completionDone
 	}
 }
 
@@ -90,8 +90,94 @@ func TestStreamToolFollowup(t *testing.T) {
 	}
 }
 
+// The same trailer must be safe both after visible text and after a completed
+// call batch. Exercise the upstream client too: a rejected trailer must not
+// perform a read, send another request, or produce a committable reply.
+func TestStreamOpenRouterTrailers(t *testing.T) {
+	for _, finish := range []string{"stop", "tool_calls"} {
+		first, _ := streamToolRound("openrouter")
+		if finish == "stop" {
+			first = responsesData(`{"choices":[{"delta":{"content":"Interim."}}]}`) + completionStop
+		}
+		usage := completionUsage("openrouter", finish)
+		empty := responsesData(`{"choices":[],"usage":{"total_tokens":12}}`)
+		const metadata = `"providerMetadata":{"trace":"opaque"},"extra_field":true,`
+		change := func(from, to string) string { return strings.Replace(usage, from, to, 1) }
+		const delta = `"delta":{"role":"assistant","content":""}`
+		for _, tc := range []struct {
+			name, trailer string
+			valid         bool
+		}{
+			{"no trailer", "", true},
+			{"empty choices", empty, true},
+			{"empty choices with extensions", responsesData(`{` + metadata + `"choices":[],"usage":{}}`), true},
+			{"repeated finish with extensions", change(`"choices":`, metadata+`"choices":`), true},
+			{"empty choices with late content", responsesData(`{"content":"private","choices":[],"usage":{}}`), false},
+			{"empty choices with masked error", responsesData(`{"error":{},"error":null,"choices":[],"usage":{}}`), false},
+			{"empty delta", change(delta, `"delta":{}`), true},
+			{"metadata", change(delta, `"native_finish_reason":"end_turn","logprobs":null,"delta":{"content":null,"reasoning":null,"tool_calls":[]}`), true},
+			{"provider metadata", change(`"object":`, `"model":"test","id":"abc","created":12,"provider":"Test","error":null,"system_fingerprint":null,"object":`), true},
+			{"malformed JSON", change(`"object":`, `"object"`), false},
+			{"wrong object", change(`chat.completion.chunk`, `chat.completion`), false},
+			{"non-object usage", change(`{"total_tokens":12}`, `[]`), false},
+			{"missing index", change(`"index":0,`, ``), false},
+			{"null index", change(`"index":0`, `"index":null`), false},
+			{"wrong index", change(`"index":0`, `"index":1`), false},
+			{"missing delta", change(delta+`,`, ``), false},
+			{"null delta", change(delta, `"delta":null`), false},
+			{"message error", change(delta, `"message":{"error":{"message":"private"}}`), false},
+			{"competing message", change(delta, `"message":{"content":"private"},"delta":{}`), false},
+			{"choice content", change(delta, `"content":"private","delta":{}`), false},
+			{"choice legacy call", change(delta, `"function_call":{},"delta":{}`), false},
+			{"choice late tool", change(delta, `"tool_calls":[{"index":0}],"delta":{}`), false},
+			{"delta late tool", change(delta, `"delta":{"tool_calls":[{"index":0}]}`), false},
+			{"delta legacy call", change(delta, `"delta":{"function_call":{}}`), false},
+			{"delta late reasoning", change(delta, `"delta":{"reasoning":"private"}`), false},
+			{"chunk message", change(`"choices":`, `"message":{"tool_calls":[{}]},"choices":`), false},
+			{"duplicate choices", change(`"choices":`, `"choices":[],"choices":`), false},
+			{"duplicate usage", change(`"usage":`, `"usage":null,"usage":`), false},
+			{"duplicate index", change(`"index":`, `"index":1,"index":`), false},
+			{"case alias", change(`"index":`, `"INDEX":null,"index":`), false},
+			{"duplicate finish", change(`"finish_reason":`, `"finish_reason":"error","finish_reason":`), false},
+			{"duplicate delta", change(delta, `"delta":{"content":"private"},`+delta), false},
+			{"duplicate content", change(`"content":`, `"content":"private","content":`), false},
+			{"chunk error then null", change(`"choices":`, `"error":{},"error":null,"choices":`), false},
+			{"choice error then null", change(delta, `"error":{},"\u0065rror":null,`+delta), false},
+			{"delta error then null", change(`"content":`, `"error":{},"Error":null,"content":`), false},
+			{"empty then repeated", empty + usage, false},
+			{"repeated then empty", usage + empty, false},
+		} {
+			t.Run(finish+"/"+tc.name, func(t *testing.T) {
+				requests, calls := 0, 0
+				b := streamBridge(t, "openrouter", func(*http.Request) (*http.Response, error) {
+					requests++
+					if requests == 1 {
+						return testPlanResponse(200, first+tc.trailer+completionDone), nil
+					}
+					start, end := visibleStream("openrouter")
+					return testPlanResponse(200, start+end), nil
+				})
+				grant := toolGrant{invoke: func(context.Context, string, json.RawMessage) []block {
+					calls++
+					return []block{{Type: "text", Text: "private result"}}
+				}}
+				turn := modelTurn{messages: toolMessages(), grant: grant, stream: func(streamEvent) bool { return true }}
+				text, issue := turn.run(context.Background(), b.completions.step)
+				if !tc.valid {
+					if issue == nil || issue.status != 502 || text != "" || calls != 0 || requests != 1 || len(turn.pending.calls) != 0 {
+						t.Fatalf("ambiguous trailer: reply=%t, %d tool calls, %d requests", text != "", calls, requests)
+					}
+				} else if issue != nil || (finish == "stop" && (text != "Interim." || requests != 1 || calls != 0)) ||
+					(finish == "tool_calls" && (text != "Café 🌙\nDone." || requests != 2 || calls != 2)) {
+					t.Fatal("lost or duplicated a valid completion")
+				}
+			})
+		}
+	}
+}
+
 func TestStreamNoPrematureTools(t *testing.T) {
-	for _, provider := range []string{"anthropic", "chatgpt", "custom"} {
+	for _, provider := range []string{"anthropic", "chatgpt", "openrouter", "custom"} {
 		first, terminal := streamToolRound(provider)
 		cases := map[string]string{
 			"truncated":      first,
@@ -100,7 +186,11 @@ func TestStreamNoPrematureTools(t *testing.T) {
 			"duplicate_id":   strings.Replace(first, `"two"`, `"one"`, 1) + terminal,
 			"oversized_args": strings.Replace(first, "query", strings.Repeat("x", 2048), 1) + terminal,
 		}
-		if provider == "custom" {
+		if provider == "openrouter" {
+			cases["usage_without_done"] = first + completionUsage(provider, "tool_calls")
+			cases["changed_finish"] = first + completionUsage(provider, "stop") + completionDone
+			cases["late_call"] = first + strings.Replace(terminal, `"content":""`, `"tool_calls":[{"index":0}]`, 1)
+		} else if provider == "custom" {
 			cases["wrong_finish"] = strings.Replace(first, `"finish_reason":"tool_calls"`, `"finish_reason":"stop"`, 1) + terminal
 			cases["missing_index"] = strings.Replace(first, `"index":0,`, ``, 1) + terminal
 			cases["changed_id"] = strings.Replace(first, `"index":1,"function"`, `"index":1,"id":"other","function"`, 1) + terminal
@@ -131,7 +221,7 @@ func TestStreamNoPrematureTools(t *testing.T) {
 					case "chatgpt":
 						return readResponsesStream(strings.NewReader(input), turn)
 					default:
-						return readCompletionsStream(testPlanResponse(200, input), turn, true)
+						return readCompletionsStream(testPlanResponse(200, input), turn, provider)
 					}
 				})
 				if text != "" || issue == nil || strings.Contains(issue.message, "private") {

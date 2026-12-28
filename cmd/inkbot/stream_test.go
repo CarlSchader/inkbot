@@ -64,6 +64,14 @@ const (
 	completionDone = "data: [DONE]\n\n"
 )
 
+// OpenRouter can repeat the finished choice in its final usage report.
+func completionUsage(provider, finish string) string {
+	if provider == "openrouter" {
+		return responsesData(`{"object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","content":""},"finish_reason":"` + finish + `"}],"usage":{"total_tokens":12}}`)
+	}
+	return responsesData(`{"choices":[],"usage":{}}`)
+}
+
 func visibleStream(provider string) (string, string) {
 	switch provider {
 	case "anthropic":
@@ -83,7 +91,7 @@ func visibleStream(provider string) (string, string) {
 	default:
 		return ": processing\r\n\r\n" + responsesData(`{"choices":[{"delta":{"role":"assistant","reasoning":"private","reasoning_content":"private","content":null}}]}`) +
 				responsesData(`{"choices":[{"index":0,"delta":{"content":"Café 🌙\n"}}]}`),
-			responsesData(`{"choices":[{"delta":{"content":"Done."}}]}`) + completionStop + responsesData(`{"choices":[],"usage":{}}`) + completionDone
+			responsesData(`{"choices":[{"delta":{"content":"Done."}}]}`) + completionStop + completionUsage(provider, "stop") + completionDone
 	}
 }
 
@@ -169,6 +177,7 @@ func TestStreamBeforeCompletionAndStop(t *testing.T) {
 }
 
 func TestStreamLateFailureAndPrivacy(t *testing.T) {
+	usage := completionUsage("openrouter", "stop")
 	for _, tc := range []struct {
 		provider, name, tail string
 		status               int
@@ -180,6 +189,16 @@ func TestStreamLateFailureAndPrivacy(t *testing.T) {
 		{"anthropic", "refusal", responsesData(`{"type":"content_block_stop","index":1}`) + strings.Replace(claudeEnd, "end_turn", "refusal", 1), 502},
 		{"openai", "filter", responsesData(`{"choices":[{"finish_reason":"content_filter","delta":{"content":"private"}}]}`) + completionDone, 502},
 		{"openrouter", "error after finish", completionStop + responsesData(`{"error":{"message":"private"},"choices":[]}`) + completionDone, 502},
+		{"openrouter", "error after usage", completionStop + usage + responsesData(`{"error":{"message":"private"}}`) + completionDone, 502},
+		{"openrouter", "no done after usage", completionStop + usage, 502},
+		{"openrouter", "duplicate usage", completionStop + usage + usage + completionDone, 502},
+		{"openrouter", "duplicate finish without usage", completionStop + completionStop + completionDone, 502},
+		{"openrouter", "null usage", completionStop + strings.Replace(usage, `{"total_tokens":12}`, `null`, 1) + completionDone, 502},
+		{"openrouter", "content in usage", completionStop + strings.Replace(usage, `"content":""`, `"content":"private"`, 1) + completionDone, 502},
+		{"openrouter", "refusal in usage", completionStop + strings.Replace(usage, `"content":""`, `"refusal":"private"`, 1) + completionDone, 502},
+		{"openrouter", "error in usage", completionStop + strings.Replace(usage, `"content":""`, `"error":{"message":"private"}`, 1) + completionDone, 502},
+		{"openai", "duplicate finish with usage", completionStop + usage + completionDone, 502},
+		{"custom", "duplicate finish with usage", completionStop + usage + completionDone, 502},
 		{"openrouter", "choice error", responsesData(`{"choices":[{"error":{"message":"private"},"delta":{"content":"private"}}]}`), 502},
 		{"custom", "delta error", responsesData(`{"choices":[{"delta":{"content":"private","error":{"message":"private"}}}]}`), 502},
 		{"custom", "truncated", completionStop, 502},

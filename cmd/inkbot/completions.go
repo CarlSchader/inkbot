@@ -119,7 +119,7 @@ func (c *completionsClient) step(ctx context.Context, t *modelTurn) (string, *pr
 		return "", completionsProblem(resp.StatusCode)
 	}
 	if stream {
-		return readCompletionsStream(resp, t, c.profile.Provider == "custom")
+		return readCompletionsStream(resp, t, c.profile.Provider)
 	}
 	return readCompletionsJSON(resp.Body, t)
 }
