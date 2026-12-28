@@ -208,6 +208,7 @@ func (m *updateManager) action(b *bridge, fields map[string]string) (updateStatu
 		if b.active.Load() != nil {
 			return updateStatus{}, busy
 		}
+		b.reviews.invalidate()
 		m.install(b.provider())
 	}
 	return m.snapshot(b.demo), nil

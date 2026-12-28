@@ -55,6 +55,10 @@ Item {
     property bool showUsage: false
     property bool documentsAvailable: false
     property bool documentActions: false
+    property bool contextSupported: false
+    readonly property bool contextAvailable: documentsAvailable && contextSupported
+    // Failed reviewed turns must never retry as ordinary, wider questions.
+    property bool reviewOnly: false
     // This lock belongs to the draft, not the page. A stale box or a failed
     // turn must never turn Retry into a wider, ordinary document request.
     property bool needsSelection: false
@@ -82,7 +86,7 @@ Item {
     readonly property bool busy: preparing || request !== null || cancelRequest !== null || updates.installing
                                  || history.pending || web.pending || access.saving
     readonly property bool reviewingView: opened && preparing && !!pageContext.viewPreview
-    readonly property bool composing: !reviewingView && !access.editing && !access.choosing && !updates.editing
+    readonly property bool composing: !reviewingView && !reviewSheet.active && !access.editing && !access.choosing && !updates.editing
                                       && !history.editing && !web.editing && !showModel && !sheet
     // Reserve at most two drafts. If a failed turn is already parked, the
     // next submission can still be stopped without overwriting either draft.
@@ -102,6 +106,19 @@ Item {
     readonly property bool sendAvailable: actionsAvailable && composing && selectionReady && !tooLong && (hasText || hasInk)
     readonly property bool penDown: ink.writing || pageContext.selectionContact
     readonly property bool canSend: sendAvailable && !penDown
+    readonly property bool contextEligible: opened && !changed && !staleDocument && !inkSheet.visible && contextAvailable
+        && access.persistent && access.useText && !attachView && selectionReady && !penDown && !tooLong && (hasText || hasInk)
+    readonly property bool contextReady: actionsAvailable && contextEligible
+    // A locked draft can always return to Leave review while idle, even if
+    // it no longer qualifies for Preview. This does not grant a send.
+    readonly property bool contextAccessible: actionsAvailable && !pageContext.selecting && (reviewOnly || contextEligible)
+    readonly property string contextHint: reviewOnly && bridgeState === "offline" ? "Reopen InkBot to review again" :
+        !contextAvailable || !access.persistent ? "Review unavailable for this chat" :
+        !access.useText ? "Check Saved text in Sharing" :
+        attachView ? "Remove the attached view first" :
+        !selectionReady ? "Redraw or clear the selection in Tools" :
+        tooLong ? "Shorten your message to 4,096 UTF-8 bytes" :
+        !hasText && !hasInk ? "Write a question first" : ""
 
     // Pen contact locks input, not appearance. Keep real disabled states
     // (including a disabled parent) visible without repainting every stroke.
@@ -199,6 +216,8 @@ Item {
         if (pageContext.selecting)
             return (bottomDocked ? "Circle above. " : "Circle on the left. ") +
                    "The entire box counts, including the corners. Tap Cancel to stop."
+        if (reviewOnly)
+            return "Review only. No earlier messages, Web or other document tools."
         const notes = []
         const composingDraft = mode !== "read" || hasText || hasInk || attachView || needsSelection
         if (attachView)
@@ -216,8 +235,9 @@ Item {
             else if (access.library)
                 notes.push("The AI can request excerpts from other saved files.")
         }
-        if (web.available && web.unconfirmed) notes.push(web.warning)
+        if (web.available && web.warning) notes.push(web.warning)
         else if (composingDraft && web.allowed) notes.push(web.disclosure)
+        else if (composingDraft && web.needsChoice) notes.push("Web is off until you choose Exa.")
         return notes.join(" ")
     }
 
@@ -245,6 +265,7 @@ Item {
     }
 
     function resetAccess() {
+        dismissContext()
         if (needsSelection)
             attachView = false
         access.resetGrants()
@@ -285,7 +306,7 @@ Item {
             return
         resetAccess()
         needsSelection = false
-        actionNote = "Selection cleared. Normal document settings apply."
+        actionNote = reviewOnly ? "Box cleared. Review is still required." : "Selection cleared. Normal document settings apply."
     }
 
     readonly property string actionSubject: needsSelection ? "the selection" : hasText ? "this text" :
@@ -318,6 +339,7 @@ Item {
         confirmClear = false
         pageContext.cancel()
         messages = []
+        reviewOnly = false
         otherDraft = null
         if (!changed)
             errorText = ""
@@ -586,9 +608,10 @@ Item {
             xhr.setRequestHeader("X-InkBot-History", "1")
             xhr.setRequestHeader("X-InkBot-Threads", "1")
             xhr.setRequestHeader("X-InkBot-Actions", "1")
+            xhr.setRequestHeader("X-InkBot-Context", "1")
             xhr.setRequestHeader("X-InkBot-Access", "1")
             xhr.setRequestHeader("X-InkBot-Layout", "1")
-            xhr.setRequestHeader("X-InkBot-Web", "1")
+            xhr.setRequestHeader("X-InkBot-Web", "2")
             if (preparing)
                 xhr.setRequestHeader("X-InkBot-Cancel", "1")
             else
@@ -622,6 +645,9 @@ Item {
                 || (info.historyThreads === true && info.history !== true)
                 || (info.requestId !== undefined && (typeof info.requestId !== "string" || !/^[0-9a-f]{32}$/.test(info.requestId)))
                 || typeof info.session !== "string" || !/^[0-9a-f]{32}$/.test(info.session)) {
+            // resetAccess dismisses the review, discarding the ticket and
+            // clearing preparing. Remember which check failed before teardown.
+            const reviewedSubmit = preparing && submission && submission.review
             bridgeState = "offline"
             placement.disconnect()
             openRouterModel = ""
@@ -634,7 +660,9 @@ Item {
                 updates.unreachable()
             else
                 updates.reset()
-            if (preparing)
+            if (reviewedSubmit)
+                errorText = "Nothing sent. Reopen InkBot to review again."
+            else if (preparing)
                 fail("Cannot verify the InkBot bridge. Check that it is running, then retry.")
             return
         }
@@ -661,6 +689,7 @@ Item {
         streamingAvailable = !info.demo && info.streaming === true
         documentsAvailable = !info.demo && info.documents === true
         documentActions = documentsAvailable && info.documentActions === true
+        contextSupported = info.documentPreview === true
         access.identify(info)
         web.identify(info)
         // A preflight response must never rearrange the editor or override
@@ -689,7 +718,9 @@ Item {
             fail("OpenRouter model changed. Nothing sent. Check the model and retry.")
             return
         }
-        if (preparing && !wasOffline && submission && submission.web !== web.allowed) {
+        if (preparing && !wasOffline && submission
+                && (submission.web !== (web.allowed && web.choiceState === "on" && web.engine === "exa")
+                    || submission.webState !== web.choiceState)) {
             fail("Web access changed. Nothing sent. Review Web before retrying.")
             return
         }
@@ -726,11 +757,12 @@ Item {
     }
 
     function saveDraft() {
-        return {mode: mode, text: draft, ink: ink.saveDraft(), needsSelection: needsSelection}
+        return {mode: mode, text: draft, ink: ink.saveDraft(), needsSelection: needsSelection, reviewOnly: reviewOnly}
     }
 
     function loadDraft(saved) {
         needsSelection = !!(saved && saved.needsSelection)
+        reviewOnly = !!(saved && saved.reviewOnly)
         keyboard.reset()
         ink.restoreDraft(saved ? saved.ink : null)
         if (saved) {
@@ -887,9 +919,12 @@ Item {
     function permissions() {
         // The ordinary stored grants never widen a selected box, even when
         // library and page images are both on. Unidentified files get none.
+        const webOn = web.allowed && web.choiceState === "on" && web.engine === "exa"
         return {target: pageIdentity(), conversation: threadScope(), revision: access.grantRevision, model: openRouterModel,
+                review: reviewSheet.active,
                 exposure: attachView || needsSelection ? pageContext.snapshot().rect : null,
-                web: web.allowed, view: attachView, text: access.useText, selection: needsSelection,
+                web: webOn, webEngine: webOn ? web.engine : "", webState: web.choiceState,
+                view: attachView, text: access.useText, selection: needsSelection,
                 library: !needsSelection && access.library, images: !needsSelection && access.images,
                 crop: access.selectionImages, requireCurrent: access.persistent}
     }
@@ -898,9 +933,57 @@ Item {
         return selectionReady && JSON.stringify(submission) === JSON.stringify(permissions())
     }
 
+    function contextQuestion() {
+        const user = {role: "user", text: draft}
+        if (hasInk) user.ink = ink.snapshot()
+        return user
+    }
+
+    function openContextReview() {
+        if (!composing || !contextAccessible || penDown || !verifyDocument())
+            return false
+        forceActiveFocus()
+        if (!activeFocus) return false
+        confirmClear = false
+        actionNote = errorText = ""
+        reviewSheet.active = true
+        return !!reviewSheet.item
+    }
+
+    function dismissContext(reason = "") {
+        if (!reviewSheet.active) return
+        if (reviewSheet.item) reviewSheet.item.dispose()
+        reviewSheet.active = false
+        if (preparing) {
+            cancelHealth()
+            preparing = false
+        }
+        if (reason) errorText = reason
+    }
+
+    function confirmContext() {
+        if (!contextReady || !reviewSheet.item || !reviewSheet.item.ready || !verifyDocument()) return
+        beginSend()
+    }
+
     function send() {
         if (!canSend || !verifyDocument())
             return
+        if (reviewOnly) {
+            openContextReview()
+            return
+        }
+        if (web.needsChoice && !web.unconfirmed) {
+            confirmClear = false
+            actionNote = errorText = ""
+            forceActiveFocus()
+            web.editing = true
+            return
+        }
+        beginSend()
+    }
+
+    function beginSend() {
         confirmClear = false
         errorText = actionNote = ""
         reviewDraft = false
@@ -915,14 +998,26 @@ Item {
             fail("Page or document access changed. Nothing sent. Review your settings.")
             return
         }
+        if (!submission.review && web.needsChoice && !web.unconfirmed) {
+            fail("Choose Web settings before sending.")
+            return
+        }
         const current = ++attempt
+        const user = contextQuestion()
+        if (submission.review) {
+            const review = requestId && contextEligible && reviewSheet.item && reviewSheet.item.take(user)
+            if (!review) {
+                fail("Review expired or changed. Nothing sent. Review again.")
+                return
+            }
+            reviewSheet.active = false
+            post(current, {session, requestId, messages: [user], review}, user, false)
+            return
+        }
         const includeView = submission.view
         const selected = submission.selection
         const grants = documentsAvailable && submission.text ?
                        {library: submission.library, images: selected ? submission.crop : submission.images, selection: selected} : null
-        const user = {role: "user", text: draft}
-        if (hasInk)
-            user.ink = ink.snapshot()
         timeout.restart()
         try {
             pageContext.prepare(includeView, function(fields, error) {
@@ -951,8 +1046,10 @@ Item {
                 const body = {session: session, messages: history.concat([user])}
                 if (requestId)
                     body.requestId = requestId
-                if (submission.web)
+                if (submission.web) {
                     body.webSearch = true
+                    body.webEngine = submission.webEngine
+                }
                 if (fields && fields.context)
                     body.context = fields.context
                 if (fields && fields.documents) {
@@ -993,11 +1090,11 @@ Item {
         // Pin the question's submitted page (already rechecked after health),
         // not whichever page is visible when the answer finishes. With saved
         // tools off the native page key is still available for local history.
-        const page = (body.context && body.context.page) || 0
-        const pageKey = (body.documents && body.documents.pageId)
+        const page = (body.review && body.review.source.page) || (body.context && body.context.page) || 0
+        const pageKey = (body.review && body.review.source.pageId) || (body.documents && body.documents.pageId)
                      || (historyThreads && history.remember && page ? pageContext.pageKey(page) : "")
         const xhr = createRequest()
-        const webTurn = body.webSearch === true
+        const webTurn = body.webSearch === true && body.webEngine === "exa"
         tail = null
         turn = {
             draft: saveDraft(), user: user, conversation: submission.conversation,
@@ -1065,7 +1162,8 @@ Item {
     }
 
     function knownWebStatus(value) {
-        return value === "empty" || value === "unavailable" || value === "unused" || value === "rejected"
+        return value === "empty" || value === "unavailable" || value === "limited"
+               || value === "denied" || value === "unused" || value === "rejected"
     }
 
     function terminalReply(event, fields) {
@@ -1270,6 +1368,11 @@ Item {
                 inkSheet.back()
             return
         }
+        if (reviewSheet.active) {
+            if (event.key === Qt.Key_Escape && !event.isAutoRepeat)
+                dismissContext()
+            return
+        }
         if (pageContext.selecting) {
             if (event.key === Qt.Key_Escape)
                 pageContext.clearSelection()
@@ -1471,7 +1574,7 @@ Item {
             resizeHandle.cancelGesture()
             if (ink.writing) ink.interrupt() // Never join pre- and post-rotation coordinates.
             ++access.grantRevision
-            if (chat.attachView || chat.preparing || (access.expanded && !access.persistent)
+            if (reviewSheet.active || chat.attachView || chat.preparing || (access.expanded && !access.persistent)
                     || pageContext.selecting || chat.needsSelection)
                 chat.disarmView()
             pageContext.refresh()
@@ -1719,6 +1822,19 @@ Item {
             }
         }
 
+        Loader {
+            id: reviewSheet
+            objectName: "contextSheet"
+            anchors.fill: parent
+            anchors.margins: chatPanel.margin
+            active: false
+            sourceComponent: PageContext.SavedReview {
+                host: chat
+                paper: pageContext
+                em: chatPanel.menuEm
+            }
+        }
+
         // Keep the notebook live, but replace the entire composer while the
         // one-use page image awaits inspection. No keyboard shortcut sends it.
         Item {
@@ -1954,7 +2070,8 @@ Item {
                 width: Math.max(0, parent.width - x - sharing.inset)
                 height: sharing.line
                 verticalAlignment: Text.AlignVCenter
-                text: !chat.web.available ? "Web unavailable" : chat.web.allowed ? "Web: On" : "Web: Off"
+                text: chat.reviewOnly ? "Web: not used" : !chat.web.available ? "Web unavailable" :
+                      chat.web.needsChoice ? "Web: Choose" : chat.web.allowed ? "Web: On" : "Web: Off"
                 font.pixelSize: historyLabel.font.pixelSize
                 fontSizeMode: Text.HorizontalFit
                 minimumPixelSize: Math.round(chat.em * 0.7)
@@ -1977,6 +2094,7 @@ Item {
                 fontSizeMode: Text.HorizontalFit
                 minimumPixelSize: Math.round(chat.em * 0.7)
                 text: !chat.documentsAvailable ? "Saved tools unavailable" :
+                      chat.reviewOnly ? (!access.useText ? "Saved text off" : chat.needsSelection ? "Review only · saved box" : "Review only · no other tools") :
                       chat.needsSelection ? (!pageContext.hasSelection ? "Circle again or clear in Tools" :
                           access.selectionImages ? "Box only  ·  Crop allowed once  ·  No library" : "Box only  ·  Text only  ·  No library") :
                       access.persistent && !access.textEnabled && !access.blocked ? "Saved text off  ·  Library and images paused" :
@@ -2107,14 +2225,14 @@ Item {
                     sourceSheet: "tools"
                     offered: chat.needsSelection
                     text: "Clear selection"
-                    detail: "Return to normal document settings"
+                    detail: chat.reviewOnly ? "Choose another area to review" : "Return to normal document settings"
                     available: chat.actionsAvailable && !pageContext.selecting
                     onActivated: { chat.leaveSheet(); chat.clearSelection() }
                 }
                 SheetAction {
                     objectName: "attachView"
                     sourceSheet: "tools"
-                    offered: !chat.needsSelection
+                    offered: !chat.needsSelection && !chat.reviewOnly
                     text: chat.attachView ? "Remove view" : pageContext.rendererSupported ? "Attach view" : "View unavailable"
                     detail: chat.attachView ? "Leave the exposed view out of this message" :
                             !pageContext.canCapture ? "Not available for this page or layout" :
@@ -2125,7 +2243,18 @@ Item {
                                && (pageContext.canCapture || chat.attachView)
                     onActivated: { chat.leaveSheet(); chat.attachView = !chat.attachView }
                 }
-                // A negotiated contextReview belongs here, separate from Attach view.
+                SheetAction {
+                    objectName: "contextReview"
+                    sourceSheet: "tools"
+                    offered: chat.contextAvailable || chat.reviewOnly
+                    available: chat.contextAccessible
+                    text: "Review saved content"
+                    detail: chat.reviewOnly ? "Review again or restore normal sharing" :
+                            chat.contextHint ? chat.contextHint :
+                            chat.needsSelection ? "Inspect the saved box, including corners" :
+                            "Inspect text or a crop before sending once"
+                    onActivated: { chat.leaveSheet(); chat.openContextReview() }
+                }
                 SheetAction {
                     objectName: "quickActions"
                     sourceSheet: "tools"
@@ -2156,8 +2285,11 @@ Item {
                     objectName: "webButton"
                     sourceSheet: "sharing"
                     offered: chat.web.available
-                    text: chat.web.allowed ? "Web: On" : "Web: Off"
-                    detail: chat.web.unconfirmed ? "Could not save. Tap to review." : "AI searches via DuckDuckGo"
+                    text: chat.web.needsChoice ? "Web: Choose" : chat.web.allowed ? "Web: On" : "Web: Off"
+                    detail: chat.web.unconfirmed ? "Could not save. Tap to review." :
+                            chat.web.mismatch ? "Off here, saved On. Tap to review." :
+                            chat.web.needsChoice ? "Choose Exa or keep Web off" :
+                            "AI searches via Exa"
                     selected: chat.web.allowed
                     available: chat.actionsAvailable
                     onActivated: { chat.leaveSheet(); chat.web.editing = true }
@@ -2175,7 +2307,8 @@ Item {
                     visible: chat.sheet === "sharing"
                     width: parent.width
                     topPadding: chat.gap
-                    text: "Questions include title, page and position when available.\n" + pageContext.label
+                    text: (chat.reviewOnly ? "This review omits location data and earlier messages.\n" :
+                           "Normal chat includes title, page and position when available.\n") + pageContext.label
                     textFormat: Text.PlainText
                     font.pixelSize: Math.round(options.em * 0.82)
                     wrapMode: Text.Wrap
@@ -2236,7 +2369,7 @@ Item {
                   chat.documentsAvailable && access.persistent && !access.hasDocument ?
                       "Saved tools are paused. Open a saved document to use them." :
                   chat.documentsAvailable ? "Choose Tools for Circle or Quick actions, or Sharing to review access." :
-                      "Title, page and position are included when available. Find Quick actions in Tools."
+                      "Normal chat includes title, page and position when available. Find Quick actions in Tools."
         }
         // Some tablet renderers can leave offscreen replies visible through
         // the gaps around the composer. Mask only the lane below the transcript.
@@ -2288,8 +2421,13 @@ Item {
                       chat.actionNote ? chat.actionNote :
                       chat.errorText ? chat.errorText + (chat.attachView ? "\nRetry captures the current view once." : "") +
                           (chat.showUsage && chat.errorText === "ChatGPT usage limit reached." ? " See Menu › Manage usage." : "") :
+                      chat.reviewOnly && chat.bridgeState === "offline" ? chat.contextHint + "." :
+                      chat.reviewOnly && chat.needsSelection && !pageContext.selecting ?
+                          (pageContext.hasSelection ? "Box ready. Tap Review to inspect it before sending." :
+                           "Draw again or clear the selection in Tools to review another area.") :
                       chat.needsSelection && !pageContext.selecting && !pageContext.hasSelection ?
                           "Circle again or clear the selection in Tools." :
+                      chat.reviewOnly ? "Review again, or restore normal sharing in Review." :
                       chat.history.error ? "History unavailable. Chat stays in memory. Tap Chats for options." :
                       ink.full ? "Ink pad full. Undo a stroke or send what’s here." :
                       chat.layoutError ? chat.layoutError :
@@ -2319,7 +2457,7 @@ Item {
                 objectName: "toolsButton"
                 width: actions.unit
                 height: actions.height
-                text: pageContext.selecting ? "Cancel" : chat.needsSelection || chat.attachView ? "Tools +" : "Tools"
+                text: pageContext.selecting ? "Cancel" : chat.needsSelection || chat.attachView || chat.reviewOnly ? "Tools +" : "Tools"
                 available: chat.actionsAvailable
                 onActivated: {
                     if (pageContext.selecting) chat.circle()
@@ -2354,11 +2492,14 @@ Item {
                     anchors.fill: parent
                     visible: !chat.request
                     text: chat.cancelRequest ? "Stopping" : chat.preparing ? "Sending" :
-                          chat.errorText && !chat.changed && !chat.otherDraft ? "Retry" :
+                          chat.reviewOnly ? "Review" : chat.errorText && !chat.changed && !chat.otherDraft ? "Retry" :
                           chat.viewReview ? "Review" : "Send"
-                    available: chat.sendAvailable
+                    available: chat.reviewOnly ? chat.composing && chat.contextAccessible : chat.sendAvailable
                     selected: true
-                    onActivated: chat.send()
+                    onActivated: {
+                        if (chat.reviewOnly) chat.openContextReview()
+                        else chat.send()
+                    }
                 }
                 KeyButton {
                     objectName: "stop"

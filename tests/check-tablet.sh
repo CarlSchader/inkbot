@@ -109,7 +109,7 @@ for f in "$app" "$app/ui" "$helper" "$app/inkbot" "$app/inkbot-pdf"; do [ "$(sta
 for f in "$app/ui/Updates.qml" "$app/inkbot.service" "$app/LICENSE" "$app/demo.env" "$app/inkbot.qmd"; do
     [ "$(stat -c %a "$f")" = 600 ]
 done
-printf '0.13.0 %064d\n' 1 > "$marker"
+printf '0.14.0 %064d\n' 1 > "$marker"
 [ "$(stat -c %s "$marker")" = 72 ]
 : > "$work/updating"
 for op in stop uninstall setup resume; do reject "$helper" "$op"; done
@@ -293,10 +293,11 @@ printf '0.9.0 %064d\n' 1 > "$marker"; reject "$helper" uninstall
 printf '0.10.0 %064d\n' 1 > "$marker"; reject "$helper" uninstall
 printf '0.11.0 %064d\n' 1 > "$marker"; reject "$helper" uninstall
 printf '0.12.0 %064d\n' 1 > "$marker"; reject "$helper" uninstall
-printf '0.13.1 %064d\n' 1 > "$marker"; reject "$helper" uninstall
-printf '0.13.0 %064d' 1 > "$marker"; reject "$helper" uninstall
-printf '0.13.0 %063dX\n' 1 > "$marker"; reject "$helper" uninstall
-printf '\n0.13.0 %064d' 1 > "$marker"; reject "$helper" uninstall; rm "$marker"
+printf '0.13.0 %064d\n' 1 > "$marker"; reject "$helper" uninstall
+printf '0.14.1 %064d\n' 1 > "$marker"; reject "$helper" uninstall
+printf '0.14.0 %064d' 1 > "$marker"; reject "$helper" uninstall
+printf '0.14.0 %063dX\n' 1 > "$marker"; reject "$helper" uninstall
+printf '\n0.14.0 %064d' 1 > "$marker"; reject "$helper" uninstall; rm "$marker"
 mv "$work/marker" "$marker"
 "$helper" uninstall > "$work/removed"
 grep -Fq 'Kept saved chats' "$work/removed"
@@ -392,6 +393,21 @@ for value in true false; do
     printf '{"enabled":%s}\n' "$value" > "$setting"; purge; absent "$setting"
     printf '{"enabled":%s}' "$value" > "$setting"; purge; absent "$setting"
 done
+# Named consent is not a generic enabled record. Require the exact bytes,
+# private single-link storage and explicit purge, not ordinary removal.
+exa='{"enabled":true,"engine":"exa"}'
+for other in "$exa" "$exa\n\n" "$exa\r\n" "$exa\0\n" "$exa\nX" \
+             '{"enabled":false,"engine":"exa"}\n' '{"engine":"exa","enabled":true}\n' \
+             '{"enabled":true, "engine":"exa"}\n' '{"enabled":true,"engine":"EXA"}\n' \
+             '{"enabled":true,"engine":"other"}\n' '{"enabled":true,"engine":"exa","extra":1}\n'; do
+    printf '%b' "$other" > "$setting"; purge; printf '%b' "$other" | cmp -s - "$setting"
+done
+printf '%s\n' "$exa" > "$setting"
+"$managed" vellum-link; "$managed" vellum-cleanup
+printf '%s\n' "$exa" | cmp -s - "$setting"
+ln "$setting" "$work/linked"; purge; [ -f "$setting" ]; rm "$work/linked"
+chmod 644 "$setting"; purge; [ -f "$setting" ]; chmod 600 "$setting"
+purge; absent "$setting"
 [ -f "$web/keep" ]
 # Access files require exactly the three fields, in order, with a single LF.
 for other in "$choices" "$choices\n\n" '{"enabled":false}\n' '{"library":false,"text":true,"images":true}\n' \

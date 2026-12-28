@@ -8,15 +8,15 @@ Ask about a notebook, PDF or EPUB. Type a question or use the whole screen to sk
 </p>
 <p align="center"><em>Desktop previews with sample notes and replies. The second image combines the expanded pad and a cropped view of the draft. Done returns your sketch to chat without sending it.</em></p>
 
-**History is on by default** on supported tablets, even in demo. InkBot stores chat text, ink, activity times and page references locally, **without encryption**. Turning off saving in **Chats → Settings** deletes **all chats for this document and profile**. Live questions include up to five recent exchanges from the active chat, even with saving off. [How history works][history]
+**History is on by default** on supported tablets, even in demo. InkBot stores chat text, ink, activity times and page references locally, **without encryption**. Turning off saving in **Chats → Settings** deletes **all chats for this document and profile**. Ordinary live questions include available document details (title or path, page and position) and up to five recent exchanges, even with saving off. [How history works][history]
 
-**Before sending in [0.13.0](docs/manual.md#release-notes), tap Sharing.** In live chats with tools, **Saved text, Search library, Saved images and Web default on** when available. The model can request excerpts from other files and images of one saved page per question, including scans or handwriting, without preview. Turn off **Sharing → Document access → Saved text** to block all three saved-document options. Even local models can send DuckDuckGo queries based on chat or notes. Choose **Sharing → Web: On → Turn off** separately. Both choices persist.
+**Before sending in [0.14.0](docs/manual.md#release-notes), tap Sharing.** In eligible live chats, **Saved text, Search library and Saved images default on**. For ordinary questions, the model can request excerpts from other files and images of one saved page, including scans or handwriting, without preview. Turn off **Sharing → Document access → Saved text** to block all three.
 
-With **Web on**, OpenRouter requires an endpoint that supports tools. That can change availability and price. [Check whether a search actually ran](docs/manual.md#web-search) before relying on current information.
+**[Web search](docs/manual.md#web-search) is a separate choice.** Under **Sharing → Web: Choose**, tap **Use Exa** or **Keep Web off**. A previous **Off** stays off. Even with a local model, searches can reveal details from chat or notes to Exa. With Web on, OpenRouter requires tool support, which can change routes, prices and availability. Check reply notices before relying on current information. To opt out later, choose **Sharing → Web: On → Turn off**.
 
 ## Quick install from macOS or Linux
 
-Already using a standalone release from 0.6.0 through 0.12.0? [Update from the panel][updates] if eligible.
+Already using a standalone release from 0.6.0 through 0.13.0? [Update from the panel][updates] if eligible.
 For a new install, an upgrade from 0.4.0 or 0.5.0, or an unregistered official build, use the steps below. No Vellum or build tools needed. Setup offers XOVI if missing.
 
 1. **Back up first.** Enabling Developer Mode on a Paper Pro, Move or Pure **factory-resets it and erases local data**.
@@ -28,7 +28,7 @@ For a new install, an upgrade from 0.4.0 or 0.5.0, or an unregistered official b
 
    ```sh
    curl -qfsSL --proto '=https' --proto-redir '=https' \
-     https://github.com/CarlSchader/inkbot/releases/download/v0.13.0/inkbot-setup \
+     https://github.com/CarlSchader/inkbot/releases/download/v0.14.0/inkbot-setup \
      -o inkbot-setup && bash inkbot-setup
    ```
 
@@ -41,9 +41,10 @@ For a new install, an upgrade from 0.4.0 or 0.5.0, or an unregistered official b
 
 Tap the provider name to check which mode is active. With a live model, try “How can I spot a saddle?” Use **Type**, **Ink** or both. For more room, tap **Ink → Expand** and turn the tablet left if prompted. **Done** returns to the draft without sending or adding ink to the notebook.
 
-Tap **Send**. Keep drafting while the reply streams, tap **Read** for more space or **Stop** to cancel. Tap **Go →** beside a supported source to jump to its page.
+For ordinary chat, tap **Send**. If asked about Web, choose first, then tap **Send** again. Keep drafting while the reply streams, tap **Read** for more space or **Stop** to cancel. Tap **Go →** beside a supported source to jump to its page.
 
-- **Tools → [Circle](docs/manual.md#circle-and-ask)** limits saved reads to a box. To allow one crop without preview, choose **Sharing → Selection access → Crop image**. Use **Tools → Quick actions** for editable prompts. [Attach view](docs/manual.md#optional-paper-pro-page-images) needs separate setup on supported tablets.
+- **Tools → [Review saved content](docs/manual.md#review-saved-content)** (when available): **Preview** reads locally. **Send once** sends your draft with the reviewed text or crop, without earlier messages, automatic location details, Web or document tools. History settings still apply. Sending can cost extra.
+- **Tools → [Circle](docs/manual.md#circle-and-ask)** limits ordinary saved reads to a box. To allow one crop without preview, choose **Sharing → Selection access → Crop image**. Use **Tools → Quick actions** for editable prompts. [Attach view](docs/manual.md#optional-paper-pro-page-images) needs separate setup on supported tablets.
 - **Menu → Bottom** moves chat below the page. **Menu → Side** puts it back on the right. Drag the divider to resize or double-tap to reset. InkBot remembers each size.
 - **Menu → New chat** starts a separate conversation. Tap **Chats** to browse this profile’s chats by document or page. Other documents’ chats are read-only until you reopen the original. Switching documents discards drafts. [What gets shared?][privacy]
 

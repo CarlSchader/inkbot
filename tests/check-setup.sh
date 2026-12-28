@@ -10,7 +10,7 @@ mkdir -p "$work/inkbot-bundle/ui" "$work/bin" "$work/again"
 files=(README.md inkbot-{arm64,armv7} inkbot-pdf-{arm64,armv7} inkbot.sh inkbot.service LICENSE inkbot.qmd
        ui/{ChatOverlay,DocumentAccess,InkPad,KeyButton,PageContext,RmShot,TextKeyboard,Transcript,Updates}.qml)
 for name in "${files[@]}"; do printf 'fixture %s\n' "$name" > "$work/inkbot-bundle/$name"; done
-release=$work/inkbot-0.13.0.tar.gz
+release=$work/inkbot-0.14.0.tar.gz
 tar -czf "$release" -C "$work" "${files[@]/#/inkbot-bundle/}"
 bash installer/build.sh "$release" "$work/inkbot-setup"
 bash installer/build.sh "$release" "$work/again/inkbot-setup"
@@ -45,8 +45,8 @@ if tool in ('sha256sum','shasum'):
 elif tool=='curl':
     assert args[0]=='-q' and args[args.index('--proto')+1]==args[args.index('--proto-redir')+1]=='=https'
     url, dest = args[-1], P(args[args.index('-o')+1])
-    if url=='https://github.com/CarlSchader/inkbot/releases/download/v0.13.0/inkbot-0.13.0.tar.gz':
-        data=(base/'inkbot-0.13.0.tar.gz').read_bytes(); event('app')
+    if url=='https://github.com/CarlSchader/inkbot/releases/download/v0.14.0/inkbot-0.14.0.tar.gz':
+        data=(base/'inkbot-0.14.0.tar.gz').read_bytes(); event('app')
         if case=='bad-app': data+=b'corrupt'
     else:
         arch='arm32' if 'armv7' in os.environ['PROBE'] else 'aarch64'
@@ -141,7 +141,7 @@ for arch in ['armv7','arm64']:
     names += ['ui/'+part+'.qml' for part in 'ChatOverlay DocumentAccess InkPad KeyButton PageContext RmShot TextKeyboard Transcript Updates'.split()]
     data=''.join(hashlib.sha256((base/'inkbot-bundle'/n).read_bytes()).hexdigest()+'\n' for n in names)
     assert 'current='+hashlib.sha256(data.encode()).hexdigest() in (base/'inkbot-setup').read_text()
-current='arm64 0.13.0 ready active'; fresh='arm64 absent absent stock'
+current='arm64 0.14.0 ready active'; fresh='arm64 absent absent stock'
 def check(case, args=(), probe=current, answers='yes\n'*6, success=True, required=(), absent=()):
     (base/'events').write_text('')
     env.update(CASE=case,PROBE=probe,TARGET='root@tablet.lan' if case=='mac' else 'root@10.11.99.1')
@@ -167,18 +167,23 @@ def check(case, args=(), probe=current, answers='yes\n'*6, success=True, require
     assert events.count('master')<=1 and (not events or case=='busy' or events[-1]=='exit'),(case,events)
     assert (b'b9'*24 in out)==(case in ('no-open','opener-failed')), (case,out)
     assert b'malicious' not in out
-    if success or case in ('decline-update','decline-install'):
+    if success or case in ('decline-update','decline-install','manual-decline','decline-activation','resume-cancel'):
         assert b'Saved text, Search library and Saved images are on by default' in out
         assert b'one saved page' in out and b'without a preview' in out and b'other documents' in out
         assert 'Sharing → Document access and turn off Saved text'.encode() in out and b'Choices persist across providers' in out
         assert b'Crop image and Attach view each need separate approval' in out
-        assert b'Web search is on by default in live chats with tools' in out and b'local model' in out
+        engine = b'Exa replaces DuckDuckGo for Web search. There is no fallback. Setup does not approve Exa.'
+        assert engine in out and b'Web search is on by default' not in out and b'to DuckDuckGo' not in out
+        assert b'Saved Web Off stays off' in out and b'old Web On' in out
+        assert b'Use Exa or Keep Web off on the tablet, then tap Send again' in out
+        assert b'local model' in out and b'send Exa terms from your chat or notes' in out
+        assert b'IP address and any date filter' in out and b'Extra model requests may cost more' in out
         web_off = 'Sharing → Web: On → Turn off'.encode()
-        assert b'chat or notes to DuckDuckGo' in out and web_off in out
+        assert web_off in out and b'choice applies across providers' in out
         routing = b'On OpenRouter with Web on, requiring tool support can change the route and price. InkBot does not change your selected model ID.'
         assert routing in out
         if b'Type yes to continue:' in out:
-            assert out.index(b'Document access') < out.index(b'DuckDuckGo') < out.index(routing) < out.index(web_off) < out.index(b'Type yes to continue:')
+            assert out.index(b'Document access') < out.index(engine) < out.index(routing) < out.index(web_off) < out.index(b'Type yes to continue:')
     if success and 'activate' in events:
         assert b'InkBot speech bubble near the upper right' in out and 'Menu → Bottom or Menu → Side'.encode() in out
         assert 'Ink → Expand'.encode() in out and b'Done returns to your draft without sending or writing on the page' in out
@@ -214,29 +219,30 @@ check('install-failed',probe=fresh,success=False,required=['clean'],absent=['set
 check('bad-link',success=False,required=['clean'],absent=['xdg-open','health'])
 for case in ('wizard-failed','duplicate-mode'):
     check(case,success=False,required=['clean'],absent=['health','activate'])
-check('mismatch',probe='arm64 0.13.0 ready stock',success=False,required=['health','clean'],absent=['activate'])
+check('mismatch',probe='arm64 0.14.0 ready stock',success=False,required=['health','clean'],absent=['activate'])
 check('clean-failed',success=False,required=['clean'])
-check('decline-activation',probe='arm64 0.13.0 ready stock',answers='no\n',success=False,required=['clean'],absent=['activate'])
+check('decline-activation',probe='arm64 0.14.0 ready stock',answers='no\n',success=False,required=['clean'],absent=['activate'])
 for arch in ('arm64','armv7'):
     events=check('new',probe=fresh.replace('arm64',arch),answers='yes\nyes\n')
     assert events==['master','probe','app','xovi','stage','tablet.sh','inkbot.tar.gz','xovi.tar.gz','install absent absent stock','setup','xdg-open','health','activate','clean','exit'], events
 check('upgrade',probe='armv7 0.11.0 ready stock',required=['app','install 0.11.0 ready stock','activate'],absent=['xovi'])
 check('upgrade',probe='armv7 0.12.0 ready stock',required=['app','install 0.12.0 ready stock','activate'],absent=['xovi'])
-for old in ('0.4.0','0.5.0','0.6.0','0.7.0','0.7.1','0.8.0','0.9.0','0.10.0','0.11.0','0.12.0'):
+check('upgrade',probe='armv7 0.13.0 ready stock',required=['app','install 0.13.0 ready stock','activate'],absent=['xovi'])
+for old in ('0.4.0','0.5.0','0.6.0','0.7.0','0.7.1','0.8.0','0.9.0','0.10.0','0.11.0','0.12.0','0.13.0'):
     before='arm64 '+old+' ready active'
     check('upgrade',probe=before,required=['app','install '+old+' ready active','activate'],absent=['xovi'])
     check('old-login',['--login'],before,success=False,absent=['stage','app'])
     check('resume-old',['--resume'],before,success=False,absent=['stage','app'])
-for unknown in ('0.7.2','0.8.1','0.09.0','0.9.1','0.010.0','0.10.1','0.011.0','0.11.1','0.012.0','0.12.1','0.013.0','0.13.1','0.14.0'):
+for unknown in ('0.7.2','0.8.1','0.09.0','0.9.1','0.010.0','0.10.1','0.011.0','0.11.1','0.012.0','0.12.1','0.013.0','0.13.1','0.014.0','0.14.1','0.15.0'):
     check('unknown',probe='arm64 '+unknown+' ready active',success=False,absent=['stage','app'])
 manual='arm64 manual ready active'
 check('manual',probe=manual,required=['register','setup','health'],absent=['app','xovi','activate'])
 check('manual-decline',probe=manual,answers='no\n',success=False,absent=['stage','register','app'])
 check('resume-manual',['--resume'],manual,success=False,absent=['stage','register','resume'])
 check('already',required=['setup','health'],absent=['app','xovi','activate'])
-check('resume',['--resume'],probe='armv7 0.13.0 ready stock',required=['resume','activate'],absent=['setup','app','xovi'])
+check('resume',['--resume'],probe='armv7 0.14.0 ready stock',required=['resume','activate'],absent=['setup','app','xovi'])
 check('cli',['--cli'],required=['setup --cli','health'],absent=['xdg-open','app','activate'])
-check('no-open',['--no-open','--login'],probe='arm64 0.13.0 ready stock',required=['setup'],absent=['xdg-open','app','activate'])
+check('no-open',['--no-open','--login'],probe='arm64 0.14.0 ready stock',required=['setup'],absent=['xdg-open','app','activate'])
 check('opener-failed',required=['xdg-open','health'])
 check('blocking',required=['xdg-open','health','exit'])
 (base/'bin/sha256sum').unlink()

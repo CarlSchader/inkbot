@@ -86,8 +86,10 @@ Item {
         function health(layout = side, extra = {}) {
             const xhr = take("/health")
             compare(xhr["X-InkBot-Layout"], "1")
+            compare(xhr["X-InkBot-Web"], "2")
             const info = {ok: true, session: session, demo: false, provider: "chatgpt", version: "0.10.0",
-                          updates: false, webSearch: true, documents: true, documentAccess: all, documentActions: true}
+                          updates: false, webEngine: "exa", webSearch: true, webPending: false,
+                          documents: true, documentAccess: all, documentActions: true}
             if (layout !== null) info.layout = layout
             xhr.reply(Object.assign(info, extra))
         }
@@ -442,7 +444,8 @@ Item {
             health()
             const xhr = take("/v1/chat")
             const body = JSON.parse(xhr.body)
-            verify(!body.pageImage && !body.documents.selection && body.documents.library && body.documents.images)
+            verify(!body.pageImage && !body.documents.selection && body.documents.library && body.documents.images
+                   && body.webSearch === true && body.webEngine === "exa")
             compare(JSON.stringify(body.messages[0].ink), saved)
             xhr.reply({reply: "OK"})
         }

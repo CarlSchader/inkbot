@@ -76,14 +76,26 @@ Item {
             const xhr = chat.sent.shift()
             verify(!!xhr, "Missing " + path)
             compare(xhr.url, "http://127.0.0.1:47831" + path)
-            const webTurn = path === "/v1/chat" && JSON.parse(xhr.body).webSearch === true
-            compare(xhr["X-InkBot-Web-Status"], webTurn ? "1" : undefined)
+            if (path === "/v1/chat") {
+                const body = JSON.parse(xhr.body)
+                const webTurn = body.webSearch === true
+                compare(xhr["X-InkBot-Web-Status"], webTurn ? "1" : undefined)
+                compare(body.webEngine, webTurn ? "exa" : undefined)
+            } else {
+                compare(xhr["X-InkBot-Web-Status"], undefined)
+            }
             return xhr
+        }
+        function webFlags(mode) {
+            if (mode === true || mode === "on") return {webEngine: "exa", webSearch: true, webPending: false}
+            if (mode === false || mode === "off") return {webEngine: "exa", webSearch: false, webPending: false}
+            if (mode === "pending") return {webEngine: "exa", webSearch: false, webPending: true}
+            return {}
         }
         function health(extra = {}) {
             const xhr = take("/health")
             compare(xhr["X-InkBot-Actions"], "1")
-            compare(xhr["X-InkBot-Web"], "1")
+            compare(xhr["X-InkBot-Web"], "2")
             xhr.reply(Object.assign({ok: true, session: session, demo: false, provider: "custom",
                                      documents: true, documentActions: true}, extra))
         }
@@ -142,7 +154,7 @@ Item {
         function test_contactAcrossBooks(row) {
             const web = row.tag.startsWith("web")
             const allowed = row.tag === "webOff"
-            health({webSearch: allowed})
+            health(webFlags(allowed))
             if (row.tag === "selectionImages") selectBox()
             tap(web ? "webButton" : "documentAccess")
             if (row.tag === "savedText") tap("savedText") // Begin with access off.
@@ -157,7 +169,7 @@ Item {
             if (!access.textEnabled) compare(access.summary, "Saved text off")
             tap(web ? "webBack" : "accessDone")
             chat.draft = "Fresh question"
-            const request = post({webSearch: allowed})
+            const request = post(webFlags(allowed))
             const docs = JSON.parse(request.body).documents
             if (access.textEnabled) verify(!docs.images && !docs.library)
             else verify(!docs)
@@ -400,7 +412,7 @@ Item {
             return ["send", "toolsButton", "sharingButton", "menuButton", "providerButton"].map(tag => ({tag: tag}))
         }
         function test_heldButton(row) {
-            health({webSearch: true})
+            health(webFlags("on"))
             chat.mode = "ink"
             const pad = control("inkSurface")
             mouseClick(pad, 15, 15)
@@ -489,72 +501,74 @@ Item {
             verify(chat.canSend && !chat.documentsAvailable && !chat.sent.length)
         }
 
-        function toggleWeb(enabled) {
+        function toggleWeb(enabled, expected = "off") {
             tap("webButton")
             verify(!chat.canSend && !control("send").visible)
             keyClick(Qt.Key_Return, Qt.ControlModifier)
             tap("webToggle")
             const xhr = take("/v1/web")
             compare(xhr["Content-Type"], "application/json")
-            compare(JSON.parse(xhr.body), {session: session, enabled: enabled})
+            compare(JSON.parse(xhr.body), enabled
+                ? {session: session, enabled: true, webEngine: "exa", expected: expected}
+                : {session: session, enabled: false})
             verify(chat.busy && !chat.web.allowed && !control("webToggle").enabled)
             return xhr
         }
 
         function test_webOnly() {
-            const opts = {documents: false, webSearch: true, streaming: true}
+            const opts = Object.assign({documents: false, streaming: true}, webFlags("on"))
             health(opts)
             tap("sharingButton")
             verify(!control("documentAccess").visible && control("webButton").visible)
             compare(control("webButton").text, "Web: On")
             tap("sheetBack")
             compare(control("webSummary").text, "Web: On")
-            verify(control("webDisclosure").text.includes("DuckDuckGo"))
+            verify(control("webDisclosure").text.includes("Exa") && !control("webDisclosure").text.includes("DuckDuckGo"))
             chat.draft = "Question"
             const xhr = post(opts)
             const body = JSON.parse(xhr.body)
-            verify(body.webSearch === true && !body.documents && !control("webButton").enabled)
+            verify(body.webSearch === true && body.webEngine === "exa" && !body.documents && !control("webButton").enabled)
             xhr.readyState = XMLHttpRequest.LOADING
             xhr.status = 200
             xhr.responseText = '{"reset":true}\n'
             xhr.onreadystatechange()
             compare(control("chatError").text, "Checking sources…")
-            const label = "Web · A result · test.invalid"
+            const label = "Web · 2026-01-02 · A result · test.invalid"
             xhr.reply({reply: "Answer", sources: [label]})
             compare(control("sourceLabels").text, "Sources\n" + label)
             verify(!findChild(chat, "sourcePage0"))
             chat.draft = "Next"
             toggleWeb(false).reply({enabled: false})
             compare(control("webButton").text, "Web: Off")
-            const next = post({documents: false, webSearch: false})
-            verify(!next.body.includes("webSearch") && !next.body.includes("test.invalid"))
+            const next = post(Object.assign({documents: false}, webFlags("off")))
+            verify(!next.body.includes("webSearch") && !next.body.includes("webEngine") && !next.body.includes("test.invalid"))
             next.reply({reply: "Done", sources: ["Not negotiated"]})
             verify(!chat.messages[3].sources)
         }
 
         function test_webIndependent() {
-            health({webSearch: true})
+            health(webFlags("on"))
             selectBox()
             allowCrop()
             chat.draft = "Keep this"
             toggleWeb(false).reply({enabled: false})
             verify(page.hasSelection && access.selectionImages && !chat.web.allowed)
-            const xhr = post({webSearch: false})
+            const xhr = post(webFlags("off"))
             const body = JSON.parse(xhr.body)
             verify(body.documents.selection && body.documents.images && !body.webSearch)
             xhr.reply({reply: "Done"})
             tap("documentAccess")
             tap("savedText")
             tap("accessDone")
-            toggleWeb(true).reply({enabled: true})
+            toggleWeb(true, "off").reply({enabled: true, webEngine: "exa"})
             chat.draft = "Again"
-            const web = post({webSearch: true})
-            verify(JSON.parse(web.body).webSearch && !JSON.parse(web.body).documents)
+            const web = post(webFlags("on"))
+            verify(JSON.parse(web.body).webSearch && JSON.parse(web.body).webEngine === "exa" && !JSON.parse(web.body).documents)
             web.reply({reply: "Done"})
         }
 
         function test_localMetadata() {
-            const flags = {webSearch: true, history: true}
+            const flags = Object.assign({history: true}, webFlags("on"))
             health(flags)
             take("/v1/history").reply({remember: true, revision: session, messages: []})
             selectBox()
@@ -576,7 +590,7 @@ Item {
             return rows
         }
         function test_webUsageNotice(row) {
-            const flags = {webSearch: true, history: true, streaming: row.streaming}
+            const flags = Object.assign({history: true, streaming: row.streaming}, webFlags("on"))
             health(flags)
             take("/v1/history").reply({remember: true, revision: session, messages: []})
             chat.draft = "Question"
@@ -588,7 +602,7 @@ Item {
             saved.reply({remember: true, revision: "b".repeat(32)})
             toggleWeb(false).reply({enabled: false})
             chat.draft = "Follow-up"
-            const next = post({history: true, webSearch: false, streaming: row.streaming})
+            const next = post(Object.assign({history: true, streaming: row.streaming}, webFlags("off")))
             compare(JSON.parse(next.body).messages.slice(0, 2), plain)
             next.reply({reply: "Not negotiated", webStatus: row.status})
             if (row.streaming) {
@@ -602,10 +616,10 @@ Item {
         }
 
         function test_webFailure_data() {
-            return ["closed", "stale", "disk", "mismatch", "malformed"].map(tag => ({tag: tag}))
+            return ["closed", "stale", "disk", "mismatch", "malformed", "extraOff"].map(tag => ({tag: tag}))
         }
         function test_webFailure(row) {
-            health({webSearch: true})
+            health(webFlags("on"))
             chat.draft = "Private"
             const pending = toggleWeb(false)
             if (row.tag === "stale") {
@@ -617,100 +631,143 @@ Item {
                 chat.opened = false
                 verify(pending.aborted)
                 chat.opened = true
-                health({webSearch: true})
-                pending.reply({enabled: true})
+                health(webFlags("on"))
+                pending.reply({enabled: true, webEngine: "exa"})
             } else {
                 if (row.tag === "disk") pending.reply({error: "PRIVATE"}, 503)
                 if (row.tag === "mismatch") pending.reply({enabled: true})
                 if (row.tag === "malformed") pending.reply({enabled: "false"})
+                if (row.tag === "extraOff") pending.reply({enabled: false, webEngine: "exa"})
                 verify(control("webError").visible && !control("webError").text.includes("PRIVATE"))
                 tap("webBack")
             }
             verify(chat.canSend && !chat.web.allowed && chat.web.unconfirmed)
-            const xhr = post({webSearch: row.tag !== "disk"})
-            verify(!xhr.body.includes("webSearch"), "Old or failed preference cannot enable a search")
+            const nextFlags = webFlags(row.tag !== "disk")
+            if (row.tag === "disk") {
+                // Bridge latched Off on disk error; choiceState change blocks the first preflight.
+                chat.send()
+                health(nextFlags)
+                verify(!chat.busy && !chat.sent.length && chat.errorText.includes("Web") && chat.web.choiceState === "off")
+                compare(chat.draft, "Private")
+            }
+            const xhr = post(nextFlags)
+            verify(!xhr.body.includes("webSearch") && !xhr.body.includes("webEngine"), "Old or failed preference cannot enable a search")
             xhr.reply({reply: "Done"})
             verify(chat.web.unconfirmed, "Session-only Off is not proof of persistence")
             toggleWeb(false).reply({enabled: false})
-            verify(!chat.web.allowed && !chat.web.unconfirmed)
+            verify(!chat.web.allowed && !chat.web.unconfirmed && chat.web.choiceState === "off")
         }
 
         function test_webFailedOn() {
-            health({webSearch: false})
-            toggleWeb(true).reply({enabled: true, extra: "invalid"})
+            health(webFlags("off"))
+            toggleWeb(true, "off").reply({enabled: true, webEngine: "exa", extra: "invalid"})
             verify(!chat.web.allowed && control("webError").text.includes("turning it on"))
             tap("webKeepOff")
             const save = take("/v1/web")
             compare(JSON.parse(save.body), {session: session, enabled: false})
             save.reply({enabled: false})
-            verify(!chat.web.unconfirmed && !chat.web.allowed)
+            verify(!chat.web.unconfirmed && !chat.web.allowed && chat.web.choiceState === "off")
             chat.opened = false
             chat.opened = true
-            health({webSearch: true}) // A reset preference must not widen an existing panel.
+            health(webFlags("on")) // A reset preference must not widen an existing panel.
             compare(control("webButton").text, "Web: Off")
-            toggleWeb(true).reply({enabled: true})
-            verify(chat.web.allowed)
+            verify(!chat.web.allowed && chat.web.choiceState === "on")
+            tap("webButton")
+            verify(!control("webToggle").visible && control("webKeepOff").visible && control("webError").visible)
+            compare(control("webKeepOff").text, "Save Off")
+            tap("webKeepOff")
+            const syncOff = take("/v1/web")
+            compare(JSON.parse(syncOff.body), {session: session, enabled: false})
+            syncOff.reply({enabled: false})
+            verify(!chat.web.allowed && !chat.web.unconfirmed && chat.web.choiceState === "off")
+            toggleWeb(true, "off").reply({enabled: true, webEngine: "exa"})
+            verify(chat.web.allowed && chat.web.choiceState === "on")
         }
 
         function test_webStatus_data() {
-            return ["json", "stream", "burst", "mixed", "off", "extra", "unknown"].map(tag => ({tag: tag}))
+            return [
+                {tag: "json", web: true, streaming: false, status: "empty", expected: "No web results"},
+                {tag: "stream", web: true, streaming: true, status: "unavailable", expected: "Web search unavailable"},
+                {tag: "limited-json", web: true, streaming: false, status: "limited", expected: "Exa rate limit reached"},
+                {tag: "limited-stream", web: true, streaming: true, status: "limited", expected: "Exa rate limit reached"},
+                {tag: "denied-json", web: true, streaming: false, status: "denied", expected: "Exa access denied"},
+                {tag: "denied-stream", web: true, streaming: true, status: "denied", expected: "Exa access denied"},
+                {tag: "burst", web: true, streaming: true, status: "unavailable", expected: "Web search unavailable"},
+                {tag: "mixed", web: true, streaming: true, status: "unavailable", expected: "Web search unavailable"},
+                {tag: "off", web: false, streaming: true, status: "unavailable", reject: true},
+                {tag: "limited-off-stream", web: false, streaming: true, status: "limited", reject: true},
+                {tag: "denied-off-stream", web: false, streaming: true, status: "denied", reject: true},
+                {tag: "limited-off-json", web: false, streaming: false, status: "limited", ignore: true},
+                {tag: "denied-off-json", web: false, streaming: false, status: "denied", ignore: true},
+                {tag: "extra", web: true, streaming: true, status: "unavailable", reject: true},
+                {tag: "unknown", web: true, streaming: true, status: "<b>never</b>", reject: true}
+            ]
         }
         function test_webStatus(row) {
-            const opts = {webSearch: row.tag !== "off", streaming: row.tag !== "json"}
+            const opts = Object.assign({streaming: row.streaming}, webFlags(row.web))
             health(opts)
             chat.draft = "Search"
             const xhr = post(opts)
-            const result = {reply: "An answer", webStatus: row.tag === "json" ? "empty" : "unavailable"}
+            const result = {reply: "An answer", webStatus: row.status}
             if (row.tag === "extra") result.private = "never"
-            if (row.tag === "unknown") result.webStatus = "<b>never</b>"
             if (row.tag === "mixed") Object.assign(result, citation)
             if (row.tag === "burst") {
                 xhr.responseText = '{"delta":"Chunk of this answer. "}\n'.repeat(12)
                 result.reply = "Chunk of this answer. ".repeat(12).trim()
             }
             xhr.reply(result)
-            if (["off", "extra", "unknown"].includes(row.tag)) {
+            if (row.reject) {
                 compare(chat.errorText, chat.invalidReply)
                 verify(!chat.messages.length && !chat.tail && chat.draft === "Search")
                 return
             }
+            if (row.ignore) {
+                compare(chat.messages[1], {role: "assistant", text: "An answer"})
+                verify(!findChild(chat, "webStatus"))
+                return
+            }
             compare(chat.messages[1].webStatus, result.webStatus)
-            const expected = result.webStatus === "empty" ? "No web results" : "Web search unavailable"
             if (row.tag === "burst") {
                 verify(!!chat.tail)
-                compare(control("webStatus").text, expected)
+                compare(control("webStatus").text, row.expected)
                 tryVerify(() => !chat.tail)
             }
-            compare(control("webStatus").text, expected)
+            compare(control("webStatus").text, row.expected)
             toggleWeb(false).reply({enabled: false})
-            compare(control("webStatus").text, expected)
+            compare(control("webStatus").text, row.expected)
             chat.draft = "Next"
-            const next = post({webSearch: false})
-            verify(!next.body.includes("webStatus") && !next.body.includes("webSearch"))
+            const next = post(webFlags("off"))
+            verify(!next.body.includes("webStatus") && !next.body.includes("webSearch") && !next.body.includes("webEngine"))
             next.reply({reply: "OK"})
         }
 
         function test_webNegotiation_data() {
-            return ["demo", "old", "plain", "type", "lost", "gained"].map(tag => ({tag: tag}))
+            return ["demo", "v1", "engine", "both", "plain", "type", "pendingType", "lost", "gained", "gainedPending"]
+                .map(tag => ({tag: tag}))
         }
         function test_webNegotiation(row) {
-            const flags = row.tag === "demo" ? {demo: true, provider: "demo", webSearch: true} :
-                          row.tag === "plain" ? {documents: false} : row.tag === "type" ? {webSearch: "true"} :
-                          row.tag === "lost" ? {webSearch: true} : {}
+            const flags = row.tag === "demo" ? Object.assign({demo: true, provider: "demo"}, webFlags("on")) :
+                          row.tag === "v1" ? {webSearch: true} :
+                          row.tag === "engine" ? {webEngine: "duckduckgo", webSearch: true, webPending: false} :
+                          row.tag === "both" ? {webEngine: "exa", webSearch: true, webPending: true} :
+                          row.tag === "plain" ? {documents: false} :
+                          row.tag === "type" ? {webEngine: "exa", webSearch: "true", webPending: false} :
+                          row.tag === "pendingType" ? {webEngine: "exa", webSearch: false, webPending: "true"} :
+                          row.tag === "lost" ? webFlags("on") : {}
             health(flags)
             tap("sharingButton")
             compare(control("webButton").visible, row.tag === "lost")
             tap("sheetBack")
             chat.draft = "Question"
-            if (row.tag === "lost" || row.tag === "gained") {
+            if (row.tag === "lost" || row.tag === "gained" || row.tag === "gainedPending") {
                 chat.send()
-                health({webSearch: row.tag === "gained"})
+                health(row.tag === "gained" ? webFlags("on") : row.tag === "gainedPending" ? webFlags("pending") : {})
                 verify(!chat.busy && !chat.sent.length && chat.errorText.includes("Web"))
                 compare(chat.draft, "Question")
                 return
             }
             const xhr = post(flags)
-            verify(!xhr.body.includes("webSearch"))
+            verify(!xhr.body.includes("webSearch") && !xhr.body.includes("webEngine"))
             xhr.reply({reply: "Done"})
         }
 
@@ -721,7 +778,7 @@ Item {
         function test_webLayout(row) {
             host.width = row.w
             host.height = row.h
-            health({webSearch: true, provider: "chatgpt"})
+            health(Object.assign({provider: "chatgpt"}, webFlags("on")))
             chat.historySupported = true
             chat.showUsage = true
             chat.mode = "ink"

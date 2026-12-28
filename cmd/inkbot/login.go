@@ -185,10 +185,11 @@ body{font:17px/1.5 system-ui,sans-serif;color:#181818;margin:10vh auto;padding:0
 <p>` + webSearchNotice + `</p>
 <p>` + documentAccessNotice + `</p>
 <p>` + localChatNotice + `</p>
-<p>Choose a model with tool support and image input for handwriting. Each question shares recent chat, available document path or title, page and position. A question can use multiple requests against your plan.</p>
+<p>Choose a model with tool support and image input for handwriting. Ordinary live questions can include recent chat, ink and available document path or title, page and position. A question can use multiple requests against your plan.</p>
 <button type="submit">Use ChatGPT plan</button></form>
 {{else}}<h1>Connect InkBot to ChatGPT</h1>
 <p>Sign in on OpenAI’s site and allow ChatGPT plan usage. InkBot cannot read your ChatGPT conversations. Your tablet will store its own authorization. No API key is needed.</p>
+<p>` + webSearchNotice + `</p>
 <form method="post" action="/authorize">{{if .Accounts}}<label>ChatGPT registration<select name="account">{{range $i,$a := .Accounts}}<option value="{{$a.ClientID}}" {{if eq $a.ClientID $.Selected}}selected{{end}}>Profile {{$i}} {{if $a.Email}}· {{$a.Email}}{{end}} {{if eq $a.ClientID $.Selected}}(active){{end}}</option>{{end}}<option value="">Add another account or workspace</option></select></label><label><input type="checkbox" name="consent" value="yes"> Ask again for plan access if previously declined</label>{{end}}
 <button type="submit">Continue with ChatGPT</button></form>{{end}}
 <p><a href="https://chatgpt.com/settings/usage" rel="noreferrer" target="_blank">Manage usage</a></p>

@@ -317,13 +317,14 @@ Item {
             if (id === "")
                 return null // page identity advertised but not verifiable
             const r = job.rect, p = job.view.pageBorderRect
-            const area = mapBox(job.view, page, Math.max(r.left, p.x), Math.max(r.top, p.y),
-                                Math.min(r.right, p.x + p.width), Math.min(r.bottom, p.y + p.height))
+            const paper = {left: Math.max(r.left, p.x), top: Math.max(r.top, p.y),
+                           right: Math.min(r.right, p.x + p.width), bottom: Math.min(r.bottom, p.y + p.height)}
+            const area = mapBox(job.view, page, paper.left, paper.top, paper.right, paper.bottom)
             if (!area || area.left < -0.001 || area.top < -0.001 || area.right > exposedWidth + 0.001
                     || area.bottom > exposedHeight + 0.001 || area.right - area.left < 12 || area.bottom - area.top < 12)
                 return null
             const stamp = JSON.stringify([documentSerial, documentId, id, job.context, r, area])
-            return {view: job.view, doc: job.doc, title: job.rawTitle, pageId: id, area, stamp, rect: r}
+            return {view: job.view, doc: job.doc, title: job.rawTitle, pageId: id, area, paper, stamp, rect: r}
         } catch (error) { return null }
     }
 
@@ -375,18 +376,471 @@ Item {
 
     // Use the same measured rectangle for PDF coordinates (view pixels
     // relative to pageBorderRect) and notebook ink (actual scene units).
+    function paperCrop(view, rect) {
+        const box = viewport(view, rect)
+        const region = box && pageRegion(view.pageBorderRect, rect)
+        if (!region || region.right - region.left <= 0.000002 || region.bottom - region.top <= 0.000002)
+            return null
+        return {viewport: box, region}
+    }
+
     function cropSelection(job) {
         if (!sameSelectionFrame(job) || surface.rightEdge - surface.leftEdge < 12
                 || surface.bottomEdge - surface.topEdge < 12)
             return null
         try {
             const r = mapBox(page, job.view, surface.leftEdge, surface.topEdge, surface.rightEdge, surface.bottomEdge)
-            const box = viewport(job.view, r)
-            const region = box && pageRegion(job.view.pageBorderRect, r)
-            if (!region || region.right - region.left <= 0.000002 || region.bottom - region.top <= 0.000002)
-                return null
-            return {viewport: box, region}
+            return paperCrop(job.view, r)
         } catch (error) { return null }
+    }
+
+    // Local-only identity for explicit saved-content review. A completed box
+    // never becomes permission to read the visible area or the whole file.
+    // Never use the ordinary viewport (it can include margins) as a crop.
+    function reviewSource(scope, image, owner) {
+        if (!active || !visible || pending || selectionContact || selecting || (scope === "box") !== hasSelection
+                || !["whole", "area", "box"].includes(scope) || typeof image !== "boolean" || (scope === "whole" && image)
+                || typeof owner !== "string" || !owner)
+            return null
+        try {
+            const job = snapshot(), info = job.context
+            if (!documentId || !job.view || !job.doc || job.view.document !== job.doc || uuid(job.doc.id) !== documentId
+                    || !info.page || !info.pages || info.pages > 32768)
+                return null
+            const source = {scope, id: documentId, page: info.page, pages: info.pages, image,
+                            stamp: JSON.stringify([owner, documentSerial, bottomDocked, exposedWidth, exposedHeight, job.rect])}
+            if (typeof job.doc.idForPage === "function") {
+                source.pageId = pageKey(info.page)
+                if (!source.pageId)
+                    return null
+            }
+            if (scope === "whole")
+                return source
+            const measured = frame(job)
+            if (!measured)
+                return null
+            const crop = scope === "area" ? paperCrop(job.view, measured.paper) : cropSelection(job)
+            if (!crop || (scope === "box" && JSON.stringify(crop) !== JSON.stringify(selectionCrop)))
+                return null
+            return Object.assign(source, crop)
+        } catch (error) { return null }
+    }
+
+    function sameReviewSource(source, owner) {
+        return !!source && JSON.stringify(source) === JSON.stringify(reviewSource(source.scope, source.image, owner))
+    }
+
+    // Instantiated only while the panel's explicit saved-content review is
+    // open. It never changes ordinary document, screenshot or Web grants.
+    component SavedReview: Item {
+        id: sheet
+        required property var host
+        required property var paper
+        required property int em
+        readonly property int gap: Math.max(4, Math.round(em / 2))
+        readonly property int button: Math.round(em * 2.25)
+        property string scope: "whole"
+        property var imageScope: null
+        readonly property bool image: !!imageScope
+        property var xhr: null
+        property var pin: null
+        property var result: null
+        property string issue: ""
+        readonly property bool choosing: !xhr && !result
+        readonly property bool exitOnly: choosing && host.reviewOnly && !host.contextReady
+        readonly property bool imageReady: !image || (picture.visible && picture.status === Image.Ready
+            && picture.width > 0 && picture.height > 0 && picture.sourceSize.width > 0 && picture.sourceSize.height > 0
+            && picture.sourceSize.width <= 1536 && picture.sourceSize.height <= 1536)
+        readonly property bool foreground: isForeground(Qt.application)
+        function isForeground(app) {
+            const win = Window.window
+            if (!host.opened || !host.activeFocus || !win || !win.visible || !win.active || win.opacity !== 1 || app.state !== Qt.ApplicationActive)
+                return false
+            for (let item = sheet; item; item = item.parent) {
+                if (!item.visible || item.opacity !== 1)
+                    return false
+            }
+            return true
+        }
+        readonly property bool loaded: foreground && !!result && imageReady && content.height > 0 && content.width > 0
+            && (!result.text || (plain.visible && plain.text === result.text && !plain.truncated && plain.contentHeight > 0))
+        property bool painted: false
+        property bool awaitingFrame: false
+        readonly property bool ready: loaded && painted
+        onLoadedChanged: if (!loaded) painted = awaitingFrame = false
+        // A press must not survive a focus round-trip to the notebook, even
+        // if the frame, document and application window are unchanged.
+        onForegroundChanged: if (!foreground && (pin || !host.activeFocus)) invalidate()
+        // Preview and Send once share a position. Neither a double-tap nor a
+        // loaded image alone proves that a review frame reached the window.
+        Timer {
+            interval: 550
+            running: sheet.loaded
+            onTriggered: {
+                if (!sheet.loaded) return
+                sheet.awaitingFrame = true
+                sheet.Window.window.update()
+            }
+        }
+        Connections {
+            target: sheet.Window.window
+            enabled: sheet.awaitingFrame
+            function onFrameSwapped() {
+                if (sheet.loaded && sheet.awaitingFrame) {
+                    sheet.awaitingFrame = false
+                    sheet.painted = true
+                }
+            }
+        }
+        clip: true
+        Component.onCompleted: if (paper.hasSelection) scope = "box"
+        Component.onDestruction: if (xhr) detach()
+
+        // Pure comparison: verifyDocument can synchronously destroy this
+        // loader. Perform that teardown only as the last action on failure.
+        function current() {
+            return !!pin && foreground && host.contextEligible && pin.session === host.session
+                && scope === pin.source.scope && image === pin.source.image
+                && host.liveView() === paper.sceneView && host.currentKey() === host.conversationKey
+                && paper.sameReviewSource(pin.source, host.inputScope())
+        }
+
+        function invalidate() {
+            if (host.verifyDocument())
+                host.dismissContext("The page, question or permissions changed. Review again. Nothing sent.")
+        }
+
+        function scopeKey() {
+            // Focus changes retire the contact, not the stored source stamp.
+            return host.tapScope() + ":" + JSON.stringify(paper.reviewSource(scope, image, host.inputScope()))
+        }
+
+        function checkImage() {
+            if (!image || paper.sameReviewSource(imageScope, host.inputScope())) return true
+            imageScope = null
+            issue = "The area changed. Check the page before choosing Crop image again."
+            return false
+        }
+
+        Connections {
+            target: sheet.paper
+            function onCurrentChanged() {
+                if (sheet.pin) {
+                    if (!sheet.current()) sheet.invalidate()
+                } else if (sheet.image) sheet.checkImage()
+            }
+        }
+        Timer {
+            id: expiry
+            interval: sheet.result ? 120000 : 12000
+            onTriggered: sheet.host.dismissContext("Review timed out. Nothing sent.")
+        }
+
+        function discard(ticket) {
+            if (!pin || !ticket || typeof ticket !== "string" || !/^[a-f0-9]{64}$/.test(ticket))
+                return
+            try {
+                const x = host.createRequest()
+                x.open("POST", "http://127.0.0.1:47831/v1/document-discard")
+                x.setRequestHeader("Content-Type", "application/json")
+                x.send(JSON.stringify({session: pin.session, ticket}))
+            } catch (e) { /* The bridge also expires unclaimed reviews. */ }
+        }
+
+        function detach() {
+            const x = xhr
+            xhr = null
+            x.onreadystatechange = function() {}
+            x.abort()
+        }
+
+        function dispose() {
+            expiry.stop()
+            if (xhr) detach()
+            if (result) discard(result.ticket)
+            result = pin = null
+        }
+
+        function load() {
+            if (!choosing || !foreground || !host.contextReady || !host.verifyDocument() || !checkImage()) return
+            const source = paper.reviewSource(scope, image, host.inputScope())
+            if (!source) {
+                issue = "Cannot map that choice. Check the saved page and try again."
+                return
+            }
+            const question = host.contextQuestion()
+            host.reviewOnly = true
+            issue = ""
+            pin = {source, session: host.session, draft: JSON.stringify(question)}
+            const x = host.createRequest()
+            xhr = x
+            expiry.restart()
+            x.onreadystatechange = function() {
+                if (x === xhr && x.readyState === XMLHttpRequest.DONE)
+                    finish(x.status, x.responseText)
+            }
+            try {
+                x.open("POST", "http://127.0.0.1:47831/v1/document-preview")
+                x.setRequestHeader("Content-Type", "application/json")
+                x.send(JSON.stringify({session: pin.session, source, message: question}))
+            } catch (e) { finish(0, "") }
+        }
+
+        function valid(data) {
+            if (!data || typeof data.ticket !== "string" || !/^[a-f0-9]{64}$/.test(data.ticket)
+                    || !["page", "chapter"].includes(data.unit) || !Number.isInteger(data.units)
+                    || data.units < 1 || data.units > 16 || (scope !== "whole" && (data.units !== 1 || data.unit !== "page"))
+                    || (scope === "whole" && data.unit === "page" && data.units !== pin.source.pages)
+                    || typeof data.text !== "string" || host.utf8Length(data.text) > 32768)
+                return false
+            return image ? typeof data.image === "string" && data.image.length <= 5592430
+                           && data.image.startsWith("data:image/png;base64,iVBORw0KGgo")
+                         : data.image === undefined && !!data.text.trim()
+        }
+
+        function finish(status, body) {
+            expiry.stop()
+            xhr = null
+            if (status === 409) {
+                host.bridgeChanged()
+                return
+            }
+            let data = null
+            try { if (body.length <= 6 * 1024 * 1024) data = JSON.parse(body) } catch (e) { /* invalid response */ }
+            if (!current() || status !== 200 || !valid(data)) {
+                if (data) discard(data.ticket)
+                if (!current()) {
+                    invalidate()
+                    return
+                }
+                issue = status === 403 ? "Saved text is off or unavailable. Check Document access." :
+                        status === 410 ? "This view changed. Review it again." :
+                        status === 413 ? "Beyond the review limit. Choose a smaller area." :
+                        status === 422 && data && /^(No readable|Every page)/.test(data.error) ?
+                            "Missing readable text. For handwriting or scans, choose an area and turn on Crop image." :
+                        status === 422 ? "Cannot read this saved content. Save the page and check the view." :
+                        "Review unavailable or timed out. Try again."
+                pin = null
+                return
+            }
+            result = data
+            content.contentY = 0
+            expiry.restart()
+        }
+
+        // Called only after a fresh health check following Send once.
+        function take(question) {
+            if (!ready || !current() || JSON.stringify(question) !== pin.draft) return null
+            const review = {ticket: result.ticket, source: pin.source}
+            result = null // ownership transfers to /v1/chat, not discard
+            dispose()
+            return review
+        }
+
+        Text {
+            id: heading
+            objectName: "contextHeading"
+            width: parent.width
+            font.pixelSize: sheet.em
+            font.weight: Font.DemiBold
+            textFormat: Text.PlainText
+            wrapMode: Text.Wrap
+            readonly property string draftKind: sheet.host.hasInk ? (sheet.host.hasText ? "Text + ink" : "Ink") : "Text"
+            readonly property string sourceKind: !sheet.result ? "" : !sheet.result.image ? "Saved text" :
+                sheet.result.text ? "Crop + text below" : "Crop only"
+            text: (sheet.result ? "Review for " + sheet.host.assistant + " · " + (sheet.scope === "whole" ?
+                       sheet.result.units + " " + sheet.result.unit + (sheet.result.units === 1 ? "" : "s") :
+                       sheet.scope === "box" ? "Box including corners" : "Visible area") : "Review saved content") +
+                   (sheet.exitOnly ? "" : " · " + draftKind + " draft") +
+                   (sheet.result ? " · " + sourceKind + " · Scroll if needed" : "")
+        }
+        Text {
+            id: disclosure
+            objectName: "contextDisclosure"
+            anchors.top: heading.bottom
+            anchors.topMargin: sheet.gap
+            width: parent.width
+            font.pixelSize: sheet.em
+            wrapMode: Text.Wrap
+            text: sheet.exitOnly ? "Nothing sent. Leaving review restores normal sharing, including recent chat and allowed tools." :
+                  "Sends this draft and reviewed content only. No earlier messages, Web or other document tools." +
+                  (sheet.host.history.remember && !sheet.host.history.error ?
+                      " History saves your question and reply locally, unencrypted." : "")
+        }
+        // On a short Bottom panel the chooser itself can scroll. Keep
+        // a failed read visible even if the user was at the other end.
+        Text {
+            id: problem
+            objectName: "contextIssue"
+            anchors.top: disclosure.bottom
+            anchors.topMargin: sheet.gap
+            visible: !!text
+            width: parent.width
+            font.pixelSize: sheet.em
+            font.weight: Font.DemiBold
+            wrapMode: Text.Wrap
+            text: sheet.issue
+        }
+        Flickable {
+            id: content
+            objectName: "contextScroll"
+            width: parent.width
+            anchors.top: problem.visible ? problem.bottom : disclosure.bottom
+            anchors.bottom: footer.top
+            anchors.topMargin: sheet.gap
+            anchors.bottomMargin: sheet.gap
+            contentWidth: width
+            contentHeight: bodyColumn.height
+            boundsBehavior: Flickable.StopAtBounds
+            flickableDirection: Flickable.VerticalFlick
+            clip: true
+            Column {
+                id: bodyColumn
+                width: content.width
+                spacing: sheet.gap
+                Row {
+                    visible: sheet.choosing && !sheet.exitOnly && sheet.scope !== "box"
+                    spacing: sheet.gap
+                    readonly property int unit: Math.floor((content.width - 2 * spacing) / 3)
+                    KeyButton {
+                        objectName: "contextWhole"
+                        width: parent.unit; height: sheet.button
+                        text: "Whole text"
+                        selected: sheet.scope === "whole"
+                        pressScope: () => sheet.host.tapScope()
+                        onClicked: { sheet.scope = "whole"; sheet.imageScope = null; sheet.issue = "" }
+                    }
+                    KeyButton {
+                        objectName: "contextArea"
+                        width: parent.unit; height: sheet.button
+                        text: "Visible area"
+                        selected: sheet.scope === "area"
+                        pressScope: () => sheet.host.tapScope()
+                        onClicked: { sheet.scope = "area"; sheet.issue = "" }
+                    }
+                    KeyButton {
+                        objectName: "contextBox"
+                        width: parent.unit; height: sheet.button
+                        text: "Draw box"
+                        enabled: sheet.host.contextReady && sheet.host.documentActions && sheet.paper.canSelect
+                        pressScope: () => sheet.host.tapScope()
+                        onClicked: {
+                            const chat = sheet.host
+                            chat.reviewOnly = true
+                            chat.dismissContext()
+                            chat.circle()
+                            chat.needsSelection = true
+                        }
+                    }
+                }
+                KeyButton {
+                    objectName: "contextCropImage"
+                    visible: sheet.choosing && !sheet.exitOnly && sheet.scope !== "whole"
+                    enabled: sheet.host.contextReady
+                    width: parent.width; height: sheet.button
+                    selected: sheet.image
+                    text: "Crop image: " + (sheet.image ? "On · once" : "Off")
+                    pressScope: () => sheet.scopeKey()
+                    onClicked: {
+                        const granting = !sheet.image
+                        sheet.imageScope = granting ? sheet.paper.reviewSource(sheet.scope, true, sheet.host.inputScope()) : null
+                        sheet.issue = granting && !sheet.image ? "Cannot map this area. Check the page and try again." : ""
+                    }
+                }
+                Text {
+                    objectName: "contextHint"
+                    width: parent.width
+                    visible: !!text
+                    font.pixelSize: sheet.em
+                    wrapMode: Text.Wrap
+                    text: sheet.exitOnly ? sheet.host.contextHint :
+                          sheet.xhr ? "Reading locally… Nothing sent to the provider." :
+                          sheet.result ? (picture.status === Image.Error ? "Cannot display the image. Cancel and retry." : "") :
+                          sheet.scope === "whole" ? "All saved text · up to 16 pages or chapters and 32 KiB. No handwriting, scans or separate annotations. Each page or chapter needs text. Draw box uses Circle; tap Review after drawing." :
+                          (sheet.scope === "box" ? "The whole box, including corners. " : "Exposed area of this page. ") +
+                          "PDF text and optional crop, no separate annotations. Notebook: pen strokes only with Crop image, no typed text."
+                }
+                Text {
+                    width: parent.width
+                    visible: sheet.choosing && !sheet.exitOnly
+                    font.pixelSize: sheet.em
+                    wrapMode: Text.Wrap
+                    text: "Saved content may differ from the screen. The PDF text layer can contain invisible text. No OCR."
+                }
+                KeyButton {
+                    objectName: "contextOrdinary"
+                    width: parent.width; height: sheet.button
+                    visible: sheet.choosing && sheet.host.reviewOnly
+                    enabled: sheet.foreground && sheet.host.actionsAvailable
+                    text: "Leave review · restore normal sharing"
+                    pressScope: () => sheet.host.tapScope()
+                    onClicked: {
+                        if (!sheet.host.verifyDocument()) return
+                        sheet.host.reviewOnly = false
+                        sheet.host.dismissContext()
+                    }
+                }
+                Image {
+                    id: picture
+                    objectName: "contextImage"
+                    visible: !!sheet.result && sheet.image
+                    source: sheet.result && sheet.image ? sheet.result.image : ""
+                    cache: false
+                    width: parent.width
+                    height: visible && sourceSize.width > 0 ? Math.min(1536, Math.ceil(width * sourceSize.height / sourceSize.width)) : 0
+                    fillMode: Image.PreserveAspectFit
+                }
+                Text {
+                    id: plain
+                    objectName: "contextText"
+                    width: parent.width
+                    visible: !!text
+                    text: sheet.result ? sheet.result.text : ""
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    font.pixelSize: sheet.em
+                }
+            }
+        }
+        Item {
+            id: footer
+            anchors.bottom: parent.bottom
+            width: parent.width
+            height: sheet.button
+            readonly property int unit: Math.floor((width - sheet.gap) / 2)
+            KeyButton {
+                objectName: "contextCancel"
+                width: footer.unit; height: parent.height
+                text: "Cancel"
+                pressScope: () => sheet.host.tapScope()
+                onClicked: sheet.host.dismissContext()
+            }
+            KeyButton {
+                objectName: "contextPreview"
+                anchors.right: parent.right
+                width: footer.unit; height: parent.height
+                text: "Preview"
+                selected: true
+                visible: sheet.choosing
+                enabled: sheet.host.contextReady
+                pressScope: () => sheet.scopeKey()
+                onClicked: sheet.load()
+            }
+            KeyButton {
+                objectName: "contextSendOnce"
+                anchors.right: parent.right
+                width: footer.unit; height: parent.height
+                text: sheet.host.preparing ? "Checking…" : "Send once"
+                selected: true
+                visible: !!sheet.result
+                enabled: sheet.ready && sheet.host.contextReady
+                pressScope: () => sheet.host.tapScope()
+                onClicked: {
+                    if (sheet.current()) sheet.host.confirmContext()
+                    else sheet.invalidate()
+                }
+            }
+        }
     }
 
     Item {

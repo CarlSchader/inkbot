@@ -51,7 +51,7 @@ Item {
         readonly property var ready: ({ok: true, provider: "custom", demo: false, session: owner,
             version: "0.11.0", updates: false, history: true, historyThreads: true,
             documents: true, documentAccess: {text: true, library: true, images: true},
-            documentActions: true, webSearch: true})
+            documentActions: true, webEngine: "exa", webSearch: true, webPending: false})
         function take(path) {
             const call = chat.calls.shift()
             verify(!!call && call.url === "http://127.0.0.1:47831" + path, path)
@@ -181,7 +181,7 @@ Item {
         function test_directHistoryRecovery() {
             chat.opened = false
             chat.opened = true
-            take("/health").reply(Object.assign({}, ready, {documents: false, webSearch: undefined}))
+            take("/health").reply(Object.assign({}, ready, {documents: false, webEngine: undefined, webSearch: undefined, webPending: undefined}))
             take("/v1/history").reply({error: "private"}, 503)
             verify(!chat.documentsAvailable && !chat.web.available)
             verify(item("historyButton").text.includes("!") && item("historyStatusLabel").text.includes("memory"))
@@ -261,7 +261,7 @@ Item {
                     waitForRendering(chat, 50)
                     compare(position(), before, "A mode or status change moved Send")
                     const note = exposure.text
-                    verify(exposure.visible && note.includes("DuckDuckGo") && note.includes("local AI") && note.includes("cost"))
+                    verify(exposure.visible && note.includes("Exa") && note.includes("local AI") && note.includes("cost"))
                     verify(note.includes("one saved page") && note.includes("without preview"))
                     verify(item("historyStatusLabel").text.includes("unencrypted"))
                     verify(item("webSummary").text.includes("On") && item("documentAccessSummary").text.includes("Library on"))
@@ -276,6 +276,51 @@ Item {
                 waitForRendering(chat, 50)
                 verify(!exposure.visible && item("sharingButton").visible && !chat.canSend)
                 compare(position(), before)
+            }
+        }
+
+        function test_pendingWebDisclosure_data() {
+            return [{tag: "portrait", w: 1404, h: 1872}, {tag: "move", w: 954, h: 1696},
+                    {tag: "landscape", w: 1696, h: 954}, {tag: "compact", w: 480, h: 720},
+                    {tag: "small-wide", w: 800, h: 600}, {tag: "minimum", w: 576, h: 720}]
+        }
+        function test_pendingWebDisclosure(row) {
+            chat.opened = false
+            host.width = row.w
+            host.height = row.h
+            chat.opened = true
+            take("/health").reply(Object.assign({}, ready, {webSearch: false, webPending: true}))
+            take("/v1/history").reply({revision: "b".repeat(32), thread: "", remember: true, messages: []})
+            chat.draft = "Question"
+            const dock = item("chatPanel"), exposure = item("webDisclosure"), send = item("send")
+            for (const bottom of [false, true]) {
+                chat.bottomDocked = bottom
+                dock.heightRatio = 0.01
+                waitForRendering(chat, 60)
+                compare(item("webSummary").text, "Web: Choose")
+                verify(exposure.visible && exposure.text.includes("Web is off until you choose Exa."))
+                verify(exposure.contentWidth <= exposure.width + 1 && exposure.contentHeight <= exposure.height + 1)
+                verify(exposure.mapToItem(dock, exposure.width, exposure.height).y < dock.height)
+                verify(item("editorArea").mapToItem(send, 0, item("editorArea").height).y <= 1)
+            }
+            tap("sharingButton")
+            compare(item("webButton").text, "Web: Choose")
+            verify(item("webButton").detail.includes("Exa"))
+            tap("sheetBack")
+            // Both Send and Ctrl+Enter open the Exa choice sheet without
+            // sending /health or /v1/chat, and keep drafts and attachments.
+            tap("toolsButton")
+            tap("attachView")
+            verify(chat.attachView)
+            for (const shortcut of [false, true]) {
+                if (shortcut) keyClick(Qt.Key_Return, Qt.ControlModifier)
+                else tap("send")
+                verify(chat.web.editing && !chat.composing && !chat.preparing && !chat.calls.length)
+                keyClick(Qt.Key_Return, Qt.ControlModifier)
+                verify(chat.web.editing && !chat.calls.length)
+                keyClick(Qt.Key_Escape)
+                verify(!chat.web.editing && chat.composing && chat.web.needsChoice && !chat.web.allowed)
+                verify(chat.attachView && chat.draft === "Question" && !chat.calls.length)
             }
         }
     }

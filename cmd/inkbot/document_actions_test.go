@@ -260,14 +260,15 @@ func TestDocumentSelectionWithWeb(t *testing.T) {
 		return testPlanResponse(200, webDoneJSON), nil
 	})
 	b.completions.profile.Tools = true
-	b.search = func(ctx context.Context, q string) ([]webResult, error) {
+	b.search = func(ctx context.Context, q, start string) ([]webResult, error) {
 		searches++
-		if calls != 1 || q != "cloud types" {
+		if calls != 1 || q != "cloud types" || start != "" {
 			t.Fatal("automatic or widened search")
 		}
 		return []webResult{toolWebResult()}, nil
 	}
-	body := strings.Replace(selectedRequest(), "{", `{"webSearch":true,`, 1)
+	enableTestWeb(t, b)
+	body := strings.Replace(selectedRequest(), "{", `{"webSearch":true,"webEngine":"exa",`, 1)
 	w := post(b, body)
 	if w.Code != 200 || calls != 2 || searches != 1 || w.Body.String() != `{"reply":"Done.","sources":["Book · page 1","Web · Clouds · example.org"],"sourcePages":[1,0]}`+"\n" {
 		t.Fatal("wrong source order or page targets", w.Body)

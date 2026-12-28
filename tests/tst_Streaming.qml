@@ -55,9 +55,25 @@ Item {
             chat.opened = true
             tryCompare(chat, "checking", false)
             verify(chat.provider === "custom" && chat.streamingAvailable && chat.documentsAvailable
+                   && chat.web.available && chat.web.needsChoice && !chat.web.allowed
+                   && chat.web.choiceState === "pending"
                    && "inkbot-" + chat.session === fixture, "Not the expected test bridge")
 
+            // Fresh tool-capable profiles require an explicit first Web choice
+            // before sending. Confirming Exa returns to the draft without sending.
             chat.draft = "go"
+            mouseClick(control("send"))
+            tryVerify(() => chat.web.editing, 1500, "Pending Web choice did not open before first Send")
+            verify(!chat.request && !chat.busy && chat.draft === "go" && chat.messages.length === 0)
+            waitForRendering(chat, 50)
+            const enable = control("webToggle")
+            tryVerify(() => enable.enabled, 1500)
+            compare(enable.text, "Use Exa")
+            mouseClick(enable)
+            tryVerify(() => !chat.web.editing && !chat.web.pending && chat.web.allowed, 3000, "Use Exa did not save")
+            verify(!chat.web.needsChoice && chat.web.choiceState === "on")
+            verify(!chat.request && !chat.busy && chat.draft === "go" && chat.messages.length === 0)
+
             const start = Date.now()
             const reply = submit()
             compare(control("userMessage").text, "go")
@@ -91,8 +107,8 @@ Item {
             chat.draft = "tool"
             const tool = submit()
             tryCompare(tool, "text", "Checking", 1500)
-            // Web is enabled on this fresh, tool-capable profile. The fake
-            // provider requests only a document, but the reset is generic.
+            // Exa was explicitly enabled above. The fake provider requests
+            // only a document, so no external lookup happens, and reset is generic.
             verify(chat.turn.webSearch)
             tryCompare(control("chatError"), "text", "Checking sources…", 1500)
             verify(chat.busy && !chat.partial && !tool.text.includes("Checking"))

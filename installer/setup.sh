@@ -6,7 +6,7 @@ umask 077
 export LC_ALL=C
 shopt -u nocasematch
 
-version=0.13.0
+version=0.14.0
 app_sha=@APP_SHA256@
 helper_sha=@HELPER_SHA256@
 
@@ -188,7 +188,7 @@ fi
 ssh "${common[@]}" "${master[@]}" "$host" || die 'Could not open SSH. Check USB, the host key and any other sign-in using port 47832.'
 connected=yes
 probe=$(bootstrap probe) || die 'Tablet preflight failed. Resolve the reported problem before retrying.'
-probe_re='^(armv7|arm64) (absent|0\.4\.0|0\.5\.0|0\.6\.0|0\.7\.0|0\.7\.1|0\.8\.0|0\.9\.0|0\.10\.0|0\.11\.0|0\.12\.0|0\.13\.0|manual) (absent|ready) (active|stock)$'
+probe_re='^(armv7|arm64) (absent|0\.4\.0|0\.5\.0|0\.6\.0|0\.7\.0|0\.7\.1|0\.8\.0|0\.9\.0|0\.10\.0|0\.11\.0|0\.12\.0|0\.13\.0|0\.14\.0|manual) (absent|ready) (active|stock)$'
 [[ $probe =~ $probe_re ]] || die 'Unrecognized tablet preflight reply. No install attempted.'
 IFS=' ' read -r arch app xovi ui <<< "$probe"
 say "Tablet: $arch · InkBot: $app · XOVI: $xovi · UI: $ui"
@@ -204,10 +204,12 @@ say 'The model can request excerpts from your library and images of one saved pa
 say 'That can include scans or handwriting from other documents.'
 say 'Before sending, open Sharing → Document access and turn off Saved text to block all three. Choices persist across providers.'
 say 'Circle uses only its box. Crop image and Attach view each need separate approval every time.'
-say 'Web search is on by default in live chats with tools, even with a local model.'
-say 'InkBot can send terms the model picks from your chat or notes to DuckDuckGo.'
+say 'Exa replaces DuckDuckGo for Web search. There is no fallback. Setup does not approve Exa.'
+say 'Saved Web Off stays off. Without a choice or with the old Web On, choose Use Exa or Keep Web off on the tablet, then tap Send again.'
+say 'With Web on, even a local model can ask InkBot to send Exa terms from your chat or notes. Exa sees your IP address and any date filter.'
+say 'Search needs no API key. Extra model requests may cost more.'
 say 'On OpenRouter with Web on, requiring tool support can change the route and price. InkBot does not change your selected model ID.'
-say 'To opt out of Web separately before sending, tap Sharing → Web: On → Turn off.'
+say 'To opt out later, tap Sharing → Web: On → Turn off. Your choice applies across providers.'
 if [[ $app != "$version" ]]; then
     say 'InkBot saves separate chats on the tablet by default, including in demo.'
     say 'Text, ink, replies, activity times and page references are not encrypted.'

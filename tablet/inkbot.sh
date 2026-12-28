@@ -170,7 +170,7 @@ esac
 
 # Reject a competing manual lifecycle action while a confirmed in-app
 # update owns this installation. The managed layouts never enroll.
-app_version=0.13.0
+app_version=0.14.0
 marker=$app/.inkbot-install
 if [ "$base" = "$app" ] && exists "$marker"; then
     case "$1" in
@@ -251,13 +251,13 @@ purge_history() {
     "$base/inkbot" history-purge >/dev/null 2>&1
 }
 
-# Match the bridge's exact boolean record, with or without a final LF.
+# Legacy booleans allow an optional LF. Named Exa consent requires one.
 web_setting() {
     for value in true false; do
         if printf '{"enabled":%s}\n' "$value" | cmp -s - "$1" ||
            printf '{"enabled":%s}' "$value" | cmp -s - "$1"; then return 0; fi
     done
-    return 1
+    printf '%s\n' '{"enabled":true,"engine":"exa"}' | cmp -s - "$1"
 }
 
 # Access settings include the remembered library and image choices even

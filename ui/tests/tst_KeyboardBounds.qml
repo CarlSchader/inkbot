@@ -152,7 +152,8 @@ Item {
             chat.session = "1".repeat(32)
             chat.bridgeState = "ready"
             chat.historySupported = chat.documentsAvailable = true
-            chat.web.identify({session: chat.session, webSearch: true})
+            chat.web.identify({session: chat.session, webEngine: "exa", webSearch: true, webPending: false})
+            verify(chat.web.allowed)
             chat.draft = "Next question"
             keyClick(Qt.Key_End)
             const list = control("transcript"), editor = control("textDraft"), key = control("key_q")

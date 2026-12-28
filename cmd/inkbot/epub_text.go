@@ -57,6 +57,8 @@ func epubParagraph(name string) bool {
 	return false
 }
 
+var errEPUBNoText = errors.New("No readable XHTML body text in this EPUB chapter.")
+
 func (b *epubBook) readChapter(ctx context.Context, n int) (string, error) {
 	if n < 1 || n > len(b.chapters) {
 		return "", errors.New("No such EPUB chapter.")
@@ -122,7 +124,7 @@ func (b *epubBook) readChapter(ctx context.Context, n int) (string, error) {
 	}
 	out := savedPageText(text.String())
 	if !body || out == "" {
-		return "", errors.New("No readable XHTML body text in this EPUB chapter.")
+		return "", errEPUBNoText
 	}
 	return out, nil
 }

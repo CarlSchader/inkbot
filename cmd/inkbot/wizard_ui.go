@@ -173,7 +173,7 @@ input[type=checkbox]{margin:.24rem .55rem 0 0;flex:none;width:1.18rem;height:1.1
 {{else if eq .Step "catalog"}}
   <h1>Choose an OpenRouter model</h1>
   {{if .Picker}}
-    <p>Review the exact model ID before entering your key. Image input supports handwriting; tools enable document and web requests.</p>
+    <p>Review the exact model ID before entering your key. Image input supports handwriting. Tools work with your tablet’s Document access and Web choices.</p>
     <div id="search" hidden>
       <label for="filter">Filter by provider, name or model ID</label>
       <input id="filter" type="search" role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls="models" aria-describedby="hint" placeholder="Try a few letters" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="256">
@@ -280,7 +280,7 @@ input[type=checkbox]{margin:.24rem .55rem 0 0;flex:none;width:1.18rem;height:1.1
 {{define "stamp"}}<input type="hidden" name="form" value="{{.Form}}">{{end}}
 {{define "provider"}}{{if eq . "live"}}Claude API{{else if eq . "chatgpt"}}ChatGPT plan{{else if eq . "openai"}}OpenAI API{{else if eq . "openrouter"}}OpenRouter{{else if eq . "custom"}}Custom server{{else if eq . "demo"}}Offline demo{{end}}{{end}}
 {{define "privacy"}}<div class="note"><p>` + webSearchNotice + `</p><p>` + documentAccessNotice + `</p>` + localChatNotice + `</div>{{end}}
-{{define "sharing"}}{{template "privacy" .}}<p>Questions include recent chat, ink and available document path or title, page and position.</p>{{end}}
+{{define "sharing"}}{{template "privacy" .}}<p>Ordinary live questions can include recent chat, ink and available document path or title, page and position.</p>{{end}}
 {{define "plan"}}<p>Requests count against your plan or permitted credits, with no API-key fallback. <a href="https://chatgpt.com/settings/usage" target="_blank" rel="noopener noreferrer">Manage usage</a></p>{{end}}
 {{define "reuse"}}
   <div class="saved"><strong>Saved on this tablet</strong>
@@ -322,7 +322,7 @@ input[type=checkbox]{margin:.24rem .55rem 0 0;flex:none;width:1.18rem;height:1.1
     </label>
     {{if ne .Mode "live"}}
       <label class="check"><input type="checkbox" name="tools" value="yes" checked><span>Allow document tools and web search
-        <small>Clear to disable both for this profile if your model doesn’t support tools. Otherwise the tablet’s Document access and Web settings still apply.</small></span>
+        <small>Clear to disable both for this profile. Otherwise the tablet’s Document access and Web settings still apply. Checking this box does not approve Exa.</small></span>
       </label>
     {{end}}
     {{if eq .Mode "custom"}}

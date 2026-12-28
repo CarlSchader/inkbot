@@ -87,15 +87,75 @@ Item {
         forall: "∀", exists: "∃", ldots: "…", dots: "…", cdots: "⋯", degree: "°",
         sin: "sin", cos: "cos", tan: "tan", log: "log", ln: "ln", exp: "exp", lim: "lim",
         min: "min", max: "max", quad: "  ", qquad: "    ", ",": " ", ";": " ", " ": " ",
-        "{": "{", "}": "}", "%": "%", "$": "$", "_": "_", "|": "‖"
+        "{": "{", "}": "}", "%": "%", "$": "$", "_": "_", "|": "‖", "#": "#", "&": "&", ":": " ",
+        vartheta: "ϑ", varrho: "ϱ", varpi: "ϖ", varsigma: "ς", ell: "ℓ", hbar: "ℏ", prime: "′",
+        iint: "∬", iiint: "∭", bigcup: "⋃", bigcap: "⋂", ast: "∗", circ: "∘", bullet: "•",
+        oplus: "⊕", otimes: "⊗", sim: "∼", simeq: "≃", cong: "≅", ll: "≪", gg: "≫",
+        implies: "⇒", iff: "⇔", Leftarrow: "⇐", Leftrightarrow: "⇔", leftrightarrow: "↔", gets: "←",
+        longrightarrow: "⟶", Longrightarrow: "⟹", uparrow: "↑", downarrow: "↓", therefore: "∴", because: "∵",
+        neg: "¬", lnot: "¬", land: "∧", lor: "∨", wedge: "∧", vee: "∨", nexists: "∄", ni: "∋",
+        varnothing: "∅", supset: "⊃", supseteq: "⊇", setminus: "∖", perp: "⊥", parallel: "∥", angle: "∠",
+        lbrace: "{", rbrace: "}", lbrack: "[", rbrack: "]", langle: "⟨", rangle: "⟩",
+        lfloor: "⌊", rfloor: "⌋", lceil: "⌈", rceil: "⌉", vert: "|", lvert: "|", rvert: "|",
+        Vert: "‖", lVert: "‖", rVert: "‖", dotsc: "…", dotsb: "⋯", vdots: "⋮", ddots: "⋱",
+        sec: "sec", csc: "csc", cot: "cot", sinh: "sinh", cosh: "cosh", tanh: "tanh", arcsin: "arcsin",
+        arccos: "arccos", arctan: "arctan", det: "det", dim: "dim", gcd: "gcd", ker: "ker", arg: "arg",
+        inf: "inf", sup: "sup", limsup: "lim sup", liminf: "lim inf", mod: "mod", bmod: "mod"
     })
+
+    // Stretch fences with the same measured rules as radicals. This works
+    // for tall stacks without a math font, raster layer or per-glyph scale.
+    function mathPath(b, kind, points, stroke) {
+        for (let i = 1; i < points.length; ++i) {
+            const p = points[i - 1], dx = points[i][0] - p[0], dy = points[i][1] - p[1]
+            rule(b, kind, p[0], p[1], Math.sqrt(dx * dx + dy * dy) + 0.5, stroke,
+                 Math.atan2(dy, dx) * 180 / Math.PI)
+        }
+    }
+    function fenced(value, left, right, px) {
+        const out = box(), stroke = Math.max(1, Math.round(px / 17))
+        const top = -value.up, bottom = value.down, mid = (top + bottom) / 2
+        const bend = Math.min(px * 0.42, (bottom - top) / 5)
+        function side(c) {
+            if (c === ".") return
+            const width = px * (c === "|" ? 0.26 : 0.5)
+            const flip = ")]}⟩⌋⌉".includes(c)
+            const l = out.w + stroke, r = out.w + width - stroke
+            const a = flip ? r : l, b = flip ? l : r, center = (a + b) / 2
+            function path(p) { mathPath(out, "delimiter", p, stroke) }
+            if (c === "|" || c === "‖") {
+                const gap = c === "|" ? 0 : px * 0.09
+                path([[center - gap, top], [center - gap, bottom]])
+                if (gap) path([[center + gap, top], [center + gap, bottom]])
+            } else if ("⟨⟩".includes(c)) {
+                path([[b, top], [a, mid], [b, bottom]])
+            } else if ("()".includes(c)) {
+                path([[b, top], [center, top + bend / 2], [a, top + 2 * bend],
+                      [a, bottom - 2 * bend], [center, bottom - bend / 2], [b, bottom]])
+            } else if ("{}".includes(c)) {
+                path([[b, top], [center, top + bend / 2], [center, mid - bend / 2], [a, mid],
+                      [center, mid + bend / 2], [center, bottom - bend / 2], [b, bottom]])
+            } else {
+                path([[a, top], [a, bottom]])
+                if (!"⌊⌋".includes(c)) path([[l, top], [r, top]])
+                if (!"⌈⌉".includes(c)) path([[l, bottom], [r, bottom]])
+            }
+            out.w += width
+        }
+        side(left)
+        place(out, value, out.w, 0)
+        side(right)
+        out.up += stroke
+        out.down += stroke
+        return out
+    }
 
     // A bounded TeX subset. Unknown or unbalanced expressions are shown
     // literally instead of silently dropping a command or changing its meaning.
     function formula(source, size, display) {
         if (!source.trim() || source.length > 512)
             return null
-        let offset = 0, budget = 112
+        let offset = 0, budget = 112, cells = 36, style = null
         function space() {
             while (offset < source.length && /\s/.test(source[offset])) ++offset
         }
@@ -107,6 +167,96 @@ Item {
             if (!b.w || source[offset++] !== "}") throw "group"
             return b
         }
+        // Permit just one unbraced letter or digit. Never eat a control,
+        // separator, operator or comment as a missing operand.
+        function operand(px, depth) {
+            space()
+            if (source[offset] === "{") return group(px, depth)
+            if (!/^[a-zA-Z0-9]$/.test(source[offset] || "")) throw "operand"
+            return atom(px, depth + 1)
+        }
+        function command() {
+            const token = /^([a-zA-Z]+|.)/.exec(source.slice(offset))
+            if (!token) throw "control"
+            offset += token[1].length
+            return token[1]
+        }
+        function at(name) {
+            return source.startsWith("\\" + name, offset) && !/[a-zA-Z]/.test(source[offset + 1 + name.length] || "")
+        }
+        function delimiter() {
+            space()
+            let c = source[offset++]
+            if (c === "{" || c === "}") throw "unescaped brace"
+            if (c === "\\") c = symbols[command()]
+            if (typeof c !== "string" || c.length !== 1 || !".()[]{}|‖⟨⟩⌈⌉⌊⌋".includes(c)) throw "delimiter"
+            return c
+        }
+        function name() {
+            space()
+            const token = /^\{([a-zA-Z]+\*?)\}/.exec(source.slice(offset))
+            if (!token) throw "name"
+            offset += token[0].length
+            return token[1]
+        }
+        function environment(px, depth) {
+            const env = name(), which = env.replace(/\*$/, "")
+            const align = ["align", "aligned", "split"].includes(which)
+            const single = ["equation", "gather", "gathered"].includes(which)
+            const sides = ({matrix: "..", smallmatrix: "..", pmatrix: "()", bmatrix: "[]", Bmatrix: "{}",
+                            vmatrix: "||", Vmatrix: "‖‖", cases: "{.", array: ".."})[env]
+            if (which !== env && !["align", "equation", "gather"].includes(which)) throw "star"
+            if (!display && (align || single)) throw "display"
+            if (!align && !single && typeof sides !== "string") throw "environment"
+            const spec = env === "array" ? name() : ""
+            if (spec && !/^[lcr]{1,6}$/.test(spec)) throw "columns"
+            const rows = [], widths = [], gap = px * 0.32
+            let height = 0
+            // Separators end a cell, not a nested group, text label or grid.
+            while (true) {
+                if (rows.length === 8) throw "rows"
+                const row = {items: [], up: 0, down: 0}
+                do {
+                    const i = row.items.length
+                    if (i) ++offset // ampersand
+                    if (i === 6 || --cells < 0) throw "cells"
+                    const value = sequence(env === "smallmatrix" ? small(px) : px, depth + 1, "cell")
+                    if (!value.w && !(align && i % 2 === 0 && source[offset] === "&")) throw "empty"
+                    row.items.push(value)
+                    widths[i] = Math.max(widths[i] || 0, value.w)
+                    row.up = Math.max(row.up, value.up)
+                    row.down = Math.max(row.down, value.down)
+                } while (source[offset] === "&")
+                const count = row.items.length
+                if ((rows.length && count !== rows[0].items.length) || (single && count !== 1)
+                        || (env === "cases" && count > 2) || (spec && count !== spec.length)) throw "columns"
+                rows.push(row)
+                height += row.up + row.down + gap
+                if (at("end")) break
+                if (!source.startsWith("\\\\", offset) || which === "equation") throw "row break"
+                offset += 2
+                space()
+                if (at("end")) break
+                if (source[offset] === "[") throw "row spacing"
+            }
+            offset += 4
+            if (name() !== env) throw "end"
+            if (which === "equation") return rows[0].items[0]
+            const grid = box()
+            let y = -(height - gap) / 2 - px * 0.28
+            for (const row of rows) {
+                let x = 0
+                for (let i = 0; i < row.items.length; ++i) {
+                    if (i) x += px * (align && i % 2 ? 0.08 : 0.8)
+                    const c = row.items[i], extra = widths[i] - c.w
+                    const side = spec ? spec[i] : align ? (i % 2 ? "l" : "r") : env === "cases" ? "l" : "c"
+                    place(grid, c, x + (side === "l" ? 0 : side === "r" ? extra : extra / 2), y + row.up)
+                    x += widths[i]
+                }
+                y += row.up + row.down + gap
+            }
+            return sides && sides !== ".." ? fenced(grid, sides[0], sides[1], px) : grid
+        }
         function atom(px, depth) {
             space()
             if (depth > 8 || --budget < 0 || offset >= source.length) throw "limit"
@@ -115,67 +265,122 @@ Item {
             offset += ch.length
             if (/[}_^&$%#]/.test(ch)) throw "unsupported"
             if (ch === "\\") {
-                const token = /^([a-zA-Z]+|.)/.exec(source.slice(offset))
-                if (!token) throw "control"
-                const command = token[1]
-                offset += command.length
+                const cmd = command()
                 const gap = px * 0.14, stroke = Math.max(1, Math.round(px / 17))
-                if (command === "frac" || command === "dfrac" || command === "tfrac") {
+                if (cmd === "begin") return environment(px, depth)
+                if (cmd === "left") {
+                    const left = delimiter(), value = sequence(px, depth + 1, "pair")
+                    if (!value.w || !at("right")) throw "right"
+                    offset += 6
+                    return fenced(value, left, delimiter(), px)
+                }
+                if (cmd === "boxed") {
+                    const answer = group(px, depth), frame = box(), pad = gap + stroke
+                    place(frame, answer, pad, 0)
+                    frame.w += pad
+                    frame.up += pad
+                    frame.down += pad
+                    for (const y of [-frame.up + stroke / 2, frame.down - stroke / 2])
+                        rule(frame, "boxEdge", 0, y, frame.w, stroke)
+                    for (const x of [0, frame.w - stroke])
+                        rule(frame, "boxEdge", x, (frame.down - frame.up) / 2, stroke, frame.up + frame.down)
+                    return frame
+                }
+                if (/^[dt]?(frac|binom)$/.test(cmd)) {
                     const s = Math.max(8, Math.round(px * 0.88))
-                    const top = group(s, depth), bottom = group(s, depth)
+                    const top = operand(s, depth), bottom = operand(s, depth)
                     const f = box(), axis = -px * 0.28
                     f.w = Math.max(top.w, bottom.w) + 2 * gap
                     place(f, top, (f.w - top.w) / 2, axis - gap - top.down)
                     place(f, bottom, (f.w - bottom.w) / 2, axis + gap + bottom.up)
+                    if (cmd.endsWith("binom")) return fenced(f, "(", ")", px)
                     rule(f, "fraction", 0, axis, f.w, stroke)
                     return f
                 }
-                if (command === "bar" || command === "overline") {
-                    const value = group(px, depth)
-                    rule(value, "overline", 0, -value.up, value.w, stroke)
-                    value.up += stroke
+                if (["bar", "overline", "underline", "hat", "widehat", "vec", "overrightarrow"].includes(cmd)) {
+                    const value = operand(px, depth), w = value.w, y = -value.up
+                    if (cmd === "underline") {
+                        rule(value, cmd, 0, value.down, w, stroke)
+                        value.down += stroke
+                    } else if (cmd === "bar" || cmd === "overline") {
+                        rule(value, "overline", 0, y, w, stroke)
+                        value.up += stroke
+                    } else {
+                        const d = Math.min(gap, w / 3)
+                        if (cmd.endsWith("hat")) mathPath(value, "hat", [[0, y], [w / 2, y - d], [w, y]], stroke)
+                        else {
+                            rule(value, "vector", 0, y - d, w, stroke)
+                            mathPath(value, "vector", [[w - 2 * d, y - 2 * d], [w, y - d], [w - 2 * d, y]], stroke)
+                        }
+                        value.up += 2 * d + stroke
+                    }
                     return value
                 }
-                if (command === "sqrt") {
-                    const radicand = group(px, depth), root = box()
-                    const left = 0.84 * px, top = -radicand.up - gap / 2
+                if (cmd === "sqrt") {
+                    space()
+                    let degree = null
+                    if (source[offset] === "[") {
+                        ++offset
+                        degree = sequence(small(px), depth + 1, "index")
+                        if (!degree.w || source[offset++] !== "]") throw "index"
+                    }
+                    const radicand = operand(px, depth), root = box()
+                    const shift = degree ? Math.max(0, degree.w - gap) : 0
+                    const left = shift + 0.84 * px, top = -radicand.up - gap / 2
                     place(root, radicand, left + gap, 0)
                     root.up = -top + stroke
                     root.w += gap
-                    const path = [[0, -px * 0.19], [px * 0.2, -px * 0.29],
-                                  [px * 0.45, radicand.down * 0.7], [left, top], [root.w, top]]
-                    for (let i = 1; i < path.length; ++i) {
-                        const p = path[i - 1], dx = path[i][0] - p[0], dy = path[i][1] - p[1]
-                        rule(root, "radical", p[0], p[1], Math.sqrt(dx*dx + dy*dy) + 0.5, stroke,
-                             Math.atan2(dy, dx) * 180 / Math.PI)
-                    }
+                    if (degree) place(root, degree, 0, -px * 0.4 - degree.down)
+                    mathPath(root, "radical", [[shift, -px * 0.19], [shift + px * 0.2, -px * 0.29],
+                             [shift + px * 0.45, radicand.down * 0.7], [left, top], [root.w, top]], stroke)
                     return root
                 }
-                if (["text", "mathrm", "mathbf", "mathit"].includes(command)) {
-                    const literal = /^\{([^{}\\]+)\}/.exec(source.slice(offset))
-                    if (!literal) throw "text"
-                    offset += literal[0].length
-                    return glyph(literal[1], command === "mathbf" ? "bold" : command === "mathit" ? "italic" : "", px)
+                if (["mathrm", "mathbf", "mathit", "mathtt"].includes(cmd)) {
+                    const previous = style
+                    style = cmd === "mathbf" ? "bold" : cmd === "mathit" ? "italic" : cmd === "mathtt" ? "code" : ""
+                    const value = group(px, depth)
+                    style = previous
+                    return value
                 }
-                if ((command === "left" || command === "right") && /[()[\]|]/.test(source[offset]))
-                    ch = source[offset++]
-                else {
-                    ch = symbols[command]
-                    if (typeof ch !== "string") throw "unknown"
+                if (["text", "textbf", "textit", "textrm", "operatorname"].includes(cmd)) {
+                    space()
+                    const literal = /^\{((?:[^{}\\\r\n$%#&_^~]|\\[{}%#&_$])+)\}/.exec(source.slice(offset))
+                    if (!literal || !literal[1].trim()) throw "text"
+                    offset += literal[0].length
+                    return glyph(literal[1].replace(/\\(.)/g, "$1"), cmd === "textbf" ? "bold" : cmd === "textit" ? "italic" : "", px)
+                }
+                if (cmd === "mathbb") {
+                    const letter = name()
+                    ch = ({C: "ℂ", H: "ℍ", N: "ℕ", P: "ℙ", Q: "ℚ", R: "ℝ", Z: "ℤ"})[letter]
+                } else ch = symbols[cmd]
+                if (typeof ch !== "string") throw "unknown"
+            }
+            const large = ["∑", "∏", "∫", "∮", "∬", "∭", "⋃", "⋂"].includes(ch)
+            const operator = large || ["lim", "lim sup", "lim inf", "inf", "sup", "min", "max"].includes(ch)
+            if (ch === "-") ch = "−"
+            if (/[+−=<>±∓≈≠≤≥→⇒×÷·⇐⇔∈∉∧∨⊂⊃⊆⊇≡]/.test(ch)) ch = " " + ch + " "
+            const font = style === null ? (/^[a-zA-Z]$/.test(ch) ? "italic" : "") : style
+            const b = glyph(ch, font, large ? Math.round(px * (display ? 1.45 : 1.18)) : px)
+            // The italic f projects beyond its advance into a following '('.
+            if (font === "italic" && ch === "f") b.w += px * 0.16
+            b.limits = operator && display
+            if (operator) {
+                space()
+                if (at("limits") || at("nolimits")) {
+                    ++offset
+                    b.limits = command() === "limits"
                 }
             }
-            const operator = ["∑", "∏", "∫", "∮", "lim"].includes(ch)
-            const large = operator && ch !== "lim" ? Math.round(px * (display ? 1.45 : 1.18)) : px
-            if (ch === "-") ch = "−"
-            if (/[+−=<>±∓≈≠≤≥→⇒×÷·]/.test(ch)) ch = " " + ch + " "
-            const b = glyph(ch, /^[a-zA-Z]$/.test(ch) ? "italic" : "", large)
-            b.limits = operator && display
             return b
         }
-        function sequence(px, depth) {
+        function sequence(px, depth, until = "") {
+            if (depth > 8) throw "depth"
             const out = box()
             space()
             while (offset < source.length && source[offset] !== "}") {
+                if (until === "index" && source[offset] === "]") break
+                if (until === "pair" && at("right")) break
+                if (until === "cell" && (source[offset] === "&" || source.startsWith("\\\\", offset) || at("end"))) break
                 const base = atom(px, depth)
                 let sup = null, sub = null
                 space()
@@ -205,7 +410,7 @@ Item {
         }
         try {
             const result = sequence(size, 0)
-            return offset === source.length && result.w ? result : null
+            return offset === source.length && result.w && result.runs.length + result.rules.length <= 240 ? result : null
         } catch (error) { return null }
     }
 
@@ -215,7 +420,7 @@ Item {
         if (!source || source.length > 8192 || width < 6 * em || !/[#>`*_~$\\]|\]\(|(^|\n)\s*(?:[-+]|\d+[.)])\s/.test(source))
             return null
         const lines = source.replace(/\r\n?/g, "\n").split("\n")
-        if (lines.length > 140) return null
+        if (lines.length > 140 || lines.some(row => row.length > 2048)) return null
         const result = box(), edge = width - em * 0.12
         const codeSize = Math.max(9, Math.round(em * 0.88))
         let y = 0, changed = false, tokens = 0, formulas = 0
@@ -283,108 +488,198 @@ Item {
             if (mark) place(b, mark, b.w, 0)
             return b
         }
-        function inline(value, style, size) {
-            const spans = /`[^`]+`|!?\[[^\[\]]*\]\([^()]*\)|\\\(.+?\\\)|\$(?![\s$])[^$]*[^\s$]\$(?![$\w])|\*\*[^*]+\*\*|__[^_]+__|\*[^*]+\*|_[^_]+_/g
+        // A dollar sign or a fence label alone isn't enough to make prices,
+        // shell variables or sample code into equations. Prefer literal text.
+        function plausible(text, single) {
+            if (text.length > 512 || /["`]|==|=>|:=|\/\//.test(text)) return false
+            if (/\\[a-zA-Z]+/.test(text)) return true
+            const terms = text.replace(/\b(?:sin|cos|tan|log|lim|exp|max|min)\b/g, "")
+            if (/^[A-Z][A-Z0-9_]+$/.test(text) || /[A-Za-z]{3,}/.test(terms)) return false
+            if (!single) return /[A-Za-z0-9α-ωΑ-Ω]/.test(text)
+            if (/^[+-]?[\d., ]+(?:[-–—][\d., ]*)?$/.test(text)) return false
+            return /^[A-Za-zα-ωΑ-Ω]$/.test(text) || /[=+^_*/×÷±≤≥−-]/.test(text)
+        }
+        // Look ahead only to a bounded closing delimiter. Leave the following
+        // display or code block alone if this one was never closed. A negative
+        // row restricts scanning to the supplied string (fence or emphasis).
+        function expression(value, at, open, row) {
+            const env = open.startsWith("\\begin")
+            const end = env ? "\\end" + open.slice(6) : open === "\\[" ? "\\]" : open === "\\(" ? "\\)" : open
+            let rest = value.slice(at), from = open.length, close
+            while (true) {
+                close = rest.indexOf(end, from)
+                if (close >= 0) {
+                    let j = close
+                    while (j > 0 && rest[j - 1] === "\\") --j
+                    if ((close - j) % 2 === 0) break
+                    from = close + 1
+                    continue
+                }
+                if (open === "$" || row < 0 || row + 1 >= lines.length || rest.length > 512) return null
+                const next = lines[row + 1].trim()
+                if (!next || (env && next.includes(open)) || /^(?:```|~~~|\\\[|\\\()/.test(next) || (next.startsWith("$$") &&
+                        (open !== "$$" || next.slice(2).includes("$$")))) return null
+                from = rest.length
+                rest += "\n" + lines[++row]
+            }
+            const raw = rest.slice(0, close + end.length), tail = rest.slice(raw.length)
+            let body = env ? raw : rest.slice(open.length, close)
+            // Do not steal a later, well-formed expression or inline code
+            // as part of an unterminated opener.
+            if (!env && /\\\[|\\\(|`|\$\$/.test(body)) return null
+            if (open === "$" && (/^\s|\s$/.test(body) || /^[\w$]/.test(tail) || !plausible(body, true))) return null
+            if (open === "$$" && /^[\w\\]/.test(tail) && tail.includes("$$")) return null
+            if (/^[\w\\/$]|^\.\w/.test(tail) || (open === "$$" && !plausible(body, false))) body = ""
+            return {raw, body: body.replace(/\n/g, " "), tail, row, display: env || open === "$$" || open === "\\["}
+        }
+        function fencedMath(body) {
+            const open = /^(?:\\\[|\\\(|\$\$?)/.exec(body)
+            if (!open) {
+                // Never concatenate independent rows into a single equation.
+                if (body.includes("\n") && !body.includes("\\begin{")) return null
+                return plausible(body, false) ? math(body.replace(/\n/g, " "), true) : null
+            }
+            const m = expression(body, 0, open[0], -1)
+            if (!m || !m.body || !/^\s*[.,;:!?。！？、，；：]?$/.test(m.tail)) return null
+            return math(m.body, true, m.tail.trim())
+        }
+        const punctuation = /^\s*([.,;:!?。！？、，；：])(?=\s|$)/
+        let centered = false
+        function display(b) {
+            centered = changed = true
+            left = (edge - b.w) / 2
+            spaceWidth = 0
+            y += em * 0.2
+            add(b, false)
+        }
+        function inline(value, style, size, row) {
+            const spans = /`+|!?\[[^\[\]]*\]\([^()]*\)|\\\(|\\\[|\\begin\{[a-zA-Z]+\*?\}|\$+|\*\*[^*]+\*\*|__[^_]+__|\*[^*]+\*|_[^_]+_/g
             let pos = 0, match
             while ((match = spans.exec(value))) {
-                const token = match[0], first = token[0]
-                if (first === "$" && /[\\$\w]/.test(value[match.index - 1] || ""))
-                    continue
-                if ((first === "_" || first === "*") && /\w/.test(value[match.index - 1] || "")
-                        && /\w/.test(value[spans.lastIndex] || ""))
-                    continue
-                literal(value.slice(pos, match.index), style, size)
-                pos = spans.lastIndex
+                const token = match[0], first = token[0], at = match.index
+                const before = value[at - 1] || "", after = value[spans.lastIndex] || ""
                 if (first === "\\" || first === "$") {
-                    const cut = first === "$" ? 1 : 2
-                    const b = math(token.slice(cut, -cut), false)
-                    if (!b) {
-                        literal(token, style, size)
+                    // A path segment can be non-Latin. Test the separators,
+                    // not all non-ASCII letters preceding a formula in prose.
+                    if (/[\w\\/$"'`~.]/.test(before) || (first === "$" && token.length > 2)) continue
+                    const prefix = value.slice(0, at)
+                    if (/(?:^|\W)[A-Za-z]:$|[\\/][^\s\\/]*$/.test(prefix)) continue
+                    if (token === "$" && /\d/.test(after) && /\b(?:price|pay|cost|total):?\s*$/i.test(prefix)) continue
+                    const m = expression(value, at, token, row)
+                    if (!m) {
+                        if (token === "$") continue
+                        const next = /\\\[|\\\(|\\begin\{|`|\$/.exec(value.slice(spans.lastIndex))
+                        if (!next) break
+                        // Shield malformed scripts from Markdown, but resume at
+                        // the next independent opening mark on this line.
+                        const resume = spans.lastIndex + next.index
+                        literal(value.slice(pos, resume), style, size)
+                        pos = spans.lastIndex = resume
                         continue
                     }
-                    add(b, false)
+                    literal(value.slice(pos, at), style, size)
+                    const mark = m.display && punctuation.exec(m.tail)
+                    const b = m.body && math(m.body, m.display, mark ? mark[1] : "")
+                    value = m.tail
+                    row = m.row
+                    pos = spans.lastIndex = 0
+                    if (!b) {
+                        const parts = m.raw.split("\n")
+                        for (let i = 0; i < parts.length; ++i) {
+                            if (i) flush()
+                            literal(parts[i], style, size)
+                        }
+                        continue
+                    }
+                    if (mark) value = value.slice(mark[0].length)
+                    if (m.display && row >= 0 && !line.w && !left && !value.trim()) display(b)
+                    else add(b, false)
                 } else if (first === "`") {
-                    literal(token.slice(1, -1), "code", codeSize)
-                } else if (first === "[" || first === "!") {
-                    // Only show the label, never interpret a destination.
-                    literal(token.slice(token.indexOf("[") + 1, token.indexOf("]")) || "[image]", style, size)
+                    const marks = /`+/g
+                    marks.lastIndex = spans.lastIndex
+                    let close
+                    while ((close = marks.exec(value)) && close[0] !== token) {}
+                    if (!close) break
+                    literal(value.slice(pos, at), style, size)
+                    literal(value.slice(spans.lastIndex, close.index), "code", codeSize)
+                    pos = spans.lastIndex = marks.lastIndex
                 } else {
-                    const count = first === token[1] ? 2 : 1
-                    literal(token.slice(count, -count), count === 2 ? "bold" : "italic", size)
+                    // Subscripts and identifiers are not Markdown emphasis.
+                    if ((first === "_" || first === "*") && (/[\w}\])\\]/.test(before) || /\w/.test(after)
+                            || /^[_*]+\s|\s[_*]+$/.test(token))) {
+                        // The other marker might belong to a later code span,
+                        // passive link, or equation. Skip just this opener.
+                        spans.lastIndex = at + (token[1] === first ? 2 : 1)
+                        continue
+                    }
+                    literal(value.slice(pos, at), style, size)
+                    pos = spans.lastIndex
+                    if (first === "[" || first === "!") {
+                        // Only show the label, never interpret a destination.
+                        literal(token.slice(token.indexOf("[") + 1, token.indexOf("]")) || "[image]", style, size)
+                    } else {
+                        const count = first === token[1] ? 2 : 1
+                        const inner = token.slice(count, -count), font = count === 2 ? "bold" : "italic"
+                        if (row >= 0 && /[\\$`\[]/.test(inner)) inline(inner, font, size, -1)
+                        else literal(inner, font, size)
+                    }
                 }
                 changed = true
             }
             literal(value.slice(pos), style, size)
+            return row
         }
         try {
             for (let i = 0; i < lines.length; ++i) {
                 let value = lines[i]
-                if (value.length > 2048) return null
+                centered = false
                 line = box()
                 left = 0
                 right = edge
                 space = ""
                 spaceWidth = 0
                 const raw = value.trim(), start = y
-                const fence = /^(```|~~~)[\w+.-]*$/.exec(raw)
+                const fence = /^(`{3,}|~{3,})(.*)$/.exec(raw)
                 if (fence) {
+                    const first = i + 1
+                    while (++i < lines.length) {
+                        const close = lines[i].trim()
+                        if (close.startsWith(fence[1]) && /^(?:`+|~+)$/.test(close)) break
+                    }
+                    if (i === lines.length) return null
+                    if (/^(?:math|latex|tex)$/i.test(fence[2].trim())) {
+                        const b = fencedMath(lines.slice(first, i).join("\n").trim())
+                        if (b) {
+                            display(b)
+                            flush()
+                            y += em * 0.2
+                            continue
+                        }
+                    }
                     changed = true
                     left = em * 0.4
                     right -= left
                     y += left
-                    while (++i < lines.length && lines[i].trim() !== fence[1]) {
-                        literal(lines[i], "code", codeSize)
+                    for (let n = first; n < i; ++n) {
+                        literal(lines[n], "code", codeSize)
                         flush()
                     }
-                    if (i === lines.length) return null
                     y += left
                     rule(result, "code", 0, (start + y) / 2, edge, y - start)
-                    continue
-                }
-                const end = raw.startsWith("\\[") ? "\\]" : raw.startsWith("$$") ? "$$" : ""
-                if (end) {
-                    // Look ahead without consuming a following display or code
-                    // fence if the model omitted this expression's closing mark.
-                    let last = i, expression = raw.slice(2)
-                    while (!expression.includes(end) && last + 1 < lines.length && expression.length <= 512) {
-                        const next = lines[last + 1].trim()
-                        if (/^(?:\\\[|```|~~~)/.test(next) || (next.startsWith("$$")
-                                && (end !== "$$" || next.slice(2).includes("$$"))))
-                            break
-                        expression += " " + next
-                        ++last
-                    }
-                    const close = expression.indexOf(end)
-                    const suffix = close < 0 ? "" : expression.slice(close + 2).trim()
-                    const b = close >= 0 && /^[.,;:!?。！？、，；：]?$/.test(suffix)
-                              ? math(expression.slice(0, close), true, suffix) : null
-                    if (!b) {
-                        // Keep the bad expression literal, not the whole reply.
-                        if (close < 0) last = i
-                        for (let n = i; n <= last; ++n) {
-                            if (lines[n].length > 2048) return null
-                            literal(lines[n], "", em)
-                            flush()
-                        }
-                        i = last
-                        continue
-                    }
-                    i = last
-                    changed = true
-                    y += em * 0.2
-                    left = (edge - b.w) / 2
-                    add(b, false)
-                    flush()
-                    y += em * 0.2
                     continue
                 }
                 const heading = /^(#{1,6})\s+/.exec(value)
                 const marker = /^( {0,6})([-*+]|\d{1,3}[.)])\s+/.exec(value)
                 const quote = /^>\s?/.exec(value)
+                if ((!marker && /^(?: {4}|\t)/.test(value)) || /<(?:code|pre)>/i.test(value)) {
+                    literal(value, "", em)
+                    flush()
+                    continue
+                }
                 if (heading) {
                     changed = true
                     if (y) y += em * 0.18
-                    inline(value.slice(heading[0].length), "bold", Math.round(em * (heading[1].length === 1 ? 1.26 : 1.12)))
+                    i = inline(value.slice(heading[0].length), "bold", Math.round(em * (heading[1].length === 1 ? 1.26 : 1.12)), i)
                 } else {
                     if (marker) {
                         changed = true
@@ -396,14 +691,16 @@ Item {
                         left = em * 0.64
                         value = value.slice(quote[0].length)
                     }
-                    inline(value, "", em)
+                    i = inline(value, "", em, i)
                 }
                 flush()
+                if (centered) y += em * 0.2
                 if (quote) rule(result, "quote", 0, (start + y) / 2, Math.max(2, em * 0.12), y - start)
             }
         } catch (error) { return null }
         result.height = Math.ceil(y)
-        return changed ? result : null
+        // A final quote or code rule is added after its last line flush.
+        return changed && result.runs.length + result.rules.length <= 360 ? result : null
     }
 
     // Follow a live answer until the reader scrolls away. Scrolling back to
@@ -680,6 +977,8 @@ Item {
                             visible: !!text
                             width: parent.width
                             text: bubble.webStatus === "unavailable" ? "Web search unavailable" :
+                                  bubble.webStatus === "limited" ? "Exa rate limit reached" :
+                                  bubble.webStatus === "denied" ? "Exa access denied" :
                                   bubble.webStatus === "empty" ? "No web results" : ""
                             textFormat: Text.PlainText
                             wrapMode: Text.WordWrap

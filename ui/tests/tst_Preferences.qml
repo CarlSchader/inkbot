@@ -88,9 +88,10 @@ Item {
         function health(extra = {}) {
             const xhr = request("/health")
             compare(xhr["X-InkBot-Access"], "1")
+            compare(xhr["X-InkBot-Web"], "2")
             xhr.reply(Object.assign({ok: true, provider: "openrouter", demo: false, session: session,
                 documents: true, documentActions: true, documentAccess: choices,
-                openRouterModel: model, webSearch: true}, extra))
+                openRouterModel: model, webEngine: "exa", webSearch: true, webPending: false}, extra))
         }
         function active() {
             return {text: control("savedText").selected, library: control("searchLibrary").selected,
@@ -125,7 +126,7 @@ Item {
         }
         function checkGrant(library, images) {
             const body = ask()
-            verify(body.webSearch && body.documents.requireCurrent && body.documents.sourcePages)
+            verify(body.webSearch && body.webEngine === "exa" && body.documents.requireCurrent && body.documents.sourcePages)
             compare(body.documents.id, book)
             compare(body.documents.library, library)
             compare(body.documents.images, images)
@@ -158,7 +159,7 @@ Item {
             tap("accessDone")
             verify(disclosure.text.includes("Saved text off") && disclosure.text.includes("Library and images paused"))
             const paused = ask()
-            verify(!paused.documents && paused.webSearch)
+            verify(!paused.documents && paused.webSearch && paused.webEngine === "exa")
             chat.opened = false
             chat.opened = true
             health()
@@ -242,7 +243,7 @@ Item {
             tryVerify(() => chat.sent.length > 0)
             const xhr = request("/v1/chat")
             const body = JSON.parse(xhr.body)
-            verify(body.pageImage && !body.documents && body.webSearch)
+            verify(body.pageImage && !body.documents && body.webSearch && body.webEngine === "exa")
             xhr.reply({reply: "OK"})
             compare(active(), choices)
             verify(!chat.attachView)

@@ -85,18 +85,55 @@ Rectangle {
                 verify(doc.rules.some(r => r.kind === "radical") && doc.runs.some(r => r.text === "After" && r.style === "bold"))
             }
         }
+        function test_completedAnswers_data() {
+            return [
+                {tag: "boxed", text: "\\[\\boxed{x}\\]", symbol: "x"},
+                {tag: "dollars", text: "$$\\boxed{3}$$", symbol: "3"},
+                {tag: "punctuation", text: "\\[\\boxed{x}\\].", symbol: "x", period: true},
+                {tag: "prose", text: "Use \\[\\boxed{\\frac{a}{b}}\\] here.", symbol: "a", prose: true},
+                {tag: "matrix", text: "$$\n\\begin{matrix}\na&b\n\\end{matrix}\n$$"},
+                {tag: "fence", text: "```latex\n\\begin{bmatrix}a&b\\\\c&d\\end{bmatrix}\n```", bracketed: true}
+            ]
+        }
+        function test_completedAnswers(row) {
+            const answer = "**Result**\n" + row.text + "\nPrice: $5 and `\\boxed{raw}`"
+            for (const width of [320, 640]) {
+                thread.width = width
+                thread.messages = [{role: "assistant", pending: true}]
+                thread.partial = answer
+                const live = findChild(thread, "liveReply")
+                verify(live.text === answer && live.textFormat === Text.PlainText && !runs(live).length)
+                const body = show(answer), items = runs(body)
+                const glyph = s => items.find(r => r.text === s)
+                compare(thread.messages[0].text, answer)
+                verify(items.some(r => r.text.includes("$5")) && !!glyph("\\boxed{raw}"))
+                verify(items.every(r => r.textFormat === Text.PlainText && r.x >= -1 && r.x + r.width <= body.width + 1))
+                if (row.symbol) {
+                    verify(!!glyph(row.symbol) && !!findChild(body, "boxEdge"))
+                    if (row.period) verify(!!glyph(".") && glyph(".").x > glyph(row.symbol).x)
+                    if (row.prose) verify(!!findChild(body, "fraction") && !!glyph("Use") && !!glyph("here."))
+                } else {
+                    verify(!!glyph("a") && !!glyph("b") && glyph("a").x < glyph("b").x)
+                    verify(!items.some(r => /[&`]|\\(begin|end)/.test(r.text)))
+                    if (row.bracketed) {
+                        verify(!!findChild(body, "delimiter") && !!glyph("c") && !!glyph("d"))
+                        verify(glyph("a").y < glyph("c").y && glyph("b").y < glyph("d").y)
+                    }
+                }
+            }
+        }
         function test_localDisplayFallback_data() {
             return [
-                {tag: "unsupported", text: "\\[\\boxed{x}\\]"},
+                {tag: "unsupported", text: "\\[\\colorbox{red}{x}\\]"},
                 {tag: "group", text: "\\[\\frac{1}\\]"},
                 {tag: "unclosed", text: "\\[\\unknown{x}"},
                 {tag: "unclosed-dollar", text: "$$x_{1}"},
                 {tag: "wide", text: "\\[" + "M".repeat(80) + "\\]"},
                 {tag: "oversize", text: "\\[" + "M".repeat(534) + "\\]"},
-                {tag: "multiline", text: "$$\n\\begin{matrix}\na&b\n\\end{matrix}\n$$"},
+                {tag: "multiline", text: "$$\n\\begin{tabular}{cc}\na&b\n\\end{tabular}\n$$"},
                 {tag: "trailing-word", text: "\\[x\\]extra"},
-                {tag: "dollars", text: "$$\\boxed{3}$$"},
-                {tag: "punctuation", text: "\\[\\boxed{x}\\]."}
+                {tag: "dollars", text: "$$\\colorbox{red}{3}$$"},
+                {tag: "punctuation", text: "\\[\\colorbox{red}{x}\\]."}
             ]
         }
         function test_localDisplayFallback(row) {

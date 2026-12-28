@@ -32,6 +32,7 @@ type bridge struct {
 	active      atomic.Pointer[activeChat]
 	handles     chatHandles
 	views       *viewServer
+	reviews     contextTickets
 	updates     *updateManager
 	history     *historyStore
 	layout      layoutSettings
@@ -84,6 +85,7 @@ func (b *bridge) libraryRoot() string {
 type chatRequest struct {
 	Stream    bool             `json:"stream,omitempty"`
 	WebSearch bool             `json:"webSearch,omitempty"`
+	WebEngine string           `json:"webEngine,omitempty"`
 	RequestID string           `json:"requestId,omitempty"`
 	Session   string           `json:"session,omitempty"`
 	Messages  history          `json:"messages"`
@@ -200,9 +202,13 @@ func (b *bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if v := r.Header.Values("X-InkBot-Layout"); len(v) == 1 && v[0] == "1" {
 			health["layout"] = b.layout.current()
 		}
-		if v := r.Header.Values("X-InkBot-Web"); len(v) == 1 && v[0] == "1" {
-			if enabled, available := b.webPreference(); available {
-				health["webSearch"] = enabled
+		// Older panels name a different recipient. Don't offer them Web,
+		// even as false: that would still show a misleading enable switch.
+		if v := r.Header.Values("X-InkBot-Web"); len(v) == 1 && v[0] == "2" {
+			if choice := b.webPreference(); choice != "" {
+				health["webEngine"] = webEngine
+				health["webSearch"] = choice == webOn
+				health["webPending"] = choice == webPending
 			}
 		}
 		if b.views.available() {
@@ -223,12 +229,17 @@ func (b *bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if v := r.Header.Values("X-InkBot-Actions"); len(v) == 1 && v[0] == "1" {
 				health["documentActions"] = true
 			}
+			if v := r.Header.Values("X-InkBot-Context"); len(v) == 1 && v[0] == "1" {
+				health["documentPreview"] = true
+			}
 		}
 		writeJSON(w, http.StatusOK, health)
 	case "/v1/view/reserve", "/v1/view/claim", "/v1/view/discard":
 		b.views.serve(w, r)
 	case "/v1/layout":
 		b.serveLayout(w, r)
+	case "/v1/document-preview", "/v1/document-discard":
+		b.serveContext(w, r)
 	case "/v1/document-access":
 		b.serveDocumentAccess(w, r)
 	case "/v1/web":
@@ -285,10 +296,20 @@ func (b *bridge) chat(w http.ResponseWriter, r *http.Request) {
 	var chat chatRequest
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.DisallowUnknownFields()
-	err = readChatObject(dec, map[string]any{
-		"stream": &chat.Stream, "webSearch": &chat.WebSearch, "requestId": &chat.RequestID, "session": &chat.Session,
+	var review contextReview
+	fields := map[string]any{
+		"stream": &chat.Stream, "webSearch": &chat.WebSearch, "webEngine": &chat.WebEngine,
+		"requestId": &chat.RequestID, "session": &chat.Session,
 		"messages": &chat.Messages, "context": &chat.Context, "pageImage": &chat.PageImage, "documents": &chat.Documents,
-	})
+		"review": &review,
+	}
+	err = readChatObject(dec, fields)
+	if err == nil && !chat.WebSearch && fields["webEngine"] == nil {
+		err = errChatObject
+	}
+	if err == nil && fields["review"] == nil && !validContextChat(r, &chat, fields, body) {
+		err = errChatObject
+	}
 	if errors.Is(err, errListLimit) {
 		fail(w, http.StatusBadRequest, errListLimit.Error())
 		return
@@ -317,15 +338,19 @@ func (b *bridge) chat(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	slot.id, slot.cancel = chat.RequestID, cancel
 	close(slot.accepted)
+	if review.Ticket == "" {
+		b.reviews.invalidate()
+	}
 	if chat.RequestID != "" && !b.handles.consume(chat.RequestID) {
+		if review.Ticket != "" {
+			b.reviews.take(review.Ticket)
+		}
 		fail(w, http.StatusGone, "This question was stopped or already submitted.")
 		return
 	}
-	if chat.WebSearch {
-		if enabled, available := b.webPreference(); !available || !enabled {
-			fail(w, http.StatusForbidden, "Web search is off or unavailable. Check Web before sending again.")
-			return
-		}
+	if chat.WebSearch && (chat.WebEngine != webEngine || b.webPreference() != webOn) {
+		fail(w, http.StatusForbidden, "Web search is off or unavailable. Check Web before sending again.")
+		return
 	}
 	var docs *documentTools
 	if req := chat.Documents; req != nil {
@@ -354,10 +379,20 @@ func (b *bridge) chat(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	references, err := chat.references(docs.location())
-	if err != nil {
-		fail(w, http.StatusBadRequest, err.Error())
-		return
+	var references []block
+	if review.Ticket != "" {
+		var issue *problem
+		references, issue = b.consumeContext(ctx, review, chat.Messages[0])
+		if issue != nil {
+			fail(w, issue.status, issue.message)
+			return
+		}
+	} else {
+		references, err = chat.references(docs.location())
+		if err != nil {
+			fail(w, http.StatusBadRequest, err.Error())
+			return
+		}
 	}
 	messages, err := prepareMessages(chat.Messages, references)
 	if err != nil {
