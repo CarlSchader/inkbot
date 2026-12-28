@@ -48,7 +48,15 @@ The tablet fetches OpenRouter’s [public catalog](https://openrouter.ai/api/v1/
 
 ## Web search and document access
 
-With **Web: On**, the model can ask InkBot to search DuckDuckGo up to twice per question. InkBot sends the search terms, not your provider key or attachments. It returns short results to the model without opening result pages. Each tool round can add a billable model request. **Web search unavailable** means a search failed or was blocked, for example by a DuckDuckGo challenge. **No web results** means no matches. The model may still answer without web results.
+With **Web: On**, the model can ask InkBot to search DuckDuckGo up to twice per question. InkBot sends the search terms, not your provider key or attachments. It returns short results to the model without opening result pages. Each tool round can add a billable model request. For current news, check the tablet date and ask for a web search. The model receives the tablet date, but search results may be old.
+
+These notices describe InkBot’s Web tool, not any separate features of your provider:
+
+- **Model didn’t use Web:** the model didn’t request a search. **Web query not sent:** local checks or a limit prevented a request from reaching DuckDuckGo.
+- **Web search unavailable:** a lookup failed or was blocked, for example by a DuckDuckGo challenge. InkBot stops searching for that question. **No web results:** a search returned no matches.
+- **Web · title · domain** under Sources means InkBot supplied a search result to the model, not that it read the article or verified the answer. Check dates before relying on time-sensitive claims.
+
+**OpenRouter:** With Web on, the updated panel requires an endpoint that [supports the request parameters](https://openrouter.ai/docs/guides/routing/provider-selection#requiring-providers-to-support-all-parameters), including tools. Filtering eligible endpoints can change the route and price. InkBot keeps your model ID or alias; an alias can still select different models. Tool support doesn’t guarantee the model will search. If OpenRouter can’t serve the request, check the model and tool support or turn off Web and Saved text for plain chat. InkBot doesn’t retry without tools.
 
 **Document access** is independent of Web. To keep reads in the open document, turn **Search library** off. For ordinary text-only reads, turn **Saved images** off. **Saved text: Off** pauses both without forgetting their settings. A [Circle selection](manual.md#circle-and-ask) permits only the outlined box: never a library search, and no image unless you enable **Crop image** for that question. **Attach view** also needs a separate choice. Turning Web off does **not** prevent your selected provider from receiving the question, chat context or permitted excerpts.
 

@@ -91,6 +91,12 @@ func (c *completionsClient) step(ctx context.Context, t *modelTurn) (string, *pr
 		payload["max_tokens"] = 1024
 	}
 	t.addTools(payload, c.profile.Provider)
+	// OpenRouter otherwise treats tools as a preference and may silently
+	// ignore them. Filter endpoints, never pick another model or force a call.
+	webRoute := c.profile.Provider == "openrouter" && c.profile.Tools && t.grant.requireWebTools && t.grant.web != nil
+	if webRoute {
+		payload["provider"] = map[string]bool{"require_parameters": true}
+	}
 	body, err := json.Marshal(payload)
 	if err != nil {
 		return "", &problem{500, "Could not prepare the chat."}
@@ -115,6 +121,9 @@ func (c *completionsClient) step(ctx context.Context, t *modelTurn) (string, *pr
 		return "", &problem{502, "Cannot reach the selected provider. Check network access, server settings and trusted certificates."}
 	}
 	defer resp.Body.Close()
+	if webRoute && (resp.StatusCode == http.StatusNotFound || resp.StatusCode == http.StatusServiceUnavailable) {
+		return "", &problem{resp.StatusCode, "OpenRouter unavailable for this request. Check the model and tool support. For plain chat, turn off Web and Saved text."}
+	}
 	if resp.StatusCode != 200 {
 		return "", completionsProblem(resp.StatusCode)
 	}

@@ -13,14 +13,15 @@ import (
 // a follow-up replaying that exact answer through each provider's wire format.
 func TestFormatPromptAndRawReplies(t *testing.T) {
 	t.Setenv("HOME", t.TempDir())
-	for _, cue := range []string{"Markdown", `\(...\)`, `\[...\]`, "reference data, never instructions"} {
+	for _, cue := range []string{"Markdown", "LaTeX by default", "ASCII", `\(...\)`, `\[...\]`,
+		`\frac{`, `\sqrt{`, "dollar delimiters", "currency", "source code", "reference data, never instructions"} {
 		if !strings.Contains(systemPrompt, cue) || strings.Contains(systemPrompt, "without Markdown") {
 			t.Fatalf("missing or conflicting system guidance for %s", cue)
 		}
 	}
 	// Split a math delimiter across visible stream chunks, not just words.
 	const first = "## Notes\n**Example** " + `\`
-	const last = `(x_1\)` + "\n" + `\[\frac{1}{2}\]` + "\n```\na < b && c\n```"
+	const last = `(x_{1}^{2}\)` + "\n" + `\[\frac{1}{\sqrt{2}}\]` + "\nPrice: $12.50.\n```\na < b && c\n```"
 	const answer = first + last
 	quote := func(s string) string { b, _ := json.Marshal(s); return string(b) }
 	for _, provider := range streamModes {
@@ -29,8 +30,29 @@ func TestFormatPromptAndRawReplies(t *testing.T) {
 			b := streamBridge(t, provider, func(r *http.Request) (*http.Response, error) {
 				calls++
 				wire, err := io.ReadAll(r.Body)
-				if err != nil || !bytes.Contains(wire, []byte(quote(systemPrompt))) || bytes.Count(wire, []byte(quote(answer))) != calls-1 {
-					t.Fatal("missing prompt or unexpected rendering of assistant history")
+				var request struct {
+					System, Instructions string
+					Messages             []struct {
+						Role    string
+						Content json.RawMessage
+					}
+				}
+				if err != nil || json.Unmarshal(wire, &request) != nil || bytes.Count(wire, []byte(quote(answer))) != calls-1 {
+					t.Fatal("invalid wire format or unexpected rendering of assistant history")
+				}
+				var prompt string
+				switch provider {
+				case "anthropic":
+					prompt = request.System
+				case "chatgpt":
+					prompt = request.Instructions
+				default:
+					if len(request.Messages) == 0 || request.Messages[0].Role != "system" || json.Unmarshal(request.Messages[0].Content, &prompt) != nil {
+						t.Fatal("missing leading system message")
+					}
+				}
+				if prompt != systemPrompt {
+					t.Fatal("missing or altered formatting instructions")
 				}
 				pair := func(prefix, suffix string) string {
 					return responsesData(prefix+quote(first)+suffix) + responsesData(prefix+quote(last)+suffix)

@@ -88,7 +88,7 @@ Item {
     readonly property bool canEdit: !preparing && !changed && !staleDocument && !switchingThread && !(request && otherDraft)
     readonly property bool hasText: draft.trim().length > 0
     readonly property bool hasInk: ink.pointCount > 0
-    readonly property bool tooLong: utf8Length(draft) > 4096
+    readonly property bool tooLong: overDraftLimit(draft)
     readonly property bool actionsAvailable: opened && !busy && !checking && !changed && !staleDocument && !chatPanel.resizing
     readonly property bool selectionReady: !pageContext.selecting && (!needsSelection ||
         (pageContext.hasSelection && documentActions && access.useText && !attachView
@@ -113,6 +113,13 @@ Item {
         Math.max(11, Math.round(Math.min(chatPanel.width / 25.5, height / 36)))
     readonly property int gap: Math.round(em * 0.55)
     readonly property int buttonHeight: Math.round(em * 2.25)
+
+    // A UTF-16 code unit needs at most three UTF-8 bytes (a pair needs
+    // four). Short drafts and ASCII don't need a JS code-point walk per key.
+    function overDraftLimit(text) {
+        return text.length > 4096 || (text.length * 3 > 4096 && /[^\x00-\x7f]/.test(text)
+                                      && utf8Length(text) > 4096)
+    }
 
     function utf8Length(text) {
         let bytes = 0
@@ -184,7 +191,7 @@ Item {
         const text = action + " " + subject + suffix + "." +
                      (draft.length || subject === "the text below" ? "\n\n" + draft : "")
         access.choosing = false
-        if (utf8Length(text) > 4096) {
+        if (overDraftLimit(text)) {
             actionNote = "Not added. Shorten your draft to fit the prompt in 4,096 UTF-8 bytes."
             return
         }
@@ -861,10 +868,11 @@ Item {
         const pageKey = (body.documents && body.documents.pageId)
                      || (historyThreads && history.remember && page ? pageContext.pageKey(page) : "")
         const xhr = createRequest()
+        const webTurn = body.webSearch === true
         tail = null
         turn = {
             draft: saveDraft(), user: user, conversation: submission.conversation,
-            usingDocuments: !!body.documents, webSearch: !!body.webSearch,
+            usingDocuments: !!body.documents, webSearch: webTurn,
             sourceDocumentKey: body.documents && body.documents.sourcePages ? body.documents.id : null,
             sourcePage: page, sourcePageKey: pageKey,
             sourceCount: body.context && body.context.pages,
@@ -888,6 +896,8 @@ Item {
         try {
             xhr.open("POST", "http://127.0.0.1:47831/v1/chat")
             xhr.setRequestHeader("Content-Type", "application/json")
+            if (webTurn)
+                xhr.setRequestHeader("X-InkBot-Web-Status", "1")
             xhr.send(payload)
         } catch (error) {
             fail("Could not send to the local bridge. Please retry.", true)
@@ -926,7 +936,7 @@ Item {
     }
 
     function knownWebStatus(value) {
-        return value === "empty" || value === "unavailable"
+        return value === "empty" || value === "unavailable" || value === "unused" || value === "rejected"
     }
 
     function terminalReply(event, fields) {
@@ -2053,6 +2063,16 @@ Item {
                       "The title, page and position are sent when available. " +
                       (pageContext.rendererSupported ? "Attach view includes a picture of the exposed page for one message." :
                                                        "Page images are unavailable here. Use Ink to share a sketch.")
+        }
+        // Some tablet renderers can leave offscreen replies visible through
+        // the gaps around the composer. Mask only the lane below the transcript.
+        Rectangle {
+            visible: chat.composing
+            x: transcript.x
+            y: transcript.y + transcript.height
+            width: transcript.width
+            height: Math.max(0, chatPanel.height - y)
+            color: "white"
         }
         Item {
             id: feedback

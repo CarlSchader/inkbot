@@ -11,7 +11,14 @@ Item {
     property int lineSteps: 0
     property bool full: false
     readonly property bool writing: pen.pressed
-    onWritingChanged: if (!writing) paper.requestPaint()
+    // The tip stays visible through short lifts. Several strokes can share
+    // one texture update without delaying input, Undo or a submitted snapshot.
+    onWritingChanged: writing ? settle.stop() : settle.restart()
+    Timer {
+        id: settle
+        interval: 80
+        onTriggered: if (paper.archived < tip.serial) paper.requestPaint()
+    }
     readonly property int inkWidth: 1440
     readonly property int inkHeight: 720
     implicitHeight: width / 2
@@ -47,8 +54,10 @@ Item {
         if (!strokes.length || writing)
             return
         const stroke = strokes.pop()
+        let remaining = lineSteps
         for (let i = 1; i < stroke.length; i++)
-            lineSteps -= steps(stroke[i - 1], stroke[i])
+            remaining -= steps(stroke[i - 1], stroke[i])
+        lineSteps = remaining
         pointCount -= stroke.length
         full = false
         paper.redraw()
@@ -165,13 +174,14 @@ Item {
 
     // Updating a Canvas texture damages almost the entire pad on e-paper.
     // Publish only the new segment while moving and batch the Canvas archive
-    // at pen-up or half a ring, leaving a second half for in-flight samples.
+    // when idle or at half a ring, leaving space for in-flight samples.
     // Retire segments only when painted. No layer, per-point item allocation
     // or screen grab, even on a 16k-point stroke.
     Item {
         id: tip
         anchors.fill: parent
         property int serial: 0
+        property int retired: 0
 
         function draw(a, b) {
             const line = segments.itemAt(serial % segments.count)
@@ -183,24 +193,26 @@ Item {
             line.x = a[0] * width / pad.inkWidth + (dx - line.width) / 2
             line.y = a[1] * height / pad.inkHeight + (dy - line.height) / 2
             line.rotation = Math.atan2(dy, dx) * 180 / Math.PI
-            line.sample = ++serial
+            ++serial
             line.visible = true
             if (serial % (segments.count / 2) === 0)
                 paper.requestPaint()
         }
 
         function retire(through) {
-            for (let i = 0; i < Math.min(serial, segments.count); i++) {
-                const line = segments.itemAt(i)
-                if (line.sample <= through)
-                    line.visible = false
+            // Each sample uses the next slot. Anything older than one ring
+            // was already overwritten, not a slot we can hide on a late paint.
+            const count = segments.count
+            for (let i = Math.max(retired, serial - count); i < through; i++) {
+                const line = segments.itemAt(i % count)
+                if (line) line.visible = false
             }
+            retired = Math.max(retired, through)
         }
         Repeater {
             id: segments
             model: pad.preview ? 0 : 96
             Rectangle {
-                property int sample: 0
                 visible: false
                 height: Math.max(2, pad.width * 5 / pad.inkWidth)
                 radius: height / 2
@@ -219,6 +231,6 @@ Item {
         // pressedChanged follows pressed, so explicitly trace the initial dot.
         onPressed: function(mouse) { pad.addPoint(mouse, true, true) }
         onPositionChanged: function(mouse) { if (pressed) pad.addPoint(mouse, false, true) }
-        onReleased: function(mouse) { pad.addPoint(mouse, false) }
+        onReleased: function(mouse) { pad.addPoint(mouse, false, true) }
     }
 }

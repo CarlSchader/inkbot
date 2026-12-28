@@ -67,6 +67,48 @@ Rectangle {
             verify(!!glyph("∫") && !!glyph("t"))
             verify(doc.runs.every(item => !/[\\$^_]/.test(item.text)))
         }
+        function test_displayPunctuation_data() {
+            return [
+                {tag: "period", text: "\\[\\frac{a}{b}\\].", mark: "."},
+                {tag: "comma", text: "$$\\frac{a}{b}$$,", mark: ","},
+                {tag: "multiline", text: "\\[\n \\frac{a}{b}\n\\] ;", mark: ";"},
+                {tag: "multiline-dollar", text: "$$\n \\frac{a}{b}\n$$:", mark: ":"}
+            ]
+        }
+        function test_displayPunctuation(row) {
+            for (const width of [180, 540]) {
+                const doc = thread.format(row.text + "\n**After**\n\\[\\sqrt{x}\\]", width)
+                verify(!!doc)
+                const bar = doc.rules.find(r => r.kind === "fraction")
+                const mark = doc.runs.find(r => r.text === row.mark)
+                verify(!!bar && !!mark && mark.x >= bar.x + bar.w - 0.1 && mark.x < width)
+                verify(doc.rules.some(r => r.kind === "radical") && doc.runs.some(r => r.text === "After" && r.style === "bold"))
+            }
+        }
+        function test_localDisplayFallback_data() {
+            return [
+                {tag: "unsupported", text: "\\[\\boxed{x}\\]"},
+                {tag: "group", text: "\\[\\frac{1}\\]"},
+                {tag: "unclosed", text: "\\[\\unknown{x}"},
+                {tag: "unclosed-dollar", text: "$$x_{1}"},
+                {tag: "wide", text: "\\[" + "M".repeat(80) + "\\]"},
+                {tag: "oversize", text: "\\[" + "M".repeat(534) + "\\]"},
+                {tag: "multiline", text: "$$\n\\begin{matrix}\na&b\n\\end{matrix}\n$$"},
+                {tag: "trailing-word", text: "\\[x\\]extra"},
+                {tag: "dollars", text: "$$\\boxed{3}$$"},
+                {tag: "punctuation", text: "\\[\\boxed{x}\\]."}
+            ]
+        }
+        function test_localDisplayFallback(row) {
+            for (const width of [180, 540]) {
+                const doc = thread.format("\\(\\frac{1}{2}\\)\n" + row.text +
+                                          "\nPrice: $5\n```\n\\] $$\n```\n\\[\\sqrt{z}\\]", width)
+                verify(!!doc && doc.rules.some(r => r.kind === "radical") && doc.rules.some(r => r.kind === "fraction"))
+                const text = doc.runs.map(r => r.text).join("")
+                verify(text.includes(row.text.replace(/\n/g, "")), "Keep unsupported math literal")
+                verify(text.includes("$5") && doc.runs.some(r => r.style === "code" && r.text === "\\] $$"))
+            }
+        }
         function test_passive() {
             const markup = "<img src='file:///never-read'> <a href='x'>plain</a>"
             const text = "**Safe**\n" + markup + "\n[description](https://example.invalid/)\n" +
@@ -93,6 +135,8 @@ Rectangle {
                 {tag: "too-deep", text: "\\[" + "{".repeat(80) + "x" + "}".repeat(80) + "\\]"},
                 {tag: "too-many", text: "**many** ".repeat(500)},
                 {tag: "too-long", text: "# Title\n" + "x".repeat(8200)},
+                {tag: "too-many-formulas", text: "\\(x\\) ".repeat(25)},
+                {tag: "oversize-line", text: "\\[" + "x".repeat(2050) + "\\]\nPrice: $5\n" + equation},
                 {tag: "too-wide", text: "\\[" + "M".repeat(90) + "\\]"}
             ]
         }
@@ -104,11 +148,13 @@ Rectangle {
         function test_stream() {
             thread.messages = [{role: "assistant", pending: true}]
             const live = findChild(thread, "liveReply")
-            thread.partial = example
-            verify(live.text === example && live.textFormat === Text.PlainText && !runs(live).length)
+            const answer = example + "\n" + equation + "."
+            thread.partial = answer
+            verify(live.text === answer && live.textFormat === Text.PlainText && !runs(live).length)
             verify(live.paintedHeight > 0 && live.visible, "A live reply is painted by the original Text item")
-            const finalBody = show(example)
-            tryVerify(() => runs(finalBody).length > 0)
+            const finalBody = show(answer)
+            tryVerify(() => !!findChild(finalBody, "fraction") && runs(finalBody).length > 0)
+            compare(finalBody.text, answer)
         }
         function test_historyReflow() {
             const entries = []

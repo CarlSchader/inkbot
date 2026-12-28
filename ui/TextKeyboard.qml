@@ -1,7 +1,10 @@
 import QtQuick 2.15
 
-Item {
+Rectangle {
     id: keyboard
+    // Cover the entire editor, including key gaps and rounded corners,
+    // independently of the transcript's clip or the previous frame.
+    color: "white"
     property int em: 20
     property alias text: editor.text
     property string placeholder: "Write a message…"
@@ -103,7 +106,10 @@ Item {
                 width: parent.width - 2 * keyboard.gap
                 font.pixelSize: keyboard.em
                 textFormat: TextEdit.PlainText
-                wrapMode: TextEdit.Wrap
+                // Word wrapping repeatedly scans long unbroken text. Sample
+                // just the last 160 units so the check stays bounded, even
+                // when appending one more character to a full draft.
+                wrapMode: length >= 80 && /\S{80}/.test(text.slice(-160)) ? TextEdit.WrapAnywhere : TextEdit.Wrap
                 readOnly: true
                 activeFocusOnPress: false
                 selectByMouse: false
