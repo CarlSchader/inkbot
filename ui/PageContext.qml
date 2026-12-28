@@ -551,7 +551,7 @@ Item {
         interval: page.viewPreview ? 90000 : 8000
         onTriggered: page.finish(page.pending, null, page.viewPreview
                                  ? "View confirmation expired. Nothing sent."
-                                 : "Page capture timed out. Retry or turn off Attach view.")
+                                 : "Page capture timed out. Retry or use Tools + → Remove view.")
     }
 
     function cancel() {
@@ -635,11 +635,11 @@ Item {
             return
         }
         if (!rendererSupported) {
-            callback(null, "View capture unavailable. Turn off Attach view and retry.")
+            callback(null, "View capture unavailable. Use Tools + → Remove view and retry.")
             return
         }
         if (pending || !job.capture) {
-            callback(null, "Cannot capture this view. Retry or turn off Attach view.")
+            callback(null, "Cannot capture this view. Retry or use Tools + → Remove view.")
             return
         }
         job.callback = complete
@@ -670,7 +670,7 @@ Item {
         finish(job, null, captureError)
     }
 
-    readonly property string captureError: "Cannot read the page. Retry or turn off Attach view."
+    readonly property string captureError: "Cannot read the page. Retry or use Tools + → Remove view."
     // A short-lived invisible canvas keeps the source grab alive until the
     // crop is encoded, then releases both images. No temporary files.
     Component {
@@ -742,7 +742,7 @@ Item {
                 }
                 const padding = png.endsWith("==") ? 2 : png.endsWith("=") ? 1 : 0
                 if ((png.length - prefix.length) * 0.75 - padding > 4 * 1024 * 1024) {
-                    owner.finish(job, null, "Page image too large. Zoom in or turn off Attach view.")
+                    owner.finish(job, null, "Page image too large. Zoom in or use Tools + → Remove view.")
                     return
                 }
                 if (owner.stillCurrent(job))
