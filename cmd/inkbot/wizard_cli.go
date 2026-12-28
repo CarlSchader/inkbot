@@ -8,9 +8,9 @@ import (
 
 // Show these before a one-click choice, including saved profiles and the
 // dedicated ChatGPT login. The browser and terminal share the same wording.
-const localChatNotice = `On supported tablets, InkBot saves recent chat text, ink and replies by default,
-even in demo. Chats are stored locally without encryption. Use History to stop
-saving and delete the chat for this document and profile.`
+const localChatNotice = `On supported tablets, History is on by default, even in demo. InkBot stores
+text, ink, replies, activity times and page references locally without encryption.
+Turning off History deletes all chats for this document and provider profile.`
 
 const webSearchNotice = `Web search is on by default in live chats with tools, even with local models.
 InkBot can send terms the model picks from your chat or notes to DuckDuckGo.

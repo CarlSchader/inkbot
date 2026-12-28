@@ -8,13 +8,13 @@ Type or handwrite a question about a notebook, PDF or EPUB. Read the AI’s repl
 </p>
 <p align="center"><em>Earlier desktop previews with sample notes and replies. <a href="https://github.com/CarlSchader/inkbot/blob/main/docs/manual.md#optional-paper-pro-page-images">Attach view</a> requires separate setup on supported tablets.</em></p>
 
-**Chat history is on by default** on supported tablets, including demo. InkBot saves recent text, pen prompts and replies locally per document and profile, without encryption. Choose **History → Turn off & delete** to opt out for that chat. Live questions include up to five recent exchanges, even with saving off. [How history works][history]
+**History is on by default** on supported tablets, even in demo. InkBot stores chat text, ink, activity times and page references locally, **without encryption**. Turning off saving in **History → Settings** deletes **all chats for this document and profile**. Live questions include up to five recent exchanges from the active chat, even with saving off. [How history works][history]
 
-**Before sending in [0.10.0](docs/manual.md#release-notes):** In live chats with tools, **Saved text, Search library, Saved images and Web default on** when available. The model can request excerpts from other files and images of one saved page per question, including scans or handwriting, without preview. Turn off **Document access → Saved text** to block all three saved-document options. Even local models can send DuckDuckGo queries based on chat or notes. Choose **Web: On → Turn off** separately. Both choices persist.
+**Before sending in [0.11.0](docs/manual.md#release-notes):** In live chats with tools, **Saved text, Search library, Saved images and Web default on** when available. The model can request excerpts from other files and images of one saved page per question, including scans or handwriting, without preview. Turn off **Document access → Saved text** to block all three saved-document options. Even local models can send DuckDuckGo queries based on chat or notes. Choose **Web: On → Turn off** separately. Both choices persist.
 
 ## Quick install from macOS or Linux
 
-Already using a standalone release from 0.6.0 through 0.9.0? [Update from the panel][updates] if eligible.
+Already using a standalone release from 0.6.0 through 0.10.0? [Update from the panel][updates] if eligible.
 For a new install, an upgrade from 0.4.0 or 0.5.0, or an unregistered official build, use the steps below. No Vellum or build tools needed. Setup offers XOVI if missing.
 
 1. **Back up first.** Enabling Developer Mode on a Paper Pro, Move or Pure **factory-resets it and erases local data**.
@@ -26,7 +26,7 @@ For a new install, an upgrade from 0.4.0 or 0.5.0, or an unregistered official b
 
    ```sh
    curl -qfsSL --proto '=https' --proto-redir '=https' \
-     https://github.com/CarlSchader/inkbot/releases/download/v0.10.0/inkbot-setup \
+     https://github.com/CarlSchader/inkbot/releases/download/v0.11.0/inkbot-setup \
      -o inkbot-setup && bash inkbot-setup
    ```
 
@@ -43,7 +43,8 @@ Keep writing while the reply streams, or tap **Stop**.
 Tap **Bottom** to put chat below the page, or **Side** to put it back on the right. Drag the divider to resize; double-tap it to reset. InkBot remembers both sizes and your choice of dock.
 
 [Circle a passage](docs/manual.md#circle-and-ask) to limit saved reads to the outlined box. **Crop image** needs separate permission each time. **Quick actions** add editable prompts. Tap **Go →** beside a supported source to jump to its page.
-Switching documents switches chats and discards unsent drafts. [What gets shared?][privacy]
+
+**New chat** starts a separate conversation. Tap **History** to browse this profile’s chats by document or page. Other documents’ chats are read-only until you reopen the original. Switching documents discards drafts. [What gets shared?][privacy]
 
 With the installer matching your InkBot version:
 
