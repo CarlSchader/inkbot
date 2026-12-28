@@ -6,7 +6,7 @@ umask 077
 export LC_ALL=C
 shopt -u nocasematch
 
-version=0.11.0
+version=0.12.0
 app_sha=@APP_SHA256@
 helper_sha=@HELPER_SHA256@
 
@@ -188,7 +188,7 @@ fi
 ssh "${common[@]}" "${master[@]}" "$host" || die 'Could not open SSH. Check USB, the host key and any other sign-in using port 47832.'
 connected=yes
 probe=$(bootstrap probe) || die 'Tablet preflight failed. Resolve the reported problem before retrying.'
-probe_re='^(armv7|arm64) (absent|0\.4\.0|0\.5\.0|0\.6\.0|0\.7\.0|0\.7\.1|0\.8\.0|0\.9\.0|0\.10\.0|0\.11\.0|manual) (absent|ready) (active|stock)$'
+probe_re='^(armv7|arm64) (absent|0\.4\.0|0\.5\.0|0\.6\.0|0\.7\.0|0\.7\.1|0\.8\.0|0\.9\.0|0\.10\.0|0\.11\.0|0\.12\.0|manual) (absent|ready) (active|stock)$'
 [[ $probe =~ $probe_re ]] || die 'Unrecognized tablet preflight reply. No install attempted.'
 IFS=' ' read -r arch app xovi ui <<< "$probe"
 say "Tablet: $arch · InkBot: $app · XOVI: $xovi · UI: $ui"
@@ -206,12 +206,13 @@ say 'Document access remembers choices across providers. Turn off Saved text bef
 say 'Circle uses only its box. Crop image and Attach view each need separate approval every time.'
 say 'Web search is on by default in live chats with tools, even with a local model.'
 say 'InkBot can send terms the model picks from your chat or notes to DuckDuckGo.'
+say 'On OpenRouter with Web on, requiring tool support can change the route and price. InkBot does not change your selected model ID.'
 say 'To opt out before sending a question, tap Web: On → Turn off.'
 if [[ $app != "$version" ]]; then
     say 'InkBot saves separate chats on the tablet by default, including in demo.'
     say 'Text, ink, replies, activity times and page references are not encrypted.'
     say 'New chat keeps saved chats. Turning off History deletes all chats for this document and provider profile.'
-    say 'Back up first. Earlier versions cannot read chats saved in the new format.'
+    say 'Back up first. Versions before 0.11.0 cannot read chats saved in the new format.'
     say 'Rolling back the app does not restore chat history. Keep the files intact and use 0.11.0 or later to read them.'
 fi
 if [[ $app == manual ]]; then
