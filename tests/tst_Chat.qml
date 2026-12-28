@@ -330,10 +330,13 @@ Item {
                 sendAndCheckReply("q", false)
             }
             compare(chat.messages.length, 10, "Keep only the most recent five pairs")
-            tap("typeMode")
-            verify(waitForRendering(page))
             const thread = control("transcript")
-            verify(thread.contentHeight > thread.height)
+            const readHeight = thread.height
+            tap("typeMode")
+            tryCompare(chat, "mode", "type")
+            // The keyboard can already be painted by the time the tap returns.
+            tryVerify(() => thread.height > 0 && thread.height < readHeight && !thread.moving
+                      && thread.contentHeight > thread.height + 40, 2000, "Typing should leave a scrollable transcript")
             const from = thread.contentY
             mouseDrag(thread, thread.width / 2, thread.height / 2, 0, from > 30 ? 120 : -120)
             tryVerify(() => Math.abs(thread.contentY - from) > 10, 1000, "Transcript should scroll")
