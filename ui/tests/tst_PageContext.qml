@@ -12,6 +12,7 @@ Item {
         height: host.height
         color: "#00ff00"
         transformOrigin: Item.TopLeft
+        transform: Scale { id: projection }
         property var document
         property int page: 2
         property var pageBorderRect: null
@@ -33,13 +34,18 @@ Item {
             width: 60; height: 80
             color: "black"
         }
-        // Hidden notebook regions, deliberately unlike the exposed page or panel.
+        // Mark hidden pixels red, independently of PageContext's calculations.
+        readonly property real zoom: scale || 1
         Rectangle {
-            x: chatPanel.x - view.x; width: view.width - x; height: view.height
-            color: "#ff0000"
+            x: (host.x + (context.bottomDocked ? host.width : chatPanel.x) - view.x) / view.zoom
+            width: view.width - x; height: view.height; color: "#ff0000"
         }
-        Rectangle { width: -view.x; height: view.height; color: "#ff0000" }
-        Rectangle { width: view.width; height: -view.y; color: "#ff0000" }
+        Rectangle {
+            y: (host.y + (context.bottomDocked ? chatPanel.y : host.height) - view.y) / view.zoom
+            width: view.width; height: view.height - y; color: "#ff0000"
+        }
+        Rectangle { width: (host.x - view.x) / view.zoom; height: view.height; color: "#ff0000" }
+        Rectangle { width: view.width; height: (host.y - view.y) / view.zoom; color: "#ff0000" }
         MouseArea {
             anchors.fill: parent
             onPressed: test.presses++
@@ -69,8 +75,14 @@ Item {
         width: 640; height: 480
         Rectangle {
             id: chatPanel
-            x: 300; width: parent.width - x; height: parent.height
+            x: 300; width: parent.width - x; height: parent.height - y
             color: "#0000ff"
+            MouseArea { anchors.fill: parent; onPressed: test.panelPresses++ }
+            MultiPointTouchArea {
+                anchors.fill: parent
+                mouseEnabled: false
+                onPressed: test.panelPresses++
+            }
         }
         PageContext {
             id: context
@@ -82,12 +94,20 @@ Item {
         }
     }
 
-    Image {
-        id: decoded
+    // QtTest crops a physical window image to the item's logical dimensions.
+    // Fit the decoded PNG in that crop and make transparency obvious in blue.
+    Rectangle {
+        id: preview
         visible: false
-        cache: false
-        smooth: false
-        width: 300; height: 480
+        width: Math.round(decoded.width * Screen.devicePixelRatio)
+        height: Math.round(decoded.height * Screen.devicePixelRatio)
+        color: "blue"
+        Image {
+            id: decoded
+            cache: false
+            smooth: false
+            width: 300; height: 480
+        }
     }
     TestCase {
         id: test
@@ -95,6 +115,7 @@ Item {
         when: windowShown
         property int presses: 0
         property int touches: 0
+        property int panelPresses: 0
         property int calls: 0
         property var fields
         property string failure
@@ -115,6 +136,7 @@ Item {
         function initTestCase() {
             // A tablet or an older Loader that omits the flag is safe by default.
             compare(context.allowQtGrab, false)
+            compare(context.bottomDocked, false)
             compare(context.rendererSupported, false)
             verify(!context.supportsLayers(GraphicsInfo.Unknown))
             verify(!context.supportsLayers(GraphicsInfo.Null))
@@ -127,6 +149,7 @@ Item {
             view.page = 2
             view.rotation = 0
             view.scale = 1
+            projection.yScale = 1
             view.mapping = ""
             view.goToPageId = null
             gestureError = ""
@@ -137,11 +160,14 @@ Item {
             view.x = 0
             view.y = 0
             host.height = 480
+            host.x = host.y = 0
             chatPanel.x = 300
+            chatPanel.y = chatPanel.rotation = 0
+            context.bottomDocked = false
             context.sceneView = view
             context.active = true
             calls = 0
-            presses = touches = 0
+            presses = touches = panelPresses = 0
             failure = ""
             fields = null
         }
@@ -149,7 +175,7 @@ Item {
             context.clearSelection()
             context.cancel()
             context.active = false
-            decoded.visible = false
+            preview.visible = false
             decoded.source = ""
         }
         function test_metadata() {
@@ -308,6 +334,119 @@ Item {
             context.prepare(false, receive, selectedGrant)
             compare(fields.context.viewport, {x: 50, y: 60, width: 110, height: 80})
             compare(fields.documents.region, {left: 160/640, top: 100/480, right: 380/640, bottom: 260/480})
+        }
+
+        function dock() {
+            context.bottomDocked = true
+            chatPanel.x = 0
+            chatPanel.y = 300
+        }
+
+        function test_bottomMappedViewportAndSelection() {
+            selectable()
+            dock()
+            host.x = 40
+            host.y = 20
+            view.scale = 2
+            view.pageBorderRect = Qt.rect(-160, -120, 800, 600)
+            context.prepare(false, receive, {library: false, images: false})
+            compare(fields.context.viewport, {x: -20, y: 15, width: 160, height: 75})
+            compare(fields.documents.region, {left: 180/800, top: 130/600, right: 500/800, bottom: 280/600})
+            compare(context.viewportText, "x -20 y 15 · 160×75")
+            verify(context.startSelection())
+            compare([surface.width, surface.height], [host.width, chatPanel.y])
+            // This entire gesture would be covered by the default side panel.
+            mouseDrag(host, 440, 40, 180, 200)
+            verify(context.hasSelection)
+            compare([outline.x, outline.y, outline.width, outline.height], [440, 40, 180, 200])
+            context.prepare(false, receive, selectedGrant)
+            compare(fields.context.viewport, {x: 90, y: 25, width: 45, height: 50})
+            compare(fields.documents.region, {left: 400/800, top: 150/600, right: 490/800, bottom: 250/600})
+            compare(fields.documents.pageId, sheetId)
+            compare(fields.pageImage, undefined)
+        }
+
+        function test_bottomInputIsolation() {
+            selectable()
+            dock()
+            mouseClick(host, 500, 150)
+            compare(presses, 1)
+            verify(context.startSelection())
+            mouseClick(host, 500, 310)
+            const finger = touchEvent(host)
+            finger.press(0, host, 500, 440).commit().release(0, host, 500, 440).commit()
+            tryCompare(test, "panelPresses", 2, 500, "Panel controls remain live below the selection surface")
+            mouseDrag(host, 430, 170, 100, 220)
+            verify(!context.hasSelection && !context.selecting && !!gestureError)
+            compare(panelPresses, 2, "A drag out of bounds must not reach the panel")
+            verify(context.startSelection())
+            finger.press(0, host, 400, 80).commit().move(0, host, 560, 200).commit()
+            finger.release(0, host, 560, 200).commit()
+            tryCompare(context, "hasSelection", true)
+            compare([outline.width, outline.height], [160, 120])
+            compare([presses, touches, panelPresses], [1, 0, 2])
+        }
+
+        function test_bottomInvalidGeometry_data() {
+            return ["side", "wrongDock", "inset", "covered", "panelRotation", "rotation", "collapsed", "singular"].map(tag => ({tag}))
+        }
+        function test_bottomInvalidGeometry(row) {
+            selectable()
+            dock()
+            if (row.tag === "side") context.bottomDocked = false
+            if (row.tag === "wrongDock") { chatPanel.x = 300; chatPanel.y = 0 }
+            if (row.tag === "inset") chatPanel.x = 1
+            if (row.tag === "covered") chatPanel.y = 0
+            if (row.tag === "panelRotation") chatPanel.rotation = 3
+            if (row.tag === "rotation") view.rotation = 5
+            if (row.tag === "collapsed") view.scale = 0
+            if (row.tag === "singular") projection.yScale = 0
+            context.refresh()
+            verify(!context.canSelect && !context.canCapture && !context.startSelection())
+            context.prepare(false, receive, {library: false, images: false})
+            compare(fields.context, {title: "Notes", page: 3, pages: 3})
+            compare(fields.documents.region, undefined)
+            context.prepare(true, receive)
+            compare(fields, null)
+        }
+
+        function test_bottomStale_data() {
+            return ["toggle", "resize", "rotate", "shift", "pan", "border"].map(tag => ({tag}))
+        }
+        function test_bottomStale(row) {
+            selectable()
+            dock()
+            // A small view stays fully exposed while the grip or host moves.
+            view.scale = 0.5
+            if (row.tag === "border") view.pageBorderRect = Qt.rect(10, 10, 500, 360)
+            function move() {
+                if (row.tag === "toggle") { context.bottomDocked = false; context.bottomDocked = true }
+                if (row.tag === "resize") chatPanel.y -= 10
+                if (row.tag === "rotate") { view.rotation = 180; view.rotation = 0 }
+                if (row.tag === "shift") view.x += 1
+                if (row.tag === "pan") view.scroll.x += 0.25
+                if (row.tag === "border") view.pageBorderRect = Qt.rect(view.pageBorderRect.x + 1, 10, 500, 360)
+            }
+            verify(context.startSelection())
+            mousePress(host, 100, 100)
+            try {
+                move()
+                mouseMove(host, 160, 160)
+                verify(!context.selecting && context.selectionContact && !!gestureError)
+            } finally {
+                mouseRelease(host, 170, 170)
+            }
+            verify(!context.hasSelection && !context.selectionContact && !surface.enabled)
+            compare([presses, panelPresses], [0, 0])
+            drawBox()
+            move()
+            context.prepare(false, receive, selectedGrant)
+            verify(!fields && !context.hasSelection)
+            context.prepare(true, receive)
+            verify(!!context.pending)
+            move()
+            tryCompare(test, "calls", 2)
+            verify(!fields && failure.includes("changed") && !context.pending)
         }
 
         function test_selectionNoNativeCaptureOrPageKey() {
@@ -504,6 +643,11 @@ Item {
             verify(failure.includes("unavailable"))
             compare(context.pending, null)
             compare(tablet.attempts, 0)
+            dock()
+            verify(!context.rendererSupported && !context.canCapture)
+            context.prepare(true, receive)
+            verify(!fields && !context.pending && failure.includes("unavailable"))
+            compare(tablet.attempts, 0, "Bottom mode is not a new tablet capture path")
             // Positive control: the same mock would receive the call if opted in.
             context.allowQtGrab = true
             context.prepare(true, receive)
@@ -548,31 +692,44 @@ Item {
             verify(failure.includes("Attach view"))
         }
         function test_capture_data() {
-            return [{tag: "standard"}, {tag: "overhanging"}, {tag: "downscale"}]
+            return [{tag: "standard"}, {tag: "overhanging"}, {tag: "downscale"},
+                    {tag: "bottom", bottom: true}, {tag: "bottomZoom", bottom: true},
+                    {tag: "bottomFraction", bottom: true}, {tag: "bottomWide", bottom: true}]
         }
         function test_capture(row) {
             if (row.tag === "overhanging") { view.x = -40; view.y = -24 }
             if (row.tag === "downscale") host.height = 2000
+            if (row.bottom) dock()
+            if (row.tag === "bottomZoom") { view.x = -40; view.y = -24; view.scale = 2 }
+            if (row.tag === "bottomFraction") { view.x = -23; view.y = -17; view.scale = 1.25 }
+            if (row.tag === "bottomWide") host.width = view.width = 2000
+            const w = (row.bottom ? host.width : chatPanel.x) / view.scale
+            const h = (row.bottom ? chatPanel.y : host.height + view.y) / view.scale
             context.prepare(true, receive)
             mouseClick(view, 70, 60)
             compare(presses, 1, "PageContext must not consume notebook input")
             tryCompare(test, "calls", 1)
             compare(failure, "")
             verify(fields.pageImage.startsWith("data:image/png;base64,"))
-            compare(fields.context.viewport, {x: -30 - view.x / 2, y: 10 - view.y / 2,
-                    width: 150, height: (host.height + view.y) / 2})
+            compare(fields.context.viewport, {x: -30 - view.x / (2 * view.scale), y: 10 - view.y / (2 * view.scale),
+                    width: w / 2, height: h / 2})
             decoded.source = fields.pageImage
             tryCompare(decoded, "status", Image.Ready)
             verify(decoded.sourceSize.width <= 1536 && decoded.sourceSize.height <= 1536)
             if (row.tag === "downscale")
                 verify(decoded.sourceSize.height >= 1534)
-            else
-                compare(decoded.sourceSize.width, Math.round(300 * decoded.Screen.devicePixelRatio))
-            decoded.visible = true
+            else if (row.tag === "bottomWide")
+                verify(decoded.sourceSize.width >= 1534)
+            else {
+                compare(decoded.sourceSize.width, Math.round(w * decoded.Screen.devicePixelRatio))
+                compare(decoded.sourceSize.height, Math.round(h * decoded.Screen.devicePixelRatio))
+            }
+            preview.visible = true
             verify(waitForRendering(decoded))
-            const image = grabImage(decoded)
-            const inkY = (120 + view.y) * image.height / (host.height + view.y)
-            compare(image.pixel(130 + view.x, Math.round(inkY)), Qt.color("black"))
+            const image = grabImage(preview)
+            const inkX = (130 + view.x / view.scale) * image.width / w
+            const inkY = (120 + view.y / view.scale) * image.height / h
+            compare(image.pixel(Math.round(inkX), Math.round(inkY)), Qt.color("black"))
             for (const x of [0, image.width - 1]) {
                 for (const y of [0, Math.floor(image.height / 2), image.height - 1])
                     compare(image.pixel(x, y), Qt.color("#00ff00"), "Only exposed notebook pixels: " + x + "," + y)

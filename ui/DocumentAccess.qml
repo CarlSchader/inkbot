@@ -6,6 +6,7 @@ import QtQuick 2.15
 Item {
     id: access
     property int em: 20
+    property bool wide: false
     property string assistant
     property bool hasDocument: false
     property bool hasMessages: false
@@ -455,7 +456,7 @@ Item {
         Column {
             width: parent.width
             y: webBack.height + 2 * access.gap
-            spacing: 2 * access.gap
+            spacing: access.wide ? access.gap : 2 * access.gap
             Text {
                 width: parent.width
                 text: webPanel.disclosure
@@ -547,7 +548,8 @@ Item {
             }
         }
         Column {
-            width: parent.width
+            id: instructions
+            width: access.wide ? parent.width - language.width - 2 * access.gap : parent.width
             y: access.buttonHeight + 2 * access.gap
             spacing: 2 * access.gap
             Text {
@@ -559,11 +561,17 @@ Item {
             }
             Text {
                 width: parent.width
-                text: access.translating ? "Type a language below or keep English. You can edit the prompt before sending." :
+                text: access.translating ? "Type a language or keep English. You can edit the prompt before sending." :
                       "Add a prompt above your draft. Text and ink stay in place. Nothing is sent until you choose Send."
                 font.pixelSize: access.em
                 wrapMode: Text.WordWrap
             }
+        }
+        Column {
+            width: language.width
+            anchors.right: parent.right
+            y: access.wide ? instructions.y : instructions.y + instructions.height + 2 * access.gap
+            spacing: access.wide ? access.gap : 2 * access.gap
             Repeater {
                 model: ["Summarize", "Translate", "Explain", "Proofread"]
                 KeyButton {
@@ -585,8 +593,9 @@ Item {
         KeyButton {
             objectName: "addTranslation"
             visible: access.translating
-            width: parent.width
+            width: language.width
             height: access.buttonHeight
+            anchors.right: parent.right
             anchors.bottom: language.top
             anchors.bottomMargin: access.gap
             selected: true
@@ -600,7 +609,8 @@ Item {
             objectName: "languageEditor"
             readonly property TextKeyboard editor: item as TextKeyboard
             active: access.translating
-            width: parent.width
+            width: access.wide ? Math.min(parent.width / 2, access.em * 36) : parent.width
+            anchors.right: parent.right
             anchors.bottom: parent.bottom
             sourceComponent: TextKeyboard {
                 em: access.em

@@ -16,6 +16,7 @@ Item {
         property bool active: false
         property bool visible: true
         property bool allowQtGrab: false
+        property bool bottomDocked: false
         property var pending: null
         property string captureError: "failed"
         function stillCurrent(job) {
@@ -108,6 +109,7 @@ Item {
         function cleanup() {
             review.cancel()
             controller.active = false
+            controller.bottomDocked = false
             controller.pending = null
             pane.x = 618
             scene.rotation = 0
@@ -159,6 +161,22 @@ Item {
             compare(shot.available, false)
             compare(signalsSent.length, 0)
         }
+        function test_bottomNeverCalibrated() {
+            // Dock state can change before the panel moves. Even the exact
+            // old portrait bounds and a previously verified broker must fail.
+            compare(shot.bounds(scene, pane, bounds), bounds)
+            controller.bottomDocked = true
+            verify(!shot.candidate && !shot.verified && !shot.available)
+            compare(shot.bounds(scene, pane, bounds), null)
+            controller.active = false
+            controller.active = true
+            shot.begin(controller.pending)
+            compare(actions, [["health", null]], "No probe or reservation while opening at the bottom")
+            compare(signalsSent.length, 0)
+            controller.bottomDocked = false
+            compare(actions, [["health", null], ["health", null]])
+            compare(shot.bounds(scene, pane, bounds), bounds)
+        }
         function test_matchOnce() {
             shot.begin(controller.pending)
             compare(signalsSent, [["takeScreenshot", path + ",0,0,0,0,618,1872"]])
@@ -183,6 +201,14 @@ Item {
             compare(signalsSent.length, 0)
             compare(failure, "failed")
             compare(actions.length, row.tag === "token" ? 2 : 3)
+        }
+        function test_dockDuringReservation() {
+            defer = true
+            shot.begin(controller.pending)
+            controller.bottomDocked = true
+            reply(slot)
+            compare(signalsSent.length, 0)
+            compare(actions, [["health", null], ["reserve", bounds], ["discard", {token: token}]])
         }
         function test_lateReservation() {
             defer = true

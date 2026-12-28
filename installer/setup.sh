@@ -6,7 +6,7 @@ umask 077
 export LC_ALL=C
 shopt -u nocasematch
 
-version=0.9.0
+version=0.10.0
 app_sha=@APP_SHA256@
 helper_sha=@HELPER_SHA256@
 
@@ -188,7 +188,7 @@ fi
 ssh "${common[@]}" "${master[@]}" "$host" || die 'Could not open SSH. Check USB, the host key and any other sign-in using port 47832.'
 connected=yes
 probe=$(bootstrap probe) || die 'Tablet preflight failed. Resolve the reported problem before retrying.'
-probe_re='^(armv7|arm64) (absent|0\.4\.0|0\.5\.0|0\.6\.0|0\.7\.0|0\.7\.1|0\.8\.0|0\.9\.0|manual) (absent|ready) (active|stock)$'
+probe_re='^(armv7|arm64) (absent|0\.4\.0|0\.5\.0|0\.6\.0|0\.7\.0|0\.7\.1|0\.8\.0|0\.9\.0|0\.10\.0|manual) (absent|ready) (active|stock)$'
 [[ $probe =~ $probe_re ]] || die 'Unrecognized tablet preflight reply. No install attempted.'
 IFS=' ' read -r arch app xovi ui <<< "$probe"
 say "Tablet: $arch · InkBot: $app · XOVI: $xovi · UI: $ui"
@@ -294,7 +294,7 @@ if [[ $ui == stock && $action != login ]]; then
     ui=active
 fi
 if [[ $ui == active ]]; then
-    say 'Open a notebook, tap InkBot on the right and start a new chat.'
+    say 'Open a notebook and tap the InkBot speech bubble near the upper right. Use Bottom or Side to move the panel.'
 else
     say 'Left the UI in stock mode. Run with --resume to activate the panel.'
 fi

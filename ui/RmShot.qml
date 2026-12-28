@@ -8,8 +8,10 @@ Item {
     property var broker: null
     property int generation: 0
     property bool verified: false
-    readonly property bool candidate: page.active && !page.allowQtGrab && page.visible
-                                      && foreground()
+    // No bottom calibration. Don't even probe the helper or load the broker
+    // while switching docks, regardless of any still-visible side geometry.
+    readonly property bool candidate: page.active && page.bottomDocked === false
+                                      && !page.allowQtGrab && page.visible && foreground()
     readonly property bool available: candidate && verified && !!broker
 
     // Only the calibrated, unrotated portrait layout. These are rendered
@@ -115,6 +117,10 @@ Item {
     }
 
     function begin(job) {
+        if (!available) {
+            page.finish(job, null, page.captureError)
+            return
+        }
         request("reserve", job.bounds, function(reply) {
             if (!reply || typeof reply.token !== "string" || !/^[0-9a-f]{64}$/.test(reply.token)) {
                 page.finish(job, null, page.captureError)
@@ -128,7 +134,7 @@ Item {
             // The broker sees only the random destination, never the separate
             // capability. Do not accept commas, traversal, or missing bounds:
             // rm-shot treats incomplete crop arguments as a full screenshot.
-            if (typeof reply.path === "string"
+            if (available && typeof reply.path === "string"
                     && /^\/run\/inkbot-view-[0-9a-f]{32}\/[0-9a-f]{32}\.png$/.test(reply.path)) {
                 const b = job.bounds
                 job.path = reply.path

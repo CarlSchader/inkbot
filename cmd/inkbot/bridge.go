@@ -34,6 +34,7 @@ type bridge struct {
 	views       *viewServer
 	updates     *updateManager
 	history     *historyStore
+	layout      layoutSettings
 	access      documentSettings
 	web         webSettings
 	search      webLookup // only real startup installs the network transport
@@ -193,6 +194,9 @@ func (b *bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if v := r.Header.Values("X-InkBot-History"); len(v) == 1 && v[0] == "1" && b.history != nil {
 			health["history"] = true
 		}
+		if v := r.Header.Values("X-InkBot-Layout"); len(v) == 1 && v[0] == "1" {
+			health["layout"] = b.layout.current()
+		}
 		if v := r.Header.Values("X-InkBot-Web"); len(v) == 1 && v[0] == "1" {
 			if enabled, available := b.webPreference(); available {
 				health["webSearch"] = enabled
@@ -220,6 +224,8 @@ func (b *bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusOK, health)
 	case "/v1/view/reserve", "/v1/view/claim", "/v1/view/discard":
 		b.views.serve(w, r)
+	case "/v1/layout":
+		b.serveLayout(w, r)
 	case "/v1/document-access":
 		b.serveDocumentAccess(w, r)
 	case "/v1/web":

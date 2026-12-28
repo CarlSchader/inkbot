@@ -13,7 +13,7 @@ import { once } from 'node:events';
 import { deflateSync } from 'node:zlib';
 import { channel } from './channel.mjs';
 import { checkQuestion } from './host.mjs';
-import { question, circle } from './ink.mjs';
+import { question, circle, findLauncher } from './ink.mjs';
 import { apply } from './render.mjs';
 import { relayAnswer } from './transport.mjs';
 
@@ -256,6 +256,30 @@ for (const cause of ['stop', 'disconnect', 'stop before headers']) {
     assert.equal((await fetch(url, post(request))).status, 403);
   });
 }
+
+test('only a unique Ink Chat mark yields a launcher tap in device coordinates', () => {
+  for (const width of [1404, 1620]) {
+    // Synthetic logical pixels: a dark bubble, a light stroke and a tail.
+    const frame = (centers, tail = true) => (x, y, w, h) => {
+      [x, y, w, h] = [x, y, w, h].map(v => Math.round(v * width / 1620));
+      let count = 0;
+      for (let j = y; j < y + h; j++) for (let i = x; i < x + w; i++) {
+        for (const center of centers) {
+          const dx = i - center, dy = j - 167;
+          const body = Math.abs(dx) < 39 && dy >= -30 && dy <= 25;
+          const mark = Math.abs(dx) < 20 && Math.abs(dy + 3) < 5;
+          if ((body && !mark) || (tail && dx >= -30 && dx < -18 && dy >= 26 && dy <= 38)) count++;
+        }
+      }
+      return count;
+    };
+    const [outer, inner] = width === 1404 ? [1348, 1236] : [1564, 1452];
+    assert.deepEqual(findLauncher(frame([outer]), width), width === 1404 ? [1555, 193] : [1564, 167]);
+    assert.deepEqual(findLauncher(frame([inner]), width), width === 1404 ? [1426, 193] : [1452, 167]);
+    for (const dark of [frame([]), frame([outer], false), frame([outer, inner]), frame([1495]), () => 5000])
+      assert.equal(findLauncher(dark, width), null);
+  }
+});
 
 test('pen strokes stay in the prompt pad and circle stays on the document', () => {
   for (const g of question()) for (const [x,y] of g.points)

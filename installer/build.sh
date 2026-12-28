@@ -73,7 +73,7 @@ TABLET="$work/tablet.sh" awk -v app="$app" -v helper="$helper" '
 ' "$source_dir/setup.sh" > "$work/inkbot-setup"
 bash -n "$work/inkbot-setup"
 script=$(digest < "$work/inkbot-setup")
-printf '%s  inkbot-setup\n%s  inkbot-0.9.0.tar.gz\n' "$script" "$app" > "$work/SHA256SUMS"
+printf '%s  inkbot-setup\n%s  inkbot-0.10.0.tar.gz\n' "$script" "$app" > "$work/SHA256SUMS"
 chmod 755 "$work/inkbot-setup"
 chmod 644 "$work/SHA256SUMS"
 mv -f "$work/inkbot-setup" "$output"

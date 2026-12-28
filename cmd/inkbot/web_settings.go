@@ -30,7 +30,7 @@ const (
 	webSettingOff  = `{"enabled":false}`
 )
 
-// Web and Document access use independent, fixed private directories. Neither
+// Each preference uses an independent, fixed private directory. Neither
 // the filesystem path nor the on-disk representation comes from the panel.
 func settingPath(name string, create bool) (string, error) {
 	config, err := profileConfigDir(create)
@@ -118,37 +118,43 @@ func (b *bridge) serveWeb(w http.ResponseWriter, r *http.Request) {
 	})
 }
 
-// Require all named fields and the current session. Serialize each change
-// with submissions and installation regardless of which preference changed.
-func (b *bridge) changeSetting(w http.ResponseWriter, r *http.Request, fields map[string]any, apply func()) {
+// Require a local POST, all named fields and the current bridge session.
+func (b *bridge) readSettingRequest(w http.ResponseWriter, r *http.Request, fields map[string]any) bool {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", "POST")
 		fail(w, http.StatusMethodNotAllowed, "Use POST.")
-		return
+		return false
 	}
 	host, _, err := net.SplitHostPort(r.RemoteAddr)
 	if err != nil || !net.ParseIP(host).IsLoopback() || r.URL.RawPath != "" || r.URL.RawQuery != "" || r.URL.ForceQuery || len(r.Header.Values("Sec-Fetch-Site")) != 0 {
 		fail(w, http.StatusForbidden, "Only local app requests are accepted.")
-		return
+		return false
 	}
 	if media, _, err := mime.ParseMediaType(r.Header.Get("Content-Type")); err != nil || media != "application/json" || len(r.Header.Values("Content-Type")) != 1 {
 		fail(w, http.StatusUnsupportedMediaType, "Send application/json.")
-		return
+		return false
 	}
 	data, err := io.ReadAll(http.MaxBytesReader(w, r.Body, 512))
 	if err != nil {
 		fail(w, http.StatusRequestEntityTooLarge, "Invalid setting request size.")
-		return
+		return false
 	}
 	var session string
 	fields["session"] = &session
 	dec := json.NewDecoder(bytes.NewReader(data))
 	if !utf8.Valid(data) || readChatObject(dec, fields) != nil || len(fields) != 0 || session == "" || len(bytes.TrimSpace(data[dec.InputOffset():])) != 0 {
 		fail(w, http.StatusBadRequest, "Invalid setting request.")
-		return
+		return false
 	}
 	if session != b.session {
 		fail(w, http.StatusConflict, "InkBot changed. Reopen the panel.")
+		return false
+	}
+	return true
+}
+
+func (b *bridge) changeSetting(w http.ResponseWriter, r *http.Request, fields map[string]any, apply func()) {
+	if !b.readSettingRequest(w, r, fields) {
 		return
 	}
 	// Reserve the same slot as a chat before checking for an update handoff.

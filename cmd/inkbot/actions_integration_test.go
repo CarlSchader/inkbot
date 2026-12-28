@@ -64,12 +64,26 @@ func actionReply(text string) *http.Response {
 }
 
 func TestActionsPanel(t *testing.T) {
-	t.Run("selection", testSelectionPanel)
+	t.Run("selection", func(t *testing.T) { testSelectionPanel(t, false) })
+	t.Run("dock", func(t *testing.T) { testSelectionPanel(t, true) })
 	t.Run("web", testWebPanel)
 	t.Run("access", testAccessPanel)
 }
 
-func testSelectionPanel(t *testing.T) {
+func testSelectionPanel(t *testing.T, bottom bool) {
+	dir := threadDir(t) // private HOME shared only by these test bridges
+	pages := []string{fixtureUUID(2), fixtureUUID(3)}
+	phase, dx := "selection", float32(0)
+	if bottom {
+		// Set both sizes in a different document and session. On restart
+		// circle ink at the far right, normally covered by the side panel.
+		demo := threadBridge(t, dir, &bridge{demo: true})
+		defer demo.history.close()
+		if runActionsPanel(t, demo, "setBottom", fixtureUUID(4), pages) != 0 {
+			t.Fatal("changing layout sent a question")
+		}
+		phase, dx = "selectionBottom", 800
+	}
 	var calls atomic.Int32
 	b := streamBridge(t, "custom", func(r *http.Request) (*http.Response, error) {
 		data, err := io.ReadAll(r.Body)
@@ -109,19 +123,18 @@ func testSelectionPanel(t *testing.T) {
 		return actionReply("Selected stroke"), nil
 	})
 	b.completions.profile.Tools = true
-	threadBridge(t, threadDir(t), b) // private HOME, no tablet profile
+	threadBridge(t, dir, b)
 	defer b.history.close()
 	root, id := b.libraryRoot(), fixtureUUID(1)
-	pages := []string{fixtureUUID(2), fixtureUUID(3)}
 	docMetadata(t, root, id, "", "Stencil", "DocumentType")
 	docWrite(t, root, id+".content", []byte(fmt.Sprintf(`{"fileType":"notebook","pages":[%q,%q]}`, pages[0], pages[1])))
 	docWrite(t, root, id+"/"+pages[1]+".rm", v6Join([]byte(sceneHeader),
 		v6Block(13, 1, v6Sub(1, v6ID(1, 2), v6ID(2, -11)), v6Sub(5, v6Word(1404), v6Word(1872))),
 		v6Node(-1, 1), v6Group(-1, -11, -13, 1),
-		v6Line(2, -11, 80, 15, 0, -552, 280, -302, 280),  // view x=150..400
-		v6Line(2, -11, 81, 15, 0, -182, 180, -182, 380))) // view x=520
+		v6Line(2, -11, 80, 15, 0, dx-552, 280, dx-302, 280),  // view x=dx+150..400
+		v6Line(2, -11, 81, 15, 0, dx-182, 180, dx-182, 380))) // view x=dx+520
 
-	chats := runActionsPanel(t, b, "selection", id, pages)
+	chats := runActionsPanel(t, b, phase, id, pages)
 	saved := loadThread(t, b, id).Messages
 	if chats != 2 || calls.Load() != 3 || len(saved) != 4 || saved[0].Ink != nil || saved[1].Text != "Selected stroke" {
 		t.Fatal("expected two explicit submissions, one tool follow-up and text-only history")
@@ -264,7 +277,11 @@ func testAccessPanel(t *testing.T) {
 // overlay sends anything, even if this file is accidentally run standalone.
 func runActionsPanel(t *testing.T, b *bridge, phase, id string, pages []string) int32 {
 	t.Helper()
-	var chats atomic.Int32
+	var chats, layouts atomic.Int32
+	var model string
+	if b.completions != nil {
+		model = b.completions.profile.Model
+	}
 	ln, err := net.Listen("tcp4", listenAddr)
 	if err != nil {
 		t.Fatal(err)
@@ -275,13 +292,20 @@ func runActionsPanel(t *testing.T, b *bridge, phase, id string, pages []string) 
 		case "/fixture":
 			w.Header().Set("Cache-Control", "no-store")
 			writeJSON(w, 200, map[string]any{"token": nonce, "phase": phase, "id": id, "pages": pages,
-				"chats": chats.Load(), "model": b.completions.profile.Model})
+				"chats": chats.Load(), "model": model, "layouts": layouts.Load(), "layout": readLayout()})
 			return
 		case "/health":
 			if phase == "recorder" {
 				// The recorder probes only for cancellation, not broad grants.
 				r.Header.Del("X-InkBot-Access")
 				r.Header.Del("X-InkBot-Actions")
+				r.Header.Del("X-InkBot-Layout")
+			}
+		case "/v1/layout":
+			layouts.Add(1)
+		case "/v1/document-access", "/v1/web":
+			if phase == "setBottom" || phase == "selectionBottom" {
+				t.Error("layout actions modified a privacy preference")
 			}
 		case "/v1/chat":
 			chats.Add(1)
