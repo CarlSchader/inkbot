@@ -11,8 +11,11 @@ import { findLauncher } from './record/ink.mjs';
 const [source, evidence, ...options] = process.argv.slice(2);
 const stock = options.includes('--stock');
 const views = options.includes('--rm-shot');
-assert(source && evidence && options.every(x => ['--stock', '--rm-shot', '--capture-only'].includes(x)),
-  'usage: node smoke.mjs RMEMU_DIR EVIDENCE_DIR [--stock] [--rm-shot] [--capture-only]');
+const longChat = options.includes('--long-chat');
+assert(source && evidence && options.every(x => ['--stock', '--rm-shot', '--capture-only', '--long-chat'].includes(x)),
+  'usage: node smoke.mjs RMEMU_DIR EVIDENCE_DIR [--stock] [--rm-shot] [--capture-only] [--long-chat]');
+assert(!longChat || (stock && !views && !options.includes('--capture-only')),
+  'Use --stock --long-chat after the normal stock smoke only');
 const host = name => import(pathToFileURL(resolve(source, 'host', `${name}.mjs`)));
 const { Device } = await host('device');
 const { play } = await host('gestures');
@@ -42,8 +45,8 @@ function dark(x, y, w, h, before) {
 
 const selected = (x, y) => dark(x - 60, y - 24, 120, 48) > 2900 * scale * scale;
 const launcher = () => findLauncher(dark, Math.round(dev.width * scale));
-const api = path => fetch(`http://127.0.0.1:47831${path}`, {
-  redirect: 'error', signal: AbortSignal.timeout(3000),
+const api = (path, headers) => fetch(`http://127.0.0.1:47831${path}`, {
+  headers, redirect: 'error', signal: AbortSignal.timeout(3000),
 });
 
 async function until(check, message) {
@@ -168,6 +171,82 @@ async function writeOnPage() {
   save('07-written');
 }
 
+// Start from the single stock reply. Never populate the conversation via
+// history writes: the native scroller, pen routing and keyboard must all run.
+async function checkLongChat() {
+  async function dock(expected) {
+    await until(async () => {
+      const info = await (await api('/health', {'X-InkBot-Layout': '1'})).json();
+      assert(info.ok && info.demo && info.provider === 'demo', 'Lost offline demo');
+      return info.layout?.dock === expected && info.layout.side === 0 && info.layout.bottom === 0;
+    }, `Expected the default ${expected} dock`);
+  }
+  const keyGrid = [751, 1781, 831, 345]; // keys and gaps, not the blinking editor
+  const actions = [751, 1553, 831, 98]; // includes gap above the draft field
+  async function showKeyboard() {
+    await tap(849, 2084); // Type from Side Read
+    await until(() => selected(849, 1595) && !selected(1484, 1595), 'Expected an empty Side draft');
+    await delay(650); // a partial repaint can still show the old Read surface
+    assert(dark(...keyGrid) > 3000, 'Missing keyboard');
+  }
+  await dock('side');
+  await until(() => selected(1275, 2095), 'Reopen immediately after stock smoke');
+  const thumb = [1575, 500, 12, 1510];
+  assert(dark(...thumb) < 40, 'Expected a short stock conversation, not an existing long chat');
+  await showKeyboard();
+  const blank = Buffer.from(dev.fb);
+  save('11-short-keyboard');
+  await tap(974, 76); // Bottom
+  await dock('bottom');
+  for (let i = 0; i < 8; i++) {
+    if (i) await tap(924, 2103); // Type from Bottom Read
+    await until(() => selected(924, 1678) && !selected(1506, 1678), 'Expected an empty Bottom draft');
+    await tap(868 + i * 77, 1878); // q, w, e, r, t, y, u, i
+    assert(selected(1506, 1678), 'Expected a typed question');
+    await dock('bottom');
+    await tap(1506, 1678);
+    await until(() => selected(1312, 2103) && !selected(1506, 2103), 'No Bottom reply');
+  }
+  await delay(650);
+  assert(dark(1590, 1974, 12, 75) > 60, 'Missing Bottom scrollbar at latest reply');
+  // On 0.11.0 these exposed areas lined up with offscreen chat bubbles.
+  // Count newly dark pixels only, not ink from the original smoke test.
+  for (const [x, y] of [[910, 545], [199, 1275], [620, 955], [1100, 522]]) {
+    const before = Buffer.from(dev.fb);
+    await gesture({ op: 'draw', points: [[x, y], [x + 32, y + 66], [x + 72, y + 12]], ms: 470 }, 720);
+    await delay(375);
+    assert(selected(1312, 2103) && dark(x - 12, y - 11, 102, 105, before) > 250 * scale * scale,
+      `Incomplete pen stroke above Bottom Read at ${x},${y}`);
+  }
+  save('12-bottom-ink');
+  await tap(924, 2103);
+  await until(() => selected(924, 1678), 'Expected Bottom Type');
+  await tap(259, 1497); // Side
+  await dock('side');
+  await until(() => selected(849, 1595), 'Expected Side Type');
+  await tap(1272, 1595); // Read
+  await until(() => selected(1275, 2095), 'Expected Side Read');
+  await delay(650);
+  assert(dark(...thumb) > 100, 'Expected a scrollable Side transcript');
+  const read = Buffer.from(dev.fb);
+  // Drag toward older replies. Demo answers repeat: report thumb movement
+  // separately from text changes, without assuming a particular flick speed.
+  await gesture({ op: 'swipe', x0: 1050, x1: 1050, y0: 680, y1: 1790, ms: 850 }, 1300);
+  console.log(`Read drag: ${dark(...thumb, read)} new scrollbar pixels, ` +
+              `${dark(800, 510, 740, 1420, read)} new transcript pixels`);
+  save('13-long-read');
+  await showKeyboard();
+  save('14-long-keyboard');
+  assert(dark(...actions, blank) < 40 && dark(...keyGrid, blank) < 40, 'Reply visible through Side composer');
+  await type('q');
+  await delay(650);
+  assert(dark(...keyGrid, blank) < 40, 'Reply visible through Side keys after typing');
+  await tap(1525, 1998); // Backspace; never send this draft
+  await until(() => !selected(1484, 1595), 'Backspace did not clear test draft');
+  await tap(1508, 76);
+  await until(launcher, 'Long chat did not close');
+}
+
 async function run() {
   await once(dev, 'rect', { signal: AbortSignal.timeout(15000) });
   assert(dev.width === 1620 && dev.height === 2160, 'Expected portrait Paper Pro');
@@ -182,6 +261,7 @@ async function run() {
     if (!launcher()) scale = 1404 / dev.width;
     assert.equal(observer.status, 404, 'Stock run must not have an observer');
     await openPanel();
+    if (longChat) return checkLongChat();
     // Changing from the observer to the release bridge invalidates the
     // previous chat, even though both were deliberately in demo mode.
     await tap(1318, 66); // New chat
