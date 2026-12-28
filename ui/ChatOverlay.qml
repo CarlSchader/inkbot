@@ -6,6 +6,10 @@ Item {
     anchors.fill: parent
 
     property bool opened: false
+    property bool bottomDocked: false
+    readonly property bool layoutAvailable: !!placement.owner && placement.owner === session && bridgeState === "ready"
+    readonly property bool layoutSaving: placement.queued || !!placement.request
+    readonly property string layoutError: placement.error
     property string mode: "type"
     property alias draft: keyboard.text
     property var messages: []
@@ -99,7 +103,8 @@ Item {
     }
 
     // Reserve room for provider, permissions and a multi-line error in landscape.
-    readonly property int em: Math.max(11, Math.round(Math.min(chatPanel.width / 25.5, height / 36)))
+    readonly property int em: bottomDocked ? chatPanel.bottomEm :
+        Math.max(11, Math.round(Math.min(chatPanel.width / 25.5, height / 36)))
     readonly property int gap: Math.round(em * 0.55)
     readonly property int buttonHeight: Math.round(em * 2.25)
 
@@ -286,6 +291,116 @@ Item {
         return new XMLHttpRequest()
     }
 
+    // Only a deliberate dock change, drag-end or reset queues a write. Keep
+    // this separate from chat so a resize cannot delay Stop or Send. A later
+    // gesture supersedes an in-flight save, never the other way around.
+    Item {
+        id: placement
+        visible: false
+        property string owner: ""
+        property string error: ""
+        property int revision: 0
+        property bool dirty: false
+        property bool queued: false
+        property var request: null
+        readonly property bool idle: !chat.busy && !chat.checking && !chat.penDown && !chatPanel.resizing
+        onIdleChanged: if (idle && queued) settle.restart()
+
+        function valid(value) {
+            return !!value && Object.keys(value).length === 3 && (value.dock === "side" || value.dock === "bottom")
+                && [value.side, value.bottom].every(n => Number.isInteger(n) && n >= 0 && n < 10000)
+        }
+
+        function identify(info, token) {
+            if (owner && owner !== info.session)
+                disconnect()
+            if (!valid(info.layout)) {
+                disconnect()
+                return
+            }
+            owner = info.session
+            if (dirty || token !== revision || chat.request || chat.penDown || chatPanel.resizing)
+                return
+            chatPanel.widthRatio = info.layout.side / 10000
+            chatPanel.heightRatio = info.layout.bottom / 10000
+            chat.bottomDocked = info.layout.dock === "bottom"
+        }
+
+        function remember() {
+            ++revision
+            dirty = true
+            if (!chat.layoutAvailable) {
+                error = "Layout kept in this panel only. The bridge cannot save it."
+                return
+            }
+            error = ""
+            queued = true
+            flush()
+        }
+
+        function flush() {
+            if (!queued || request || !idle || !chat.layoutAvailable)
+                return
+            queued = false
+            const current = revision
+            const value = {session: owner, dock: chat.bottomDocked ? "bottom" : "side",
+                           side: Math.round(chatPanel.widthRatio * 10000), bottom: Math.round(chatPanel.heightRatio * 10000)}
+            const xhr = chat.createRequest()
+            request = xhr
+            deadline.restart()
+            xhr.onreadystatechange = function() {
+                if (xhr !== request || xhr.readyState !== XMLHttpRequest.DONE)
+                    return
+                if (xhr.status === 409) {
+                    disconnect()
+                    if (!chat.busy && !chat.checking && chat.session === value.session)
+                        chat.bridgeChanged()
+                    return
+                }
+                let saved = null
+                if (xhr.status === 200) {
+                    try { saved = JSON.parse(xhr.responseText) } catch (e) { /* unconfirmed */ }
+                }
+                finish(current === revision && valid(saved) && saved.dock === value.dock
+                       && saved.side === value.side && saved.bottom === value.bottom)
+            }
+            try {
+                xhr.open("POST", "http://127.0.0.1:47831/v1/layout")
+                xhr.setRequestHeader("Content-Type", "application/json")
+                xhr.send(JSON.stringify(value))
+            } catch (e) { finish(false) }
+        }
+
+        function detach() {
+            deadline.stop()
+            const xhr = request
+            request = null
+            if (xhr && xhr.readyState !== XMLHttpRequest.DONE) xhr.abort()
+        }
+
+        function disconnect() {
+            detach()
+            settle.stop()
+            queued = false
+            owner = ""
+            if (dirty) error = "Layout kept in this panel only. Resize or switch to save again."
+        }
+
+        function finish(ok) {
+            detach()
+            if (queued) {
+                flush()
+                return
+            }
+            dirty = !ok
+            error = ok ? "" : "Could not save the layout. Resize or switch to try again."
+        }
+
+        Component.onDestruction: detach()
+        Timer { id: deadline; interval: 5000; onTriggered: placement.finish(false) }
+        Timer { id: settle; interval: 100; onTriggered: placement.flush() }
+    }
+
     function cancelHealth() {
         healthTimeout.stop()
         const xhr = healthRequest
@@ -299,6 +414,7 @@ Item {
     function checkHealth(opening = false) {
         cancelHealth()
         const xhr = createRequest()
+        const layoutToken = preparing || placement.dirty ? -1 : placement.revision
         healthRequest = xhr
         healthTimeout.start()
         xhr.onreadystatechange = function() {
@@ -308,13 +424,14 @@ Item {
             if (xhr.status === 200) {
                 try { info = JSON.parse(xhr.responseText) } catch (error) { /* unavailable */ }
             }
-            finishHealth(info, opening)
+            finishHealth(info, opening, layoutToken)
         }
         try {
             xhr.open("GET", "http://127.0.0.1:47831/health")
             xhr.setRequestHeader("X-InkBot-History", "1")
             xhr.setRequestHeader("X-InkBot-Actions", "1")
             xhr.setRequestHeader("X-InkBot-Access", "1")
+            xhr.setRequestHeader("X-InkBot-Layout", "1")
             xhr.setRequestHeader("X-InkBot-Web", "1")
             if (preparing)
                 xhr.setRequestHeader("X-InkBot-Cancel", "1")
@@ -338,7 +455,7 @@ Item {
         return id
     }
 
-    function finishHealth(info, opening = false) {
+    function finishHealth(info, opening = false, layoutToken = placement.revision) {
         cancelHealth()
         if (changed)
             return // Only New chat can release a stale conversation.
@@ -348,6 +465,7 @@ Item {
                 || (info.requestId !== undefined && (typeof info.requestId !== "string" || !/^[0-9a-f]{32}$/.test(info.requestId)))
                 || typeof info.session !== "string" || !/^[0-9a-f]{32}$/.test(info.session)) {
             bridgeState = "offline"
+            placement.disconnect()
             openRouterModel = ""
             documentsAvailable = false
             documentActions = false
@@ -372,6 +490,7 @@ Item {
             return
         }
         const wasOffline = bridgeState === "offline"
+        const duringSubmit = preparing
         const hadDocuments = documentsAvailable
         provider = info.provider
         openRouterModel = runningModel(info)
@@ -382,8 +501,12 @@ Item {
         documentActions = documentsAvailable && info.documentActions === true
         access.identify(info)
         web.identify(info)
-        if (!preparing)
+        // A preflight response must never rearrange the editor or override
+        // a just-saved layout with the state from a previous health request.
+        if (!duringSubmit) {
+            placement.identify(info, layoutToken)
             updates.identify(info, opening)
+        }
         if (!request && !cancelRequest && !updates.installing) {
             historySupported = info.history === true
             if (!historySupported)
@@ -428,6 +551,7 @@ Item {
         web.identify(null)
         historySupported = false
         bridgeState = "changed"
+        placement.disconnect()
         openRouterModel = ""
         documentsAvailable = false
         documentActions = false
@@ -493,6 +617,7 @@ Item {
             if (disconnected && !changed) {
                 updates.reset()
                 bridgeState = "offline"
+                placement.disconnect()
                 openRouterModel = ""
                 documentsAvailable = false
                 documentActions = false
@@ -579,6 +704,7 @@ Item {
         // The ordinary stored grants never widen a selected box, even when
         // library and page images are both on. Unidentified files get none.
         return {target: pageIdentity(), revision: access.grantRevision, model: openRouterModel,
+                exposure: attachView || needsSelection ? pageContext.snapshot().rect : null,
                 web: web.allowed, view: attachView, text: access.useText, selection: needsSelection,
                 library: !needsSelection && access.library, images: !needsSelection && access.images,
                 crop: access.selectionImages, requireCurrent: access.persistent}
@@ -1033,6 +1159,7 @@ Item {
         // Only the desktop preview and tests opt into native Qt captures.
         allowQtGrab: !!chat.parent && chat.parent.rmAllowQtGrab === true
         panel: chatPanel
+        bottomDocked: chat.bottomDocked
         active: chat.opened
         readonly property string observedPageKey: pageKey(info.page)
         onObservedPageKeyChanged: if (chat.initialized) access.resetGrants()
@@ -1063,13 +1190,11 @@ Item {
 
     KeyButton {
         objectName: "chatTab"
+        inkChat: true
+        inkChatBusy: chat.busy
+        inkChatView: pageContext.sceneView
         visible: !chat.opened
-        anchors.right: parent.right
-        anchors.rightMargin: chat.gap
-        y: Math.round(parent.height * 0.17)
-        width: Math.round(chat.em * 5.8)
-        height: chat.buttonHeight
-        text: chat.busy ? "InkBot…" : "InkBot"
+        text: "InkBot"
         selected: true
         onClicked: chat.opened = true
     }
@@ -1079,42 +1204,67 @@ Item {
         objectName: "chatPanel"
         visible: chat.opened
         anchors.right: parent.right
-        height: parent.height
-        // Store the chosen ratio, not a clamped pixel count. A temporary
-        // rotation or a shorter window must not overwrite the user's choice.
+        anchors.bottom: parent.bottom
+        // Each dock remembers its own fraction. Rotation changes only the
+        // presented dimensions; never overwrite the user's requested size.
         property real widthRatio: 0
+        property real heightRatio: 0
+        readonly property int maximumHeight: Math.round(chat.height * 0.77)
+        readonly property int minimumHeight: Math.min(maximumHeight,
+            Math.max(Math.round(chat.height * 0.24), chat.width >= 576 ? 242 : 396))
+        readonly property int defaultHeight: Math.max(minimumHeight, Math.round(chat.height / 3))
+        height: !chat.bottomDocked ? chat.height : heightRatio ? boundedHeight(chat.height * heightRatio) : defaultHeight
         readonly property int maximumWidth: Math.round(Math.min(chat.width * 0.77, chat.height * 1.04))
         readonly property int defaultWidth: Math.min(maximumWidth, Math.round(Math.max(352,
             chat.width * (chat.width > chat.height ? 0.46 : chat.width < 1050 ? 0.66 : 0.56))))
         readonly property int minimumWidth: Math.min(defaultWidth, Math.max(320,
             Math.round(Math.min(chat.width, chat.height) * 0.4)))
         readonly property bool resizing: resizeHandle.pressed
-        width: widthRatio ? boundedWidth(chat.width * widthRatio) : defaultWidth
+        width: chat.bottomDocked ? chat.width : widthRatio ? boundedWidth(chat.width * widthRatio) : defaultWidth
         color: "white"
+        // A short dock puts the editor beside the controls and conversation.
+        // Very wide landscapes have room for an independent transcript lane.
+        readonly property bool split: chat.bottomDocked && width >= 576 && height < width * 0.81
+        readonly property bool panoramic: split && width >= 79 * Math.max(11, Math.floor(height / 18.5))
+        readonly property int bottomEm: !split ? Math.max(10, Math.floor(Math.min(width / 25.5, height / 36))) :
+            panoramic ? Math.max(11, Math.floor(height / 18.5)) : Math.max(11, Math.floor(Math.min(width / 52, height / 22)))
         // Keep the compact vertical padding on height-limited layouts.
         readonly property int margin: height < chat.em * 38 ? Math.round(chat.em * 0.7) : chat.em
         readonly property real innerWidth: width - margin * 2
-        // Leave room for the web disclosure and error messages in landscape.
-        readonly property int rowGap: chat.web.available && height < chat.em * 41 ? Math.round(chat.gap / 3) : chat.gap
+        readonly property int columnWidth: !split ? innerWidth : panoramic ? Math.round(chat.em * 26) :
+            Math.round((innerWidth - margin * 2) / 2)
+        readonly property real inputWidth: !split ? innerWidth : panoramic ? Math.round(chat.em * 27) : columnWidth
+        readonly property real inputX: width - margin - inputWidth
+        readonly property bool spread: split && chat.mode === "read" && !panoramic
+        readonly property int menuEm: split ? Math.max(10, Math.min(chat.em, Math.floor((height - 2 * margin) / 20))) : chat.em
+        readonly property int rowGap: split || (chat.web.available && height < chat.em * 41) ?
+                                      Math.max(2, Math.round(chat.gap / 3)) : chat.gap
 
         function boundedWidth(value) {
             return Math.max(minimumWidth, Math.min(maximumWidth, Math.round(value)))
         }
 
+        function boundedHeight(value) {
+            return Math.max(minimumHeight, Math.min(maximumHeight, Math.round(value)))
+        }
+
         function geometryChanged() {
-            if (!chat.opened)
+            if (!chat.opened || !chat.initialized)
                 return
             resizeHandle.cancelGesture()
             ++access.grantRevision
-            if (chat.attachView || chat.preparing || access.expanded || pageContext.selecting || chat.needsSelection)
+            if (chat.attachView || chat.preparing || (access.expanded && !access.persistent)
+                    || pageContext.selecting || chat.needsSelection)
                 chat.disarmView()
             pageContext.refresh()
+            Qt.callLater(transcript.reflow)
         }
         onWidthChanged: geometryChanged()
         onHeightChanged: geometryChanged()
         onXChanged: geometryChanged()
+        onYChanged: geometryChanged()
 
-        // Only the column consumes events. The exposed notebook remains live.
+        // Only the panel consumes events. The exposed notebook remains live.
         MouseArea {
             anchors.fill: parent
             acceptedButtons: Qt.AllButtons
@@ -1131,8 +1281,9 @@ Item {
             grabPermissions: PointerHandler.TakeOverForbidden
         }
         Rectangle {
-            width: Math.max(1, Math.round(chat.em * 0.09))
-            height: parent.height
+            readonly property int thickness: Math.max(1, Math.round(chat.em * 0.09))
+            width: chat.bottomDocked ? parent.width : thickness
+            height: chat.bottomDocked ? thickness : parent.height
             color: "black"
         }
 
@@ -1141,48 +1292,60 @@ Item {
         MouseArea {
             id: resizeHandle
             objectName: "resizeHandle"
-            width: chatPanel.margin
-            height: chatPanel.height
-            visible: chat.composing && chatPanel.maximumWidth > chatPanel.minimumWidth
-            enabled: visible && !chat.preparing && !chat.penDown
+            width: chat.bottomDocked ? chatPanel.width : chatPanel.margin
+            height: chat.bottomDocked ? chatPanel.margin : chatPanel.height
+            visible: chat.composing && (chat.bottomDocked ? chatPanel.maximumHeight > chatPanel.minimumHeight :
+                                                          chatPanel.maximumWidth > chatPanel.minimumWidth)
+            enabled: visible && !chat.preparing && !chat.checking && !chat.penDown
             preventStealing: true
-            cursorShape: Qt.SplitHCursor
+            cursorShape: chat.bottomDocked ? Qt.SplitVCursor : Qt.SplitHCursor
             property real origin: 0
             property bool tracking: false
             property bool moving: false
-            property int targetWidth: 0
+            property int targetSize: 0
 
             function cancelGesture() {
                 moving = false
                 tracking = false
             }
-            function measure(x) {
-                if (!tracking || (!moving && Math.abs(x - origin) < Math.max(4, chat.em / 5)))
+            function measure(mouse) {
+                const delta = origin - (chat.bottomDocked ? mouse.y : mouse.x)
+                if (!tracking || (!moving && Math.abs(delta) < Math.max(4, chat.em / 5)))
                     return
-                targetWidth = chatPanel.boundedWidth(chatPanel.width + origin - x)
+                targetSize = chat.bottomDocked ? chatPanel.boundedHeight(chatPanel.height + delta) :
+                                                 chatPanel.boundedWidth(chatPanel.width + delta)
                 moving = true
             }
             onPressed: function(mouse) {
-                origin = mouse.x
+                origin = chat.bottomDocked ? mouse.y : mouse.x
                 tracking = true
             }
-            onPositionChanged: function(mouse) { measure(mouse.x) }
+            onPositionChanged: function(mouse) { measure(mouse) }
             onReleased: function(mouse) {
-                measure(mouse.x)
-                if (moving && chat.width > 0 && targetWidth !== chatPanel.width)
-                    chatPanel.widthRatio = targetWidth / chat.width
+                measure(mouse)
+                if (moving && targetSize !== (chat.bottomDocked ? chatPanel.height : chatPanel.width)) {
+                    if (chat.bottomDocked) chatPanel.heightRatio = targetSize / chat.height
+                    else chatPanel.widthRatio = targetSize / chat.width
+                    placement.remember()
+                }
                 cancelGesture()
             }
             onCanceled: cancelGesture()
             onEnabledChanged: if (!enabled) cancelGesture()
             onDoubleClicked: {
                 cancelGesture()
-                chatPanel.widthRatio = 0
+                if (!(chat.bottomDocked ? chatPanel.heightRatio : chatPanel.widthRatio) && !chat.layoutError)
+                    return
+                if (chat.bottomDocked) chatPanel.heightRatio = 0
+                else chatPanel.widthRatio = 0
+                placement.remember()
             }
 
             Rectangle {
                 anchors.verticalCenter: parent.verticalCenter
-                width: Math.round(parent.width * 0.75)
+                x: chat.bottomDocked ? (parent.width - width) / 2 : 0
+                rotation: chat.bottomDocked ? 90 : 0
+                width: Math.round(chatPanel.margin * 0.75)
                 height: 4 * chat.em
                 radius: Math.round(width / 3)
                 color: "black"
@@ -1201,14 +1364,18 @@ Item {
             }
         }
         // A slim, batched guide avoids reflowing the transcript, keyboard
-        // and ink canvases at pen sample rate. Commit the width only on lift.
+        // and ink canvases at pen sample rate. Commit the size only on lift.
         Rectangle {
             id: resizeGuide
             objectName: "resizeGuide"
             z: 1
             visible: resizeHandle.moving
-            height: chatPanel.height
-            width: Math.max(4, Math.round(chat.em * 0.2))
+            readonly property int thickness: Math.max(4, Math.round(chat.em * 0.2))
+            property int position: 0
+            width: chat.bottomDocked ? chatPanel.width : thickness
+            height: chat.bottomDocked ? thickness : chatPanel.height
+            x: chat.bottomDocked ? 0 : position
+            y: chat.bottomDocked ? position : 0
             color: "black"
             border.color: "white"
             Timer {
@@ -1216,7 +1383,7 @@ Item {
                 interval: 65
                 triggeredOnStart: true
                 repeat: true
-                onTriggered: resizeGuide.x = chatPanel.width - resizeHandle.targetWidth
+                onTriggered: resizeGuide.position = (chat.bottomDocked ? chatPanel.height : chatPanel.width) - resizeHandle.targetSize
             }
         }
 
@@ -1224,7 +1391,7 @@ Item {
             id: updates
             anchors.fill: parent
             anchors.margins: chatPanel.margin
-            em: chat.em
+            em: chatPanel.menuEm
             active: chat.opened
             makeRequest: () => chat.createRequest()
             onStaleSession: chat.bridgeChanged()
@@ -1239,7 +1406,8 @@ Item {
             visible: editing || choosing || history.editing || web.editing
             canChangeSettings: chat.actionsAvailable && !chat.penDown
             readScope: () => chat.inputScope()
-            em: chat.em
+            em: chatPanel.menuEm
+            wide: chatPanel.split
             assistant: chat.assistant
             selectionOnly: chat.needsSelection
             hasSelection: pageContext.hasSelection
@@ -1377,27 +1545,45 @@ Item {
             visible: chat.composing
             x: chatPanel.margin
             y: chatPanel.margin
-            width: chatPanel.innerWidth
+            width: chatPanel.columnWidth
             height: chat.buttonHeight * 2 + chat.gap
+            readonly property int spacing: Math.round(chat.gap * 0.6)
             Text {
                 objectName: "chatTitle"
                 anchors.left: parent.left
-                anchors.right: updateButton.visible ? updateButton.left : newButton.left
-                anchors.rightMargin: chat.gap
+                anchors.right: dockButton.left
+                anchors.rightMargin: header.spacing
                 height: chat.buttonHeight
                 verticalAlignment: Text.AlignVCenter
                 text: "InkBot"
                 font.pixelSize: Math.round(chat.em * 1.45)
                 font.weight: Font.DemiBold
                 fontSizeMode: Text.HorizontalFit
-                minimumPixelSize: chat.em
+                minimumPixelSize: Math.max(9, Math.round(chat.em * 0.85))
+            }
+            InkAction {
+                id: dockButton
+                objectName: "dockToggle"
+                anchors.right: updateButton.visible ? updateButton.left : newButton.left
+                anchors.rightMargin: header.spacing
+                width: Math.round(chat.em * 4.3)
+                height: chat.buttonHeight
+                text: chat.bottomDocked ? "Side" : "Bottom"
+                available: !chat.preparing && !chat.checking && !chat.changed && !chatPanel.resizing
+                           && !pageContext.selecting && !chat.history.pending && !updates.installing
+                onActivated: {
+                    chat.confirmClear = false
+                    chat.actionNote = ""
+                    chat.bottomDocked = !chat.bottomDocked
+                    placement.remember()
+                }
             }
             InkAction {
                 id: updateButton
                 objectName: "updates"
                 anchors.right: newButton.left
-                anchors.rightMargin: chat.gap
-                width: Math.round(chat.em * 5.4)
+                anchors.rightMargin: header.spacing
+                width: Math.round(chat.em * 4.4)
                 height: chat.buttonHeight
                 visible: !!updates.version
                 available: !chat.busy && !chat.checking && !chat.changed
@@ -1414,7 +1600,7 @@ Item {
                 objectName: "newChat"
                 anchors.right: closeButton.left
                 anchors.rightMargin: chat.gap
-                width: Math.round(chat.em * 5.8)
+                width: Math.round(chat.em * 5)
                 height: chat.buttonHeight
                 available: !chat.busy
                 selected: chat.confirmClear
@@ -1523,17 +1709,17 @@ Item {
             id: divider
             visible: chat.composing
             x: chatPanel.margin
-            y: header.y + header.height + chatPanel.rowGap
-            width: chatPanel.innerWidth
+            y: chatPanel.spread ? chatPanel.controlsBottom : header.y + header.height + chatPanel.rowGap
+            width: chatPanel.spread ? chatPanel.innerWidth : chatPanel.columnWidth
             height: Math.max(1, Math.round(chat.em * 0.05))
             color: "#888888"
         }
         Item {
             id: providerRow
             visible: chat.composing
-            x: chatPanel.margin
-            y: divider.y + divider.height + chatPanel.rowGap
-            width: chatPanel.innerWidth
+            x: chatPanel.spread ? chatPanel.inputX : chatPanel.margin
+            y: chatPanel.spread ? chatPanel.margin : header.y + header.height + divider.height + 2 * chatPanel.rowGap
+            width: chatPanel.columnWidth
             height: usageButton.height + (usageUrl.visible ? chat.gap + usageUrl.height : 0)
             FontMetrics {
                 id: modelMetrics
@@ -1631,9 +1817,9 @@ Item {
         Item {
             id: accessBar
             visible: chat.composing
-            x: chatPanel.margin
+            x: providerRow.x
             y: providerRow.y + providerRow.height + chatPanel.rowGap
-            width: chatPanel.innerWidth
+            width: providerRow.width
             height: chat.buttonHeight
             InkAction {
                 id: accessButton
@@ -1671,7 +1857,8 @@ Item {
                 anchors.right: quickButton.visible ? quickButton.left : parent.right
                 anchors.rightMargin: quickButton.visible ? chat.gap : 0
                 height: parent.height
-                text: pageContext.selecting ? "Circle on the left. The whole bounding box will be selected, including the corners." :
+                text: pageContext.selecting ? (chat.bottomDocked ? "Circle above. " : "Circle on the left. ") +
+                      "The whole bounding box will be selected, including the corners." :
                       chat.documentsAvailable ? access.summary : "Start with a prompt for text or ink."
                 textFormat: Text.PlainText
                 verticalAlignment: Text.AlignVCenter
@@ -1685,9 +1872,9 @@ Item {
         Item {
             id: webRow
             visible: chat.composing && chat.web.available
-            x: chatPanel.margin
+            x: providerRow.x
             y: accessBar.y + accessBar.height + chatPanel.rowGap
-            width: chatPanel.innerWidth
+            width: providerRow.width
             height: chat.buttonHeight
             InkAction {
                 id: webButton
@@ -1718,6 +1905,29 @@ Item {
                 minimumPixelSize: Math.round(chat.em * 0.63)
             }
         }
+        readonly property real controlsBottom: Math.max(header.y + header.height + rowGap,
+            webRow.y + (webRow.visible ? webRow.height + rowGap : 0))
+        // Keep separate columns in typing and handwriting modes. Read uses
+        // the freed space for the answer rather than leaving a blank editor.
+        readonly property bool separateEditor: split && chat.mode !== "read"
+        readonly property real centerX: margin * 3 + columnWidth
+        readonly property real centerWidth: inputX - 2 * margin - centerX
+        Rectangle {
+            visible: chat.composing && chatPanel.separateEditor
+            x: chatPanel.inputX - chatPanel.margin
+            y: chatPanel.margin
+            height: chatPanel.height - 2 * chatPanel.margin
+            width: divider.height
+            color: "#cccccc"
+        }
+        Rectangle {
+            visible: chat.composing && chatPanel.panoramic
+            x: chatPanel.centerX - chatPanel.margin
+            y: chatPanel.margin
+            height: chatPanel.height - 2 * chatPanel.margin
+            width: divider.height
+            color: "#cccccc"
+        }
         Transcript {
             id: transcript
             visible: chat.composing
@@ -1727,10 +1937,14 @@ Item {
             pageCount: pageContext.info.pages || 0
             onSourceTapped: function(row, index) { chat.openSource(transcript.messages[row], index) }
             onFollowingChanged: if (!following) chat.tail = null
-            x: chatPanel.margin
-            y: webRow.y + (webRow.visible ? webRow.height + chatPanel.rowGap : 0)
-            width: chatPanel.innerWidth
-            height: Math.max(0, feedback.y - y - chat.gap)
+            x: chatPanel.panoramic ? chatPanel.centerX : chatPanel.margin
+            y: chatPanel.panoramic ? chatPanel.margin : chatPanel.controlsBottom
+            width: chatPanel.separateEditor ? (chatPanel.panoramic ? chatPanel.centerWidth : chatPanel.columnWidth) :
+                                              chatPanel.width - x - chatPanel.margin
+            readonly property real limit: !chatPanel.split ? feedback.y - chat.gap :
+                !chatPanel.separateEditor ? Math.min(feedback.y, actions.y) - chat.gap :
+                chatPanel.panoramic && feedback.height ? feedback.y - chat.gap : chatPanel.height - chatPanel.margin
+            height: Math.max(0, limit - y)
             em: chat.em
             messages: chat.turn ? chat.turn.display : chat.tail ? chat.tail.display : chat.messages
             partial: chat.tail ? chat.tail.text : chat.partial
@@ -1755,10 +1969,11 @@ Item {
         Item {
             id: feedback
             visible: chat.composing
-            x: chatPanel.margin
-            width: chatPanel.innerWidth
+            readonly property bool footer: chatPanel.panoramic || chatPanel.spread
+            x: chatPanel.panoramic ? chatPanel.centerX : chatPanel.spread ? chatPanel.margin : chatPanel.inputX
+            width: chatPanel.panoramic ? chatPanel.centerWidth : chatPanel.inputWidth
             height: Math.max(status.visible ? status.height : 0, swap.visible ? swap.height : 0)
-            y: actions.y - (height ? height + chat.gap : 0)
+            y: footer ? chatPanel.height - chatPanel.margin - height : actions.y - (height ? height + chat.gap : 0)
             Text {
                 id: status
                 objectName: "chatError"
@@ -1769,7 +1984,8 @@ Item {
                 wrapMode: Text.Wrap
                 // In a short landscape with the usage URL and ink pad open,
                 // keep errors below the grants, never over the Web control.
-                maximumLineCount: Math.max(1, Math.min(3, Math.floor((actions.y - transcript.y - chat.gap) / (1.15 * font.pixelSize))))
+                readonly property real availableHeight: actions.y - (chatPanel.split ? chatPanel.margin : transcript.y) - chat.gap
+                maximumLineCount: feedback.footer ? 3 : Math.max(1, Math.min(3, Math.floor(availableHeight / (1.15 * font.pixelSize))))
                 elide: Text.ElideRight
                 visible: text.length > 0
                 textFormat: Text.PlainText
@@ -1792,6 +2008,7 @@ Item {
                            "Box only · for scans or ink, allow a crop in Selection access.") :
                       chat.history.error ? "History unavailable. Chat stays in memory. Tap History for options." :
                       ink.full ? "Ink pad full. Undo a stroke or send what’s here." :
+                      chat.layoutError ? chat.layoutError :
                       chat.otherDraft ? "Another draft saved." : ""
             }
             InkAction {
@@ -1809,11 +2026,11 @@ Item {
         Row {
             id: actions
             visible: chat.composing
-            x: chatPanel.margin
+            x: chatPanel.inputX
             y: editorArea.y - height - (editorArea.height ? chat.gap : 0)
             height: chat.buttonHeight
             spacing: Math.round(chat.gap * 0.6)
-            readonly property real unit: (chatPanel.innerWidth - spacing * 3) / 4
+            readonly property real unit: (chatPanel.inputWidth - spacing * 3) / 4
             InkAction {
                 objectName: "typeMode"
                 available: true
@@ -1860,6 +2077,7 @@ Item {
                 KeyButton {
                     objectName: "stop"
                     anchors.fill: parent
+                    pressScope: () => chat.inputScope()
                     visible: !!chat.request
                     selected: true
                     text: "Stop"
@@ -1870,9 +2088,9 @@ Item {
         Item {
             id: editorArea
             visible: chat.composing
-            x: chatPanel.margin
+            x: chatPanel.inputX
             y: parent.height - chatPanel.margin - height
-            width: chatPanel.innerWidth
+            width: chatPanel.inputWidth
             height: chat.mode === "type" ? keyboard.height : chat.mode === "ink" ? ink.height + chat.buttonHeight + chat.gap : 0
             enabled: chat.canEdit
             TextKeyboard {
@@ -1918,7 +2136,8 @@ Item {
                     objectName: "inkSurface"
                     anchors.bottom: parent.bottom
                     anchors.horizontalCenter: parent.horizontalCenter
-                    width: Math.min(parent.width, chat.em * 24)
+                    readonly property int maxPadHeight: chatPanel.height - 2 * (chatPanel.margin + chat.buttonHeight + chat.gap)
+                    width: Math.min(parent.width, chat.em * 24, chatPanel.panoramic ? Math.max(0, maxPadHeight * 2) : parent.width)
                     onPointCountChanged: if (!chat.busy && !chat.changed) chat.errorText = ""
                 }
             }

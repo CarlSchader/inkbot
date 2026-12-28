@@ -6,7 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { Device } from '/rmemu/host/device.mjs';
 import { play } from '/rmemu/host/gestures.mjs';
 import { channel } from './channel.mjs';
-import { question, circle } from './ink.mjs';
+import { question, circle, findLauncher } from './ink.mjs';
 
 const dev = new Device();
 let width = 1620;
@@ -37,7 +37,7 @@ async function openGuide() {
     await tap(1400,645); // Writing tools tip
     await tap(810,1430); // Collapse initial palette
   }
-  assert(dark(1460,380,67,54) > 1200 && dark(136,1030,395,225) > 1500, 'Guide is not open');
+  assert(findLauncher(dark, width) && dark(136,1030,395,225) > 1500, 'Guide is not open');
   await tap(64,190);   // Select thick red ballpoint for the final annotation
   await tap(230,285);
   await tap(490,795);
@@ -48,7 +48,10 @@ async function openGuide() {
 
 async function ask() {
   await delay(3600);
-  await tap(1495,408,2000);
+  // The toolbar was hidden after openGuide's initial screen check.
+  const target = findLauncher(dark, width);
+  assert(target, 'Expected one Ink Chat launcher');
+  await tap(...target, 2000);
   if (dark(810,1583,60,40) > 1200) await tap(1058,1603,1050);
   assert(dark(1028,1525,60,40) > 1200, 'Expected Ink mode');
   for (const stroke of question()) {

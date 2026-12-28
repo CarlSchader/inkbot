@@ -35,6 +35,7 @@ Item {
         page: QtObject {
             property bool visible: true
             property bool active: true
+            property bool bottomDocked: false
             property bool allowQtGrab: false
         }
         function foreground() { return true }

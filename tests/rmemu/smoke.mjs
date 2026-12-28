@@ -6,6 +6,7 @@ import { mkdirSync, writeFileSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { setTimeout as delay } from 'node:timers/promises';
 import { pathToFileURL } from 'node:url';
+import { findLauncher } from './record/ink.mjs';
 
 const [source, evidence, ...options] = process.argv.slice(2);
 const stock = options.includes('--stock');
@@ -40,7 +41,7 @@ function dark(x, y, w, h, before) {
 }
 
 const selected = (x, y) => dark(x - 60, y - 24, 120, 48) > 2900 * scale * scale;
-const launcher = () => selected(1495, 408);
+const launcher = () => findLauncher(dark, Math.round(dev.width * scale));
 const api = path => fetch(`http://127.0.0.1:47831${path}`, {
   redirect: 'error', signal: AbortSignal.timeout(3000),
 });
@@ -60,6 +61,12 @@ async function gesture(g, min = 450) {
   await dev.waitIdle(Math.min(min, 450), 8000, min);
 }
 const tap = (x, y) => gesture({ op: 'tap', x, y });
+
+async function openPanel() {
+  const target = launcher();
+  assert(target, 'Expected one Ink Chat launcher');
+  await tap(...target);
+}
 
 async function type(text) {
   for (const key of text) {
@@ -174,8 +181,7 @@ async function run() {
   if (stock) {
     if (!launcher()) scale = 1404 / dev.width;
     assert.equal(observer.status, 404, 'Stock run must not have an observer');
-    assert(launcher(), 'Expected an open notebook with chat closed');
-    await tap(1495, 408);
+    await openPanel();
     // Changing from the observer to the release bridge invalidates the
     // previous chat, even though both were deliberately in demo mode.
     await tap(1318, 66); // New chat
@@ -207,7 +213,7 @@ async function run() {
   save('01-notebook');
   const notebook = Buffer.from(dev.fb);
   const pad = [900, 1780, 470, 260];
-  await tap(1495, 408);
+  await openPanel();
   assert(selected(840, 1603), 'InkBot did not open on Type');
   await type('hello');
   save('02-typed');
@@ -229,7 +235,7 @@ async function run() {
   for (let i = 0; i < 2; i++) {
     if (i) await tap(1518, 66);
     await gesture({ op: 'swipe', x0: 1350, x1: 320, y0: 1050, y1: 1050, ms: 300 }, 1200);
-    await tap(1495, 408);
+    await openPanel();
     await until(() => selected(1275, 2095), 'Panel did not reopen');
     if (dark(1200, 125, 130, 41, pageOne) > 20) break;
   }

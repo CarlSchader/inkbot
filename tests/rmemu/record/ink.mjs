@@ -72,6 +72,26 @@ export function coversQuestion(ink) {
     r.left < ink.width * .2 && r.right > ink.width * .7 && r.bottom - r.top > ink.height * .08);
 }
 
+// The 96px Ink Chat mark sits below the 112px status strip. A right-side
+// toolbar (or unknown placement) shifts it one slot left. Both drivers count
+// pixels in 1620-grid coordinates, even on the 1404-wide logical display.
+export function findLauncher(dark, width) {
+  if (width !== 1404 && width !== 1620) return null;
+  const scale = 1620 / width;
+  const slot = 112, y = slot + 7 + 48;
+  let target = null;
+  for (const x of [width - slot / 2, width - 1.5 * slot]) {
+    const ink = (dx, dy, w, h) => dark((x + dx) * scale, (y + dy) * scale, w * scale, h * scale);
+    // Dark body and lower-left tail, with a contrasting stroke or dots.
+    if (ink(-36, -26, 72, 48) < 2200 || ink(-28, 30, 6, 5) < 18) continue;
+    const center = ink(-25, -18, 50, 29);
+    if (center < 400 || center > 1300) continue;
+    if (target) return null; // Ambiguous: never guess which target to tap.
+    target = [Math.round(x * scale), Math.round(y * scale)];
+  }
+  return target;
+}
+
 export function circle() {
   const points = Array.from({length:85}, (_,i) => {
     const t = -1.17 - i*0.078;

@@ -228,6 +228,7 @@ case $cmd in
         [[ -d $work/evidence && ! -L $work/evidence ]] || die 'invalid evidence path'
         cp "$src/smoke.mjs" "$state/smoke.mjs"
         client -v "$state/rmemu/host:/rmemu/host:ro" -v "$state/smoke.mjs:/work/smoke.mjs:ro" \
+            -v "$src/record/ink.mjs:/work/record/ink.mjs:ro" \
             -v "$work/evidence:/evidence" "$node" node /work/smoke.mjs /rmemu /evidence "$@" ;;
     stop)
         if [[ -d $state/opt/rmemu/fixture ]]; then

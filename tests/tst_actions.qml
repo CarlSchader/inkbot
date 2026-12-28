@@ -22,8 +22,9 @@ Item {
             page = document.pageForId(key)
         }
         // Same two strokes as the synthetic saved page. Only one is circled.
-        Rectangle { x: 150; y: 280; width: 250; height: 3; color: "black" }
-        Rectangle { x: 520; y: 180; width: 3; height: 200; color: "black" }
+        property int offset: 0
+        Rectangle { x: scene.offset + 150; y: 280; width: 250; height: 3; color: "black" }
+        Rectangle { x: scene.offset + 520; y: 180; width: 3; height: 200; color: "black" }
     }
     ChatOverlay { id: chat }
     TestCase {
@@ -70,11 +71,75 @@ Item {
             }
             scene.document = {id: book.id, visibleName: "Stencil", pageCount: book.pages.length,
                               idForPage: n => book.pages[n], pageForId: key => book.pages.indexOf(key)}
-            chat.opened = true
-            if (book.phase === "selection")
+            if (book.phase === "selectionBottom")
+                scene.offset = 800
+            tap("chatTab")
+            if (book.phase === "setBottom")
+                chooseBottom()
+            else if (book.phase === "selectionBottom")
+                restoreDock(book.layout)
+            else if (book.phase === "selection")
                 selectionAndCitation()
             else
                 documentPreferences(book)
+        }
+
+        function savedLayout(writes) {
+            tryVerify(() => !chat.layoutSaving && !chat.busy && !chat.checking)
+            verify(chat.layoutAvailable && !chat.layoutError)
+            const state = fixture()
+            compare(state.layouts, writes, "Only save on toggle or drag release")
+            return state.layout
+        }
+
+        function resizeDock(dx, dy, writes) {
+            const grip = control("resizeHandle")
+            const x = grip.width / 2, y = grip.height / 2
+            mousePress(grip, x, y)
+            try {
+                mouseMove(grip, x + dx, y + dy)
+                control("resizeGuide")
+                compare(fixture().layouts, writes, "No writes during a drag")
+            } finally {
+                mouseRelease(grip, x + dx, y + dy)
+            }
+            return savedLayout(writes + 1)
+        }
+
+        function chooseBottom() {
+            compare(savedLayout(0), {dock: "side", side: 0, bottom: 0})
+            const panel = control("chatPanel")
+            chat.draft = "Local draft"
+            tap("inkMode")
+            mouseClick(control("inkSurface"), 50, 50)
+            const side = resizeDock(80, 0, 0).side
+            compare(side, Math.round(panel.width * 10000 / scene.width))
+            tap("dockToggle")
+            compare(savedLayout(2), {dock: "bottom", side, bottom: 0})
+            const saved = resizeDock(0, -85, 2)
+            compare(saved.side, side)
+            compare(saved.bottom, Math.round(panel.height * 10000 / scene.height))
+            verify(chat.hasInk && chat.draft === "Local draft")
+            tap("newChat")
+            tap("historyConfirm")
+            compare(savedLayout(3), saved)
+            verify(chat.bottomDocked && !chat.hasInk && !chat.draft)
+        }
+
+        function restoreDock(saved) {
+            compare(savedLayout(0), saved)
+            const panel = control("chatPanel")
+            const context = chat.children.find(c => c instanceof PageContext)
+            verify(chat.bottomDocked && saved.side > 0 && saved.bottom > 0)
+            compare(panel.height, Math.round(scene.height * saved.bottom / 10000))
+            tryVerify(() => context.info.viewport?.width === scene.width && context.info.viewport.height === panel.y)
+            selectionAndCitation()
+            compare(savedLayout(0), saved)
+            tap("dockToggle")
+            compare(savedLayout(1), {dock: "side", side: saved.side, bottom: saved.bottom})
+            verify(!chat.bottomDocked)
+            compare(panel.width, Math.round(scene.width * saved.side / 10000))
+            compare(chat.messages.length, 4)
         }
 
         function setPermission(name, enabled) {
@@ -154,10 +219,10 @@ Item {
         function selectionAndCitation() {
             tap("circle")
             const surface = control("selectionSurface")
-            mousePress(surface, 100, 170)
+            mousePress(surface, scene.offset + 100, 170)
             for (const p of [[450, 170], [450, 390], [100, 390], [100, 170]])
-                mouseMove(surface, p[0], p[1])
-            mouseRelease(surface, 100, 170)
+                mouseMove(surface, scene.offset + p[0], p[1])
+            mouseRelease(surface, scene.offset + 100, 170)
             verify(findChild(chat, "selectionBox").visible && !surface.enabled)
             tap("documentAccess")
             verify(!control("selectionImages").selected)

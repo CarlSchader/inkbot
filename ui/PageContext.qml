@@ -1,7 +1,7 @@
 import QtQuick 2.15
 
 // The loader and DeviceSceneView are siblings. Never grab the window or the
-// overlay: only the left, exposed portion of the notebook may be sent.
+// overlay: only the exposed notebook left of or above the panel may be sent.
 Item {
     id: page
     // Sibling below the chat column, above the notebook via the QMD Loader.
@@ -9,7 +9,10 @@ Item {
     anchors.fill: parent
     property var sceneView: null
     property Item panel
+    property bool bottomDocked: false
     property bool active: false
+    readonly property real exposedWidth: !panel ? 0 : bottomDocked ? width : Math.max(0, Math.min(width, panel.x))
+    readonly property real exposedHeight: !panel ? 0 : bottomDocked ? Math.max(0, Math.min(height, panel.y)) : height
 
     // Only the desktop preview and tests opt in. xochitl exposes grabToImage
     // but creating a Qt Quick layer can terminate the process before any JS
@@ -17,7 +20,7 @@ Item {
     property bool allowQtGrab: false
     readonly property bool nativeCapture: allowQtGrab && supportsLayers(GraphicsInfo.api)
     // An installed broker alone is not enough: rm-shot is usable only at
-    // the exact calibrated panel position. A resized panel stays ineligible.
+    // the exact calibrated side position. Bottom and resized panels stay ineligible.
     readonly property bool rendererSupported: nativeCapture || !!(shot.available && current && current.bounds)
     RmShot {
         id: shot
@@ -170,27 +173,39 @@ Item {
     }
 
     function exposure(view) {
-        if (!view.visible || !view.opacity || !panel || !panel.visible || !panel.parent
-                || !(panel.width > 0 && panel.height > 0 && view.width > 0 && view.height > 0)
-                || !Number.isFinite(view.width) || !Number.isFinite(view.height))
+        if (!visible || !view.visible || !view.opacity || view.Window.window !== Window.window
+                || !panel || !panel.visible || panel.parent !== parent
+                || !(panel.width > 0 && panel.height > 0 && view.width > 0 && view.height > 0 && view.scale > 0)
+                || !Number.isFinite(view.width) || !Number.isFinite(view.height)
+                || panel.rotation !== 0 || panel.scale !== 1 || (bottomDocked ? panel.x !== 0 : panel.y !== 0))
             return null
-        // Map both edges, since the scene can be inset, scaled or extend
-        // beyond the bounds of the DocumentView hosting the overlay.
-        const host = panel.parent
-        const a = host.mapToItem(view, 0, 0)
-        const b = panel.mapToItem(view, 0, 0)
-        const c = panel.mapToItem(view, 0, panel.height)
-        const d = host.mapToItem(view, 0, host.height)
-        if (![a, b, c, d].every(finitePoint))
+        // Keep these binding dependencies even if a transform temporarily
+        // invalidates the mapping: mapToItem by itself does not notify us.
+        const layout = [bottomDocked, width, height, exposedWidth, exposedHeight,
+                        view.x, view.y, view.scale, view.rotation]
+        // Don't guess during a dock transition or at an unexpected transform.
+        // The grip, menus and keyboard all stay on the panel side of the edge.
+        const pane = mapBox(panel, page, 0, 0, panel.width, panel.height)
+        if (!pane || pane.left !== (bottomDocked ? 0 : exposedWidth)
+                || pane.top !== (bottomDocked ? exposedHeight : 0)
+                || pane.right !== width || pane.bottom !== height)
             return null
-        const left = Math.max(0, a.x, d.x)
-        const top = Math.max(0, a.y, b.y)
-        const right = Math.min(view.width, b.x, c.x)
-        const bottom = Math.min(view.height, c.y, d.y)
+        // Map the whole opening before clipping: the scene may be inset,
+        // scaled or extend beyond the DocumentView hosting the overlay.
+        const opening = mapBox(page, view, 0, 0, exposedWidth, exposedHeight)
+        // A singular item transform can return plausible coordinates from
+        // the inverse mapping. Require the same opening in both directions.
+        const check = opening && mapBox(view, page, opening.left, opening.top, opening.right, opening.bottom)
+        if (!check || Math.abs(check.left) > 0.001 || Math.abs(check.top) > 0.001
+                || Math.abs(check.right - exposedWidth) > 0.001 || Math.abs(check.bottom - exposedHeight) > 0.001)
+            return null
+        const left = Math.max(0, opening.left), top = Math.max(0, opening.top)
+        const right = Math.min(view.width, opening.right), bottom = Math.min(view.height, opening.bottom)
         if (right <= left || bottom <= top)
             return null
-        return {left: left, top: top, right: right, bottom: bottom,
-                width: view.width, height: view.height}
+        // Stamp the whole layout locally: a small view can stay fully exposed
+        // throughout a resize or rotation, with an identical clipped rect.
+        return {left, top, right, bottom, width: view.width, height: view.height, opening, layout}
     }
 
     function viewport(view, rect) {
@@ -235,7 +250,12 @@ Item {
             const box = viewport(view, rect)
             if (box) {
                 info.viewport = box
-                rect.region = pageRegion(view.pageBorderRect, rect)
+                const border = view.pageBorderRect
+                rect.region = pageRegion(border, rect)
+                // Moving a page entirely inside the opening leaves its
+                // normalized region unchanged. Invalidate stale captures too.
+                if (rect.region)
+                    rect.border = [border.x, border.y, border.width, border.height]
             }
         } catch (e) {
             // Firmware without a usable coordinate mapping: keep known metadata.
@@ -290,8 +310,7 @@ Item {
     function frame(job) {
         if (!active || !visible || !job || !job.doc || !job.view || job.view.document !== job.doc
                 || !documentId || uuid(job.doc.id) !== documentId || !job.context.page || !job.context.pages
-                || !job.rect || !job.rect.region || !panel || panel.parent !== parent
-                || panel.x <= 0 || panel.y !== 0 || panel.height !== height || panel.x >= width)
+                || !job.rect || !job.rect.region)
             return null
         try {
             const id = typeof job.doc.idForPage === "function" ? pageKey(job.context.page) : undefined
@@ -300,13 +319,10 @@ Item {
             const r = job.rect, p = job.view.pageBorderRect
             const area = mapBox(job.view, page, Math.max(r.left, p.x), Math.max(r.top, p.y),
                                 Math.min(r.right, p.x + p.width), Math.min(r.bottom, p.y + p.height))
-            if (!area || area.left < -0.001 || area.top < -0.001 || area.right > panel.x + 0.001
-                    || area.bottom > height + 0.001 || area.right - area.left < 12 || area.bottom - area.top < 12)
+            if (!area || area.left < -0.001 || area.top < -0.001 || area.right > exposedWidth + 0.001
+                    || area.bottom > exposedHeight + 0.001 || area.right - area.left < 12 || area.bottom - area.top < 12)
                 return null
-            // Explicit border and host geometry catch changes even when both
-            // old and new normalized exposures round to the full page.
-            const stamp = JSON.stringify([documentSerial, documentId, id, job.context, r, area,
-                                          p.x, p.y, p.width, p.height, panel.x, width, height])
+            const stamp = JSON.stringify([documentSerial, documentId, id, job.context, r, area])
             return {view: job.view, doc: job.doc, title: job.rawTitle, pageId: id, area, stamp, rect: r}
         } catch (error) { return null }
     }
@@ -325,7 +341,11 @@ Item {
             const r = selectionFrame.rect, view = selectionFrame.view
             const a = view.viewToScene(Qt.point(r.left, r.top))
             const c = view.viewToScene(Qt.point(r.right, r.bottom))
-            return a.x === r.corners[0] && a.y === r.corners[1]
+            const origin = page.mapToItem(view, 0, 0)
+            const edge = page.mapToItem(view, exposedWidth, exposedHeight)
+            return origin.x === r.opening.left && origin.y === r.opening.top
+                    && edge.x === r.opening.right && edge.y === r.opening.bottom
+                    && a.x === r.corners[0] && a.y === r.corners[1]
                     && c.x === r.corners[4] && c.y === r.corners[5]
         } catch (error) { return false }
     }
@@ -372,8 +392,8 @@ Item {
     Item {
         id: surface
         objectName: "selectionSurface"
-        width: page.panel ? Math.max(0, Math.min(page.width, page.panel.x)) : 0
-        height: page.height
+        width: page.exposedWidth
+        height: page.exposedHeight
         clip: true
         enabled: page.active && (page.selecting || held)
         visible: enabled || page.hasSelection
@@ -689,13 +709,19 @@ Item {
                 try {
                     const dx = sourceImage.sourceSize.width / rect.width
                     const dy = sourceImage.sourceSize.height / rect.height
-                    const left = Math.ceil(rect.left * dx)
-                    const top = Math.ceil(rect.top * dy)
-                    const w = Math.floor(rect.right * dx) - left
-                    const h = Math.floor(rect.bottom * dy) - top
+                    // An edge can snap to a logical view pixel *before*
+                    // rasterization. Round inward in both coordinate systems.
+                    const left = Math.ceil(Math.ceil(rect.left) * dx)
+                    const top = Math.ceil(Math.ceil(rect.top) * dy)
+                    const w = Math.floor(Math.floor(rect.right) * dx) - left
+                    const h = Math.floor(Math.floor(rect.bottom) * dy) - top
                     if (w > 0 && h > 0) {
                         const ctx = getContext("2d")
-                        ctx.drawImage(sourceImage, left, top, w, h, 0, 0, width, height)
+                        // Canvas encodes the backing store in device pixels,
+                        // not logical units. Never round the source outwards.
+                        const dpr = Screen.devicePixelRatio
+                        ctx.drawImage(sourceImage, left, top, w, h, 0, 0,
+                                      Math.round(width * dpr), Math.round(height * dpr))
                         drawn = true
                         Qt.callLater(encode)
                         return
