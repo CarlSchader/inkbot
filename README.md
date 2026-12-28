@@ -28,7 +28,8 @@ For a new install, an upgrade from 0.4.0 or 0.5.0, or an unregistered official b
      -o inkbot-setup && bash inkbot-setup
    ```
 
-3. Verify the SSH host key. Save and close documents before approving the plan and UI restarts.
+3. Verify the SSH host key. If asked, enter the [tablet’s SSH password](docs/providers.md#find-the-ssh-password) only at the SSH password prompt.
+   Save and close documents before approving the plan and UI restarts.
    In your browser, choose **Use offline demo** or [connect][provider] your ChatGPT plan, Claude API, OpenAI API, OpenRouter or a compatible server.
    Approve activation in the terminal, open a document and tap **InkBot**.
 
@@ -45,6 +46,8 @@ With the installer matching your InkBot version:
 
 - `bash inkbot-setup --login` — change provider or account. New ChatGPT sign-ins require a browser.
 - `bash inkbot-setup --resume` — after reboot, restart with your previous choice.
+
+[Switch from ChatGPT to OpenRouter](docs/providers.md#switch-from-chatgpt-to-openrouter) without reinstalling.
 
 [Setup and upgrades][setup] · [Troubleshooting][help] · [Uninstall][remove] · [Desktop preview][preview] · [Roadmap](ROADMAP.md)
 

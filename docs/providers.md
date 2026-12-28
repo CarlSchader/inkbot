@@ -53,6 +53,50 @@ For OpenRouter or your own server, replace `openai` in **both** commands with `o
 
 Run `start` again after edits or a reboot; you don't need to re-enter the key. `start demo` switches back to offline mode. If a check fails, the previous mode may still be running. Use `/home/root/inkbot/inkbot.sh stop` to stop it.
 
+## Switch from ChatGPT to OpenRouter
+
+You don’t need to reinstall InkBot or sign out of ChatGPT. Each profile keeps its own [chat history](manual.md#local-chat-history). **OpenRouter bills separately** from your ChatGPT plan and may route requests to other providers.
+
+Copy any draft, close the InkBot panel and connect the unlocked tablet to your computer with a USB data cable.
+
+**Standalone shortcut:** On your **computer**, run `bash inkbot-setup --login` from the folder with the installer matching your InkBot version. Choose **OpenRouter** in the browser and use saved settings or set up a profile. Enter your API key only in the masked key field. Finish in the terminal and [check the switch](#check-the-switch). For a terminal-only switch, follow the USB steps below.
+
+### Find the SSH password
+
+On the tablet, open **Menu → Settings → Help → Copyright and licenses → GPLv3 Compliance**. If **Help** isn’t in the sidebar, try **Settings → General → Help → About → Copyrights and licenses → GPLv3 Compliance** ([reMarkable Support](https://support.remarkable.com/articles/Knowledge/Developer-mode)). Use the tablet’s unique SSH password, not your reMarkable account password or lock PIN.
+
+### Use SSH over USB
+
+1. On your **computer**, open a private terminal and run (no Wi-Fi SSH needed):
+
+   ```sh
+   ssh root@10.11.99.1
+   ```
+
+2. Verify the tablet’s host key fingerprint before typing `yes` if prompted. Stop if the key changed unexpectedly. Enter the [tablet’s SSH password](#find-the-ssh-password) **only at the SSH password prompt**, then press Enter. Nothing appears as you type.
+
+3. The same terminal now runs commands **on the tablet**. Start the wizard:
+
+   ```sh
+   /home/root/inkbot/inkbot.sh setup --cli
+   ```
+
+4. Enter `4` for **OpenRouter**. If offered, choose `1` to use saved settings (skip to step 6) or `2` to replace them.
+
+5. For new or replacement settings, wait for each prompt:
+   - In 0.7.1 and 0.8.0, enter the [OpenRouter model ID](https://openrouter.ai/models) (`vendor/model`) at `Model ID:`. If your version offers a model picker, select the model or enter the ID manually. Choose a model with image input for **Ink**.
+   - At the tools prompt (`Enable document tools for a tool-capable model? [Y/n]` in 0.7.1 and 0.8.0), enter `y` only if the model supports tool calling and you want those tools. Otherwise enter `n`. If the prompt also mentions web search, `n` disables both for this profile.
+   - Paste your [OpenRouter API key](https://openrouter.ai/settings/keys) only at `Provider API key (hidden):`, never in a command.
+   - Enter `y` to save the profile on the tablet and use it now.
+
+6. When the wizard prints `openrouter`, type `exit` and press Enter to return to your computer.
+
+### Check the switch
+
+Reopen InkBot and check that the provider label shows **OpenRouter**. Check the model ID if shown, review document access and any Web setting, then try a non-sensitive question in a test notebook to confirm model access.
+
+**To switch back**, [connect over USB](#use-ssh-over-usb) and run `/home/root/inkbot/inkbot.sh start chatgpt` in the **tablet shell** instead of the wizard. Type `exit` and reopen InkBot. This reuses your saved ChatGPT sign-in; a [new sign-in](manual.md#use-your-chatgpt-plan) requires a browser.
+
 ## Connect to your own server
 
 `custom` uses **Chat Completions**. Include the server's API prefix (often `/v1`) but **not** `/chat/completions`; InkBot appends that suffix. For example, `https://model.example.org/v1` sends requests to `https://model.example.org/v1/chat/completions`. The server must support system and user messages. Tool calls and image inputs require additional support. If the server rejects tools, configure the profile again and answer **no**. InkBot won't silently resend a failed question without tools.
