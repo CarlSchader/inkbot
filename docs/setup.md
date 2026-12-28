@@ -113,7 +113,7 @@ The generated script still fetches the **published v0.9.0 archive**; it does not
 
 **Release maintainers:**
 
-- [Version policy](../ROADMAP.md): increment the patch number for fixes and small changes (for example, 0.8.2 → 0.8.3). Only large feature releases increment the minor number and reset the patch to zero (0.8.0 → 0.9.0). Leave historical tags unchanged.
+- [Version policy](../ROADMAP.md): use `MAJOR.MINOR.PATCH`. For bug fixes only, increment PATCH (0.9.0 → 0.9.1). For any backward-compatible feature, increment MINOR and reset PATCH (0.9.1 → 0.10.0). For a backward-incompatible public API change, increment MAJOR and reset MINOR and PATCH (0.10.0 → 1.0.0). Apply only the highest applicable increase once per release. Leave historical tags unchanged.
 - To support upgrades from 0.6.0, 0.7.0, 0.7.1 and 0.8.0, retain the exact 18-file USTAR layout, unchanged service and QMD template. Run each prior release's `TestUpdateBundle` on Linux with `INKBOT_TEST_UPDATE_BUNDLE` set to the absolute path of the new archive.
 - Use a stable `vX.Y.Z` tag in `CarlSchader/inkbot`, not a draft or prerelease. Alongside `inkbot-setup` and `SHA256SUMS`, upload exactly one `inkbot-X.Y.Z.tar.gz` (the same bundle pinned by the installer, at most 32 MiB). Verify that GitHub reports its size and SHA-256.
 - Open the release notes with a short plain-text paragraph describing what changed. The tablet shows at most six lines and 600 characters from that introduction. Put headings, links, commands and installation instructions after a blank line.

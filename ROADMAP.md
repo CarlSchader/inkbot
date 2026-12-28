@@ -10,7 +10,11 @@
 | [0.7.0](https://github.com/CarlSchader/inkbot/releases/tag/v0.7.0) | [Local chats](docs/manual.md#local-chat-history) by document and profile, Markdown and math, and a resizable sidebar. |
 | [0.6.0](https://github.com/CarlSchader/inkbot/releases/tag/v0.6.0) | User-controlled updates for eligible standalone installations. |
 
-**Version policy going forward:** Fixes and small changes advance the patch number (for example, 0.8.2 → 0.8.3). Only a large feature release advances the minor number and resets the patch to zero, as in 0.8.0 → 0.9.0. Earlier releases keep their original numbers.
+**Version policy going forward:** InkBot uses `MAJOR.MINOR.PATCH`. Apply the highest applicable increase **once per release**, even when it combines several changes. Historical tags stay unchanged.
+
+- **PATCH** is the bug-fix number. Increase it for fixes only (0.9.0 → 0.9.1).
+- **MINOR** increases for any backward-compatible feature, however small. Reset PATCH to zero (0.9.1 → 0.10.0).
+- **MAJOR** increases for a backward-incompatible public API change. Reset MINOR and PATCH to zero (0.10.0 → 1.0.0).
 
 **Still to verify on a physical Paper Pro:** live ink, streaming and **Stop**, upgrades and rollback from 0.6.0 through 0.8.0, restoring chats, formatted replies, resizing, selection accuracy and page jumps. Desktop previews don't establish hardware compatibility.
 
