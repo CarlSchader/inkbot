@@ -10,9 +10,9 @@ Ask about a notebook, PDF or EPUB. Type a question or use the whole screen to sk
 
 **History is on by default** on supported tablets, even in demo. InkBot stores chat text, ink, activity times and page references locally, **without encryption**. Turning off saving in **Chats → Settings** deletes **all chats for this document and profile**. Ordinary live questions include available document details (title or path, page and position) and up to five recent exchanges, even with saving off. [How history works][history]
 
-**Before sending in [0.14.0](docs/manual.md#release-notes), tap Sharing.** In live chats with tools, **Saved text, Search library, Saved images and Web default on** when available. For ordinary questions, the model can request excerpts from other files and images of one saved page, including scans or handwriting, without preview. Turn off **Sharing → Document access → Saved text** to block all three saved-document options. Even local models can send DuckDuckGo queries based on chat or notes. Choose **Sharing → Web: On → Turn off** separately. Both choices persist.
+**Before sending in [0.14.0](docs/manual.md#release-notes), tap Sharing.** In eligible live chats, **Saved text, Search library and Saved images default on**. For ordinary questions, the model can request excerpts from other files and images of one saved page, including scans or handwriting, without preview. Turn off **Sharing → Document access → Saved text** to block all three.
 
-For ordinary chat with **Web on**, OpenRouter requires an endpoint that supports tools. That can change availability and price. [Check whether a search actually ran](docs/manual.md#web-search) before relying on current information.
+**[Web search](docs/manual.md#web-search) is a separate choice.** Under **Sharing → Web: Choose**, tap **Use Exa** or **Keep Web off**. A previous **Off** stays off. Even with a local model, searches can reveal details from chat or notes to Exa. With Web on, OpenRouter requires tool support, which can change routes, prices and availability. Check reply notices before relying on current information. To opt out later, choose **Sharing → Web: On → Turn off**.
 
 ## Quick install from macOS or Linux
 
@@ -41,7 +41,7 @@ For a new install, an upgrade from 0.4.0 or 0.5.0, or an unregistered official b
 
 Tap the provider name to check which mode is active. With a live model, try “How can I spot a saddle?” Use **Type**, **Ink** or both. For more room, tap **Ink → Expand** and turn the tablet left if prompted. **Done** returns to the draft without sending or adding ink to the notebook.
 
-For ordinary chat, tap **Send**. Keep drafting while the reply streams, tap **Read** for more space or **Stop** to cancel. Tap **Go →** beside a supported source to jump to its page.
+For ordinary chat, tap **Send**. If asked about Web, choose first, then tap **Send** again. Keep drafting while the reply streams, tap **Read** for more space or **Stop** to cancel. Tap **Go →** beside a supported source to jump to its page.
 
 - **Tools → [Review saved content](docs/manual.md#review-saved-content)** (when available): **Preview** reads locally. **Send once** sends your draft with the reviewed text or crop, without earlier messages, automatic location details, Web or document tools. History settings still apply. Sending can cost extra.
 - **Tools → [Circle](docs/manual.md#circle-and-ask)** limits ordinary saved reads to a box. To allow one crop without preview, choose **Sharing → Selection access → Crop image**. Use **Tools → Quick actions** for editable prompts. [Attach view](docs/manual.md#optional-paper-pro-page-images) needs separate setup on supported tablets.
