@@ -19,6 +19,9 @@ providers=$home/.config/inkbot-providers
 history=$home/.config/inkbot-history
 web=$home/.config/inkbot-web
 access=$home/.config/inkbot-access
+layout=$home/.config/inkbot-layout
+position=$layout/settings.json
+docked='{"dock":"bottom","side":5100,"bottom":3500}'
 setting=$web/settings.json
 preference=$access/settings.json
 choices='{"text":false,"library":true,"images":false}'
@@ -106,8 +109,8 @@ for f in "$app" "$app/ui" "$helper" "$app/inkbot" "$app/inkbot-pdf"; do [ "$(sta
 for f in "$app/ui/Updates.qml" "$app/inkbot.service" "$app/LICENSE" "$app/demo.env" "$app/inkbot.qmd"; do
     [ "$(stat -c %a "$f")" = 600 ]
 done
-printf '0.9.0 %064d\n' 1 > "$marker"
-[ "$(stat -c %s "$marker")" = 71 ]
+printf '0.10.0 %064d\n' 1 > "$marker"
+[ "$(stat -c %s "$marker")" = 72 ]
 : > "$work/updating"
 for op in stop uninstall setup resume; do reject "$helper" "$op"; done
 reject "$helper" start demo
@@ -265,7 +268,8 @@ calls claude-status setup claude-status restart claude-status restart chatgpt-lo
 absent "$unit"; absent "$app/mode.env"; absent "$app/chatgpt.env"
 
 # A colliding Vellum package cannot purge manual profiles, permissions or chats.
-mkdir -m700 "$history" "$web" "$access"
+mkdir -m700 "$history" "$web" "$access" "$layout"
+printf '%s\n' "$docked" > "$position"
 printf '{"enabled":false}\n' > "$setting"
 printf '%s\n' "$choices" > "$preference"
 printf 'synthetic thread\n' > "$thread"
@@ -285,10 +289,11 @@ ln "$work/marker" "$marker"; reject "$helper" uninstall; rm "$marker"
 echo unknown > "$marker"; reject "$helper" uninstall; rm "$marker"
 printf '0.7.1 %064d\n' 1 > "$marker"; reject "$helper" uninstall
 printf '0.8.0 %064d\n' 1 > "$marker"; reject "$helper" uninstall
-printf '0.9.1 %064d\n' 1 > "$marker"; reject "$helper" uninstall
-printf '0.9.0 %064d' 1 > "$marker"; reject "$helper" uninstall
-printf '0.9.0 %063dX\n' 1 > "$marker"; reject "$helper" uninstall
-printf '\n0.9.0 %064d' 1 > "$marker"; reject "$helper" uninstall; rm "$marker"
+printf '0.9.0 %064d\n' 1 > "$marker"; reject "$helper" uninstall
+printf '0.10.1 %064d\n' 1 > "$marker"; reject "$helper" uninstall
+printf '0.10.0 %064d' 1 > "$marker"; reject "$helper" uninstall
+printf '0.10.0 %063dX\n' 1 > "$marker"; reject "$helper" uninstall
+printf '\n0.10.0 %064d' 1 > "$marker"; reject "$helper" uninstall; rm "$marker"
 mv "$work/marker" "$marker"
 "$helper" uninstall > "$work/removed"
 grep -Fq 'Kept saved chats' "$work/removed"
@@ -296,6 +301,7 @@ grep -Fq 'Document access and Web settings' "$work/removed"
 grep -Fxq 'synthetic thread' "$thread"
 printf '{"enabled":false}\n' | cmp -s - "$setting"
 printf '%s\n' "$choices" | cmp -s - "$preference"
+printf '%s\n' "$docked" | cmp -s - "$position"
 absent "$marker"
 absent "$app"
 [ -f "$profile/config.json" ]; [ -f "$key" ]; [ -f "$providers/custom.json" ]
@@ -315,6 +321,8 @@ printf '{"enabled":false}\n' | cmp -s - "$setting"
 mv "$web" "$work/kept-web"
 printf '%s\n' "$choices" | cmp -s - "$preference"
 mv "$access" "$work/kept-access"
+printf '%s\n' "$docked" | cmp -s - "$position"
+mv "$layout" "$work/kept-layout"
 calls setup chatgpt-status restart check-custom restart check-custom restart stop
 absent "$app"; absent "$package/chatgpt.env"; absent "$package/custom.env"
 [ -f "$profile/config.json" ]; [ -f "$providers/custom.json" ]
@@ -359,7 +367,7 @@ calls
 
 # Explicit purge may remove exact private preferences only, not arbitrary
 # JSON, linked files, shared settings or anything alongside them.
-for store in web access; do
+for store in web access layout; do
     folder=$home/.config/inkbot-$store
     file=$folder/settings.json
     mv "$work/kept-$store" "$folder"
@@ -395,7 +403,28 @@ for text in true false; do
         done
     done
 done
-[ -f "$access/keep" ] && [ -f "$web/keep" ]
+# Only exact layout records with integer dimensions 0..9999 and LF.
+for other in "$docked" "$docked\n\n" "$docked\r\n" "$docked\nX" \
+             '{"dock":"side","side":1,"bottom":0}\0\n' \
+             '{"dock":"left","side":1,"bottom":0}\n' \
+             '{"dock":"side","side":00,"bottom":0}\n' \
+             '{"dock":"side","side":0,"bottom":10000}\n' \
+             '{"dock":"side","side":-1,"bottom":0}\n' \
+             '{"dock":"side","side":1.5,"bottom":0}\n' \
+             '{"dock":"side","side":0,"bottom":"5"}\n' \
+             '{"side":0,"dock":"bottom","bottom":0}\n' \
+             '{"dock":"side", "side":0,"bottom":0}\n' \
+             '{"dock":"side","side":0,"bottom":0,"x":1}\n'; do
+    printf '%b' "$other" > "$position"; purge; printf '%b' "$other" | cmp -s - "$position"
+done
+for dock in side bottom; do
+    for size in 0 1 9999; do
+        printf '{"dock":"%s","side":%s,"bottom":%s}\n' "$dock" "$size" "$size" > "$position"
+        purge; absent "$position"
+    done
+done
+printf '{"dock":"side","side":0,"bottom":9999}\n' > "$position"; purge; absent "$position"
+[ -f "$access/keep" ] && [ -f "$web/keep" ] && [ -f "$layout/keep" ]
 
 # Vellum purge can delegate only to its own checked binary, with no active
 # unit, and must preserve data if the store or helper cannot be verified.

@@ -170,7 +170,7 @@ esac
 
 # Reject a competing manual lifecycle action while a confirmed in-app
 # update owns this installation. The managed layouts never enroll.
-app_version=0.9.0
+app_version=0.10.0
 marker=$app/.inkbot-install
 if [ "$base" = "$app" ] && exists "$marker"; then
     case "$1" in
@@ -275,6 +275,15 @@ access_setting() {
     return 1
 }
 
+# Two decimal sizes (0 or 1..9999), fixed field order and exactly one LF.
+# Bound the read to 36..44 bytes; cmp catches NULs and trailing data.
+layout_setting() {
+    case "$(stat -c '%u:%s' "$1")" in 0:3[6-9]|0:4[0-4]) ;; *) return 1 ;; esac
+    IFS= read -r layout < "$1" || return 1
+    printf '%s\n' "$layout" | LC_ALL=C grep -Eq '^\{"dock":"(side|bottom)","side":(0|[1-9][0-9]{0,3}),"bottom":(0|[1-9][0-9]{0,3})\}$' &&
+        printf '%s\n' "$layout" | cmp -s - "$1"
+}
+
 # Remove only known, singly linked private files.
 purge_profiles() {
     dir=$HOME/.config/$1
@@ -286,6 +295,7 @@ purge_profiles() {
                 case $dir in
                     "$HOME/.config/inkbot-web") web_setting "$dir/$name" || continue ;;
                     "$HOME/.config/inkbot-access") access_setting "$dir/$name" || continue ;;
+                    "$HOME/.config/inkbot-layout") layout_setting "$dir/$name" || continue ;;
                 esac
                 rm "$dir/$name"
             fi
@@ -315,6 +325,7 @@ case "$1" in
                 if ! exists "$unit"; then
                     purge_profiles inkbot-web settings.json
                     purge_profiles inkbot-access settings.json
+                    purge_profiles inkbot-layout settings.json
                 fi
                 if ! purge_history; then
                     echo 'InkBot: Could not safely clear all chats. Check /home/root/.config/inkbot-history before removing anything.' >&2
@@ -448,7 +459,7 @@ case "$1" in
         for name in $ui_files; do rm -f "$app/ui/$name.qml"; done
         rm -f "$app/inkbot" "$app/inkbot-pdf" "$service" "$pin" "$app/inkbot.sh" "$app/demo.env" "$app/LICENSE" "$marker"
         rmdir "$app/ui" "$app"
-        echo 'Removed InkBot. Kept saved chats in /home/root/.config/inkbot-history, Document access and Web settings, provider profiles, Claude key and ChatGPT authorization.'
+        echo 'Removed InkBot. Kept saved chats in /home/root/.config/inkbot-history, Document access and Web settings, panel layout, provider profiles, Claude key and ChatGPT authorization.'
         ;;
     *) usage ;;
 esac

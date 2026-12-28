@@ -3,7 +3,7 @@ ZIG ?= zig
 QMLTESTRUNNER ?= qmltestrunner
 VBUILD ?= vbuild
 VBUILD_KEY_NAME ?= inkbot-dev
-SETUP_BUNDLE ?= dist/inkbot-0.9.0.tar.gz
+SETUP_BUNDLE ?= dist/inkbot-0.10.0.tar.gz
 SETUP_OUTPUT ?= dist/inkbot-setup
 VELLUM_EPOCH = $(or $(SOURCE_DATE_EPOCH),$(shell git log -1 --format=%ct -- packages/inkbot/VELBUILD 2>/dev/null),0)
 BUNDLE := dist/inkbot-bundle

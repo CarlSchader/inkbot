@@ -15,7 +15,7 @@ qrr=$xovi/exthome/qt-resource-rebuilder
 unit=/run/systemd/system/inkbot.service
 drop=/etc/systemd/system/xochitl.service.d
 service=inkbot-setup.service
-app_version=0.9.0
+app_version=0.10.0
 legacy_components='ChatOverlay DocumentAccess InkPad KeyButton PageContext RmShot TextKeyboard Transcript'
 components="$legacy_components Updates"
 
@@ -56,6 +56,7 @@ case "$(uname -m):$(cat /sys/devices/soc0/machine)" in
         old07=c0ed9672a5fea3104a537603075da0b2372072093751bb845d46833f5c5d2dfb
         old071=0b8bf66ab2d6ee1aeb278f3c2cc5e620c4fdac6735aa8d9e99821952045927ea
         old08=0e70adf6582bb83f61f38ff605075e95fb29b73cd2f57cc512fc0af61b4241ce
+        old09=a227be41e1296c2037fd0f0e6c8b292ddbe6ca247ec2aa77546dd9c82df6e0ab
         release=9aa00537ad41e9be0c3151992bfc25106465318cf5bb4c41cf59b3ddd4866377
         runtime=858758121b2dcb1e5d1690a82264bcdbbaffaa3afd14c81147bff023d986b5fd ;;
     aarch64:*Ferrari*|aarch64:*Chiappa*|aarch64:*Tatsu*)
@@ -67,6 +68,7 @@ case "$(uname -m):$(cat /sys/devices/soc0/machine)" in
         old07=7fdb29a8837276d314c56ee6ae5fd10bd091802e01f52fc02aad261a5a44abed
         old071=e9e507d1f99d7e983839fe1df6d173f6629cd7fe8fd06ebc8dbb49c2f410812a
         old08=d2462d4a62c5adba2359037ea4ade5112c9d53c0dbe6449a9834305a39f9bcf4
+        old09=6670c69e8eda943d188e3cfe3273e5116af98766ddbe7c141705a42e98d8459b
         release=32d64d1262ddc984e3235c7d0340a398fe6d5b3efa6a979865f5977b32630d27
         runtime=7bd9e13c3c6bdf635e7aa1940e55a9cea3e6b7bd8b15b662c430eb93961127d0 ;;
     *) fail 'Unsupported tablet model or architecture.' ;;
@@ -112,6 +114,7 @@ check_app() {
     # marker alone. A manual copy can be missing its marker.
     case $digest in
         "$current") installed=$app_version ;;
+        "$old09") installed=0.9.0 ;;
         "$old08") installed=0.8.0 ;;
         "$old071") installed=0.7.1 ;;
         "$old07") installed=0.7.0 ;;
@@ -306,7 +309,7 @@ enroll() {
 }
 install() {
     probe
-    case $installed in absent|0.4.0|0.5.0|0.6.0|0.7.0|0.7.1|0.8.0) ;; *) fail 'Not eligible for installation.' ;; esac
+    case $installed in absent|0.4.0|0.5.0|0.6.0|0.7.0|0.7.1|0.8.0|0.9.0) ;; *) fail 'Not eligible for installation.' ;; esac
     [ "$installed $framework $ui" = "$*" ] || fail 'Installation changed. Run setup again.'
     file "$work/inkbot.tar.gz" && [ "$(sha < "$work/inkbot.tar.gz")" = @APP_SHA256@ ] || fail 'Invalid InkBot archive.'
     ! exists "$work/inkbot-bundle" && ! exists "$work/candidate" || fail 'Already extracted.'
