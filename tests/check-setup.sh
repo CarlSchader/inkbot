@@ -190,6 +190,8 @@ def check(case, args=(), probe=current, answers='yes\n'*6, success=True, require
         assert 'Chats → Settings deletes all chats for this document and provider profile'.encode() in notice
         assert b'Versions before 0.11.0 cannot read chats saved in the new format' in notice
         assert b'Rolling back the app does not restore chat history' in notice
+        if case in ('manual','manual-decline'):
+            assert 'turn this off in Menu → Updates. Downloads and installs need approval.'.encode() in notice
     if events: assert not pathlib.Path((base/'socket').read_text()).parent.exists(), 'local workspace left behind'
     return events
 

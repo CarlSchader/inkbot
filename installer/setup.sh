@@ -217,7 +217,7 @@ if [[ $app != "$version" ]]; then
 fi
 if [[ $app == manual ]]; then
     say "The existing manual installation matches the official InkBot $version release. No files need replacing."
-    say 'Live chat can check GitHub daily; you can turn this off in Updates. Downloads and installs need approval.'
+    say 'Live chat can check GitHub daily; you can turn this off in Menu → Updates. Downloads and installs need approval.'
     confirm 'Register this installation for in-app updates and continue to provider setup?' 'No registration attempted.'
 elif [[ $app != "$version" ]]; then
     say 'Back up your tablet before proceeding. Setup plan:'
