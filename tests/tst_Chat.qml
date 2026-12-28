@@ -91,15 +91,34 @@ Item {
         }
 
         function test_layout_data() {
-            return [
-                {tag: "portrait", w: 1404, h: 1872},
-                {tag: "landscape", w: 1872, h: 1404},
-                {tag: "paper-pro", w: 1620, h: 2160},
-                {tag: "move", w: 954, h: 1696},
-                {tag: "move-landscape", w: 1696, h: 954},
-                {tag: "compact", w: 480, h: 720},
-                {tag: "compact-landscape", w: 800, h: 600}
+            // Distinct display sizes: https://remarkable.com/shop/compare
+            // These are synthetic Qt viewports, not firmware or DPI claims:
+            // tests/rmemu/README.md notes a smaller active UI on Paper Pro.
+            const displays = [
+                [1404, 1872], // reMarkable 1, 2 and Paper Pure
+                [1620, 2160], // Paper Pro
+                [954, 1696]   // Paper Pro Move
             ]
+            const rows = []
+            function add(w, h) {
+                for (const bottom of [false, true])
+                    rows.push({tag: w + "x" + h + (bottom ? "-bottom" : "-side"), w, h, bottom})
+            }
+            for (const [w, h] of displays) {
+                add(w, h)
+                add(h, w)
+            }
+            add(480, 720) // Additional compact stress cases, not tablet models.
+            add(800, 600)
+            return rows
+        }
+
+        function inPanel(panel, name) {
+            const item = control(name)
+            const p = item.mapToItem(panel, 0, 0)
+            verify(p.x >= -1 && p.y >= -1 && p.x + item.width <= panel.width + 1
+                   && p.y + item.height <= panel.height + 1, name + " outside chat panel")
+            return item
         }
 
         function twoFingers(item) {
@@ -110,10 +129,26 @@ Item {
 
         function test_layout(size) {
             openChat(size.w, size.h)
+            // Set presentation directly: this matrix must not save layout
+            // preferences. The real toggle + persistence run in tst_actions.qml.
+            if (size.bottom) chat.bottomDocked = true
+            waitForRendering(page, 100)
             const panel = control("chatPanel")
-            const left = panel.mapToItem(page, 0, 0).x
-            verify(left > 0 && Math.abs(left + panel.width - page.width) <= 1,
-                   "Chat should dock to the right without obscuring the whole page")
+            const edge = panel.mapToItem(page, 0, 0)
+            compare(edge.x + panel.width, page.width)
+            compare(edge.y + panel.height, page.height)
+            verify(size.bottom ? edge.x === 0 && edge.y > 0 : edge.y === 0 && edge.x > 0,
+                   "Leave the page exposed above Bottom or to the left of Side")
+            compare(inPanel(panel, "dockToggle").text, size.bottom ? "Side" : "Bottom")
+            for (const name of ["chatTitle", "providerStatus", "documentAccessSummary"]) {
+                const label = inPanel(panel, name)
+                verify(!label.truncated && label.contentWidth <= label.width + 1 && label.contentHeight <= label.height + 1,
+                       name + " does not fit")
+            }
+            for (const name of ["newChat", "closeChat", "circle", "attachView", "quickActions", "resizeHandle",
+                                "typeMode", "inkMode", "readMode", "send",
+                                "key_q", "key_p", "key_Shift", "key_Back", "key_123", "key_Enter"])
+                inPanel(panel, name)
             mouseDrag(scene, 5, 10, 0, 110)
             compare(pageEvents, 2, "Exposed page should accept drawing")
             mouseWheel(scene, 4, 20, 0, 120)
@@ -130,15 +165,31 @@ Item {
             compare(chat.draft, "qx")
             keyClick(Qt.Key_Backspace)
             compare(chat.draft, "q")
-            control("send")
+            verify(control("send").enabled)
             tap("inkMode")
-            const pad = control("inkSurface")
+            waitForRendering(page, 100)
+            const pad = inPanel(panel, "inkSurface")
+            inPanel(panel, "undoInk")
+            inPanel(panel, "clearInk")
             mouseDrag(pad, 10, 10, pad.width / 2, pad.height / 2)
             compare(pad.strokes.length, 1)
+            verify(pad.strokes[0].length > 1 && chat.hasText && chat.hasInk && chat.canSend)
             tap("clearInk")
             compare(pad.strokes.length, 0)
             tap("readMode")
-            control("transcript")
+            chat.messages = [{role: "user", text: "Example"},
+                             {role: "assistant", text: "A line of the reply.\n".repeat(140)}]
+            const thread = inPanel(panel, "transcript")
+            tryVerify(() => thread.contentHeight > 2 * thread.height)
+            waitForRendering(page, 100)
+            // A reader can move away from the end of a completed reply.
+            thread.contentY = thread.contentHeight - thread.height
+            tryVerify(() => thread.atYEnd)
+            const end = thread.contentY
+            mouseDrag(thread, thread.width / 2, thread.height * 0.25, 0, Math.min(160, thread.height * 0.4))
+            tryVerify(() => !thread.moving && !thread.atYEnd && thread.contentY < end - 10, 2000,
+                      "Reply must scroll within the panel")
+            verify(!chat.layoutSaving && !chat.busy)
             compare(pageEvents, before, "Input on the panel leaked through to the page")
             tap("closeChat")
             compare(chat.opened, false)
@@ -279,10 +330,13 @@ Item {
                 sendAndCheckReply("q", false)
             }
             compare(chat.messages.length, 10, "Keep only the most recent five pairs")
-            tap("typeMode")
-            verify(waitForRendering(page))
             const thread = control("transcript")
-            verify(thread.contentHeight > thread.height)
+            const readHeight = thread.height
+            tap("typeMode")
+            tryCompare(chat, "mode", "type")
+            // The keyboard can already be painted by the time the tap returns.
+            tryVerify(() => thread.height > 0 && thread.height < readHeight && !thread.moving
+                      && thread.contentHeight > thread.height + 40, 2000, "Typing should leave a scrollable transcript")
             const from = thread.contentY
             mouseDrag(thread, thread.width / 2, thread.height / 2, 0, from > 30 ? 120 : -120)
             tryVerify(() => Math.abs(thread.contentY - from) > 10, 1000, "Transcript should scroll")

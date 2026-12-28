@@ -4,7 +4,8 @@ import { execFile, spawnSync } from 'node:child_process';
 import { promisify } from 'node:util';
 import { createServer } from 'node:http';
 import { createInterface } from 'node:readline';
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { createServer as socketServer } from 'node:net';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { fileURLToPath } from 'node:url';
@@ -52,33 +53,136 @@ test('a failed seed cleans only its own fixture and can be retried', t => {
   assert.equal(readFileSync(metadata,'utf8'), 'pre-existing');
 });
 
-test('failed recording boot removes only the container this take created',
-  {skip: process.getuid() === 0 && 'runner requires a non-root user'}, t => {
-    const dir = mkdtempSync(join(tmpdir(), 'record-boot-'));
-    t.after(() => rmSync(dir, {recursive: true, force: true}));
-    const state = join(dir, '.inkbot-rmemu');
-    const fixture = join(state, 'opt/rmemu/fixture');
-    mkdirSync(fixture, {recursive: true});
-    writeFileSync(join(state, 'owner'), state);
-    writeFileSync(join(fixture, 'guide.pdf'), 'test');
-    writeFileSync(join(dir,'uname'), '#!/bin/sh\necho Linux aarch64\n', {mode:0o700});
-    const cid = 'c'.repeat(64);
-    writeFileSync(join(dir,'podman'), `#!/bin/sh
-while [ "$#" -gt 0 ]; do
-  case "$1" in
-    info) echo "true $HOME/store"; exit 0 ;;
-    container) exit 1 ;;
-    create) echo '${cid}'; exit 0 ;;
-    cp) exit 17 ;;
-    rm) echo "$*" >> "$HOME/removed"; exit 0 ;;
-  esac
-  shift
-done
-exit 2\n`, {mode:0o700});
-    const runner = fileURLToPath(new URL('../run.sh', import.meta.url));
-    const result = spawnSync('bash', [runner, 'record', dir], {env:{PATH:dir+':'+process.env.PATH}});
-    assert.equal(result.status, 17, result.stderr.toString());
-    assert.equal(readFileSync(join(state,'removed'),'utf8'), `rm -fv ${cid}\n`);
+const nonroot = {skip: process.getuid() === 0 && 'runner requires a non-root user'};
+const cid = 'c'.repeat(64);
+
+// Run the real host script, relocating only its fixed user bus into the fixture.
+// Stop at the first mocked download, then supply the files a prepared run needs.
+function runner(t, manager) {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'rmemu-')));
+  t.after(() => rmSync(dir, {recursive:true, force:true}));
+  const state = join(dir, '.inkbot-rmemu'), bus = join(dir, 'bus'), log = join(dir,'calls');
+  const source = readFileSync(new URL('../run.sh', import.meta.url), 'utf8');
+  const fixed = /^bus=\/run\/user\/\$UID\/bus$/m;
+  assert.match(source, fixed);
+  writeFileSync(join(dir,'run.sh'), source.replace(fixed, 'bus=$TEST_DIR/bus'));
+  writeFileSync(join(dir,'smoke.mjs'), '');
+  // No real Podman or download tool can be found even if a mock fails.
+  const tools = ['bash','cp','dirname','env','flock','mkdir','realpath','rm','sha256sum','stat'];
+  const paths = spawnSync('bash',['-c','type -P "$@"','tools',...tools], {encoding:'utf8',env:{PATH:process.env.PATH}});
+  assert.equal(paths.status, 0, `runner tests need ${tools.join(', ')}`);
+  paths.stdout.trim().split('\n').forEach((path,i) => symlinkSync(path, join(dir,tools[i])));
+  const mock = (name, text) => writeFileSync(join(dir,name), text, {mode:0o700});
+  mock('uname', '#!/bin/sh\necho Linux aarch64\n');
+  mock('curl', '#!/bin/sh\nprintf %s "$DBUS_SESSION_BUS_ADDRESS" > "$TEST_DIR/fetch"\nexit 1\n');
+  mock('podman', `#!${process.execPath}
+const fs = require('node:fs'), e = process.env, argv = process.argv.slice(2);
+fs.appendFileSync(e.LOG, JSON.stringify({argv, env:e})+'\\n');
+const [op,...args] = argv.slice(7);
+switch (op) {
+  case 'info': console.log('true', e.HOME+'/store', e.HOME+'/run/storage', e.REPORTED); break;
+  case 'container': process.exit(e.STALE ? 0 : 1);
+  case 'create': console.log('${cid}'); break;
+  case 'cp': if (e.FAIL_COPY) process.exit(17); break;
+  case 'inspect': console.log(e.STALE ? 'd'.repeat(64) : '${cid} running none'); break;
+  case 'run': if (args.includes('-i')) process.stdout.write(fs.readFileSync(0)); break;
+  case 'ps': if (e.PS_FAIL) process.exit(125); break;
+  case 'start': case 'exec': case 'rm': case 'unshare': break;
+  default: process.exit(2);
+}
+`);
+  async function listen() {
+    const server = socketServer();
+    server.listen(bus);
+    await once(server, 'listening');
+    t.after(() => server.close());
+  }
+  function call(command, status, options = {}) {
+    writeFileSync(log, '');
+    const args = ['run.sh',command,dir];
+    if (command === 'start') args.push('run.sh'); // regular file; never opened
+    const result = spawnSync('bash', args, {cwd:dir, encoding:'utf8', input:'private pipe\n', env:{
+      PATH:dir, TEST_DIR:dir, LOG:log, REPORTED:manager, ...options,
+      DBUS_SESSION_BUS_ADDRESS:'inherited', DBUS_SYSTEM_BUS_ADDRESS:'foreign', DBUS_STARTER_ADDRESS:'foreign',
+      XDG_RUNTIME_DIR:'/outside', CONTAINER_HOST:'outside'
+    }});
+    assert.equal(result.status, status, result.stderr);
+    const calls = readFileSync(log,'utf8').split('\n').filter(Boolean).map(line => {
+      const {argv, env:e} = JSON.parse(line);
+      assert.deepEqual([e.HOME,e.XDG_RUNTIME_DIR,e.XDG_CONFIG_HOME,e.XDG_CACHE_HOME,e.XDG_DATA_HOME,e.TMPDIR],
+        [state,...['run','config','cache','data','tmp'].map(f => join(state,f))]);
+      assert.equal(e.CONTAINER_HOST, undefined);
+      assert.equal(e.DBUS_SYSTEM_BUS_ADDRESS, undefined);
+      assert.equal(e.DBUS_STARTER_ADDRESS, undefined);
+      assert.equal(e.DBUS_SESSION_BUS_ADDRESS, manager === 'systemd' ? 'unix:path='+bus : undefined);
+      assert.deepEqual(argv.slice(0,7), ['--root',state+'/store','--runroot',state+'/run/storage',
+        '--storage-driver=vfs','--cgroup-manager='+manager,'--events-backend=file']);
+      assert(!argv.some(arg => arg.includes(bus) || arg.includes('DBUS_')));
+      return argv.slice(7);
+    });
+    if (command === 'start') {
+      assert.deepEqual(calls.map(args => args[0]), ['info']);
+      assert.equal(readFileSync(join(dir,'fetch'),'utf8'), '');
+      assert.equal(readFileSync(join(state,'cgroup-manager'),'utf8').trim(), manager);
+    }
+    if (command === 'record' && !status) assert.equal(result.stdout, 'private pipe\n');
+    return calls;
+  }
+  return {dir,state,bus,listen,call};
+}
+
+test('runner: pinned systemd, no silent fallback, bounded recording and exact take cleanup', nonroot, async t => {
+  const {state,bus,listen,call} = runner(t,'systemd');
+  await listen();
+  call('start',1);
+  renameSync(bus,bus+'.moved');
+  assert.deepEqual(call('stop',1), []);
+  symlinkSync(bus+'.moved',bus);
+  assert.deepEqual(call('stop',1), []);
+  rmSync(bus);
+  renameSync(bus+'.moved',bus);
+  const fixture = join(state,'opt/rmemu/fixture');
+  mkdirSync(fixture,{recursive:true});
+  writeFileSync(join(fixture,'guide.pdf'), 'test');
+  assert.deepEqual(call('record',1,{REPORTED:'cgroupfs'}).map(a => a[0]), ['info']);
+  const removed = calls => calls.filter(a => a[0] === 'rm');
+  assert.deepEqual(removed(call('record',17,{FAIL_COPY:'1'})), [['rm','-fv',cid]]);
+  const calls = call('record',0);
+  assert.deepEqual(removed(calls), [['rm','-fv',cid]]);
+  const launches = calls.filter(a => ['create','run'].includes(a[0]));
+  assert.deepEqual(launches.map(a => a[0]), ['create','run','run']);
+  for (const args of launches) {
+    const limits = ['--cgroupns=private','--security-opt=no-new-privileges','--cpus=3','--memory=3g','--pids-limit=384','--ulimit','core=0:0'];
+    for (const flag of limits) assert(args.includes(flag), flag);
+    const guest = args[0] === 'create';
+    assert(args.includes(guest ? '--network=none' : '--network=container:inkbot-rmemu'));
+    if (guest) assert.deepEqual(args.filter((_,i) => args[i-1] === '--volume'), ['/home','/data']);
+    else assert(args.includes('--cap-drop=all'));
+  }
+  call('stop',0);
+  assert(!existsSync(state));
+});
+
+test('runner: cgroupfs persists across bus changes and legacy stop refuses a different container', nonroot, async t => {
+  const {dir,state,listen,call} = runner(t,'cgroupfs');
+  call('start',1);
+  await listen();
+  writeFileSync(join(state,'cid'),cid);
+  assert(call('smoke',0).some(args => args.includes('/work/smoke.mjs')));
+  const marker = join(state,'cgroup-manager');
+  rmSync(marker);
+  writeFileSync(join(dir,'manager'), 'cgroupfs');
+  symlinkSync(join(dir,'manager'),marker);
+  assert.deepEqual(call('stop',1), []);
+  rmSync(marker); // Workspaces created by older releases have no marker.
+  assert.deepEqual(call('stop',1,{STALE:'1'}).map(a => a[0]), ['info','container','inspect']);
+  assert(existsSync(state));
+  // A failed container listing is not an empty store. Do not unshare or delete it.
+  assert.deepEqual(call('stop',1,{PS_FAIL:'1'}).map(a => a[0]), ['info','container','container','ps']);
+  assert(existsSync(state));
+  call('stop',0);
+  assert(!existsSync(state));
+  assert(existsSync(join(dir,'evidence')));
 });
 
 test('remote login only forwards the loopback sign-in port for the one remote command', t => {

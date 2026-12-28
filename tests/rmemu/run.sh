@@ -27,19 +27,44 @@ done
 # Use a separate local Podman store and pause process, even on a host which
 # already runs containers. Never start an API service or mount the host socket.
 unset CONTAINER_HOST CONTAINER_CONNECTION DOCKER_HOST REGISTRY_AUTH_FILE
+unset DBUS_SESSION_BUS_ADDRESS DBUS_SYSTEM_BUS_ADDRESS DBUS_STARTER_ADDRESS DBUS_STARTER_BUS_TYPE
 export HOME=$state XDG_CONFIG_HOME=$state/config XDG_CACHE_HOME=$state/cache
 export XDG_DATA_HOME=$state/data XDG_RUNTIME_DIR=$state/run TMPDIR=$state/tmp
+
+# SSH sessions often cannot create cgroups directly. Let the user manager
+# delegate a scope, but give only the host Podman CLI the local bus address.
+# An older workspace without a marker always used cgroupfs, even for stop.
+bus=/run/user/$UID/bus
+marker=$state/cgroup-manager
+manager=cgroupfs
+if [[ $cmd == start ]]; then
+    if [[ -e $bus || -L $bus ]]; then manager=systemd; fi
+elif [[ -e $marker || -L $marker ]]; then
+    [[ -f $marker && ! -L $marker && -O $marker ]] || die 'unsafe cgroup manager marker'
+    manager=$(<"$marker")
+fi
+podman_env=()
+case $manager in
+    systemd)
+        [[ -S $bus && ! -L $bus && -O $bus && -O ${bus%/*} && $(realpath -e "$bus") == "$bus" ]] ||
+            die 'expected an owned local user bus; retry from the same user session'
+        podman_env=("DBUS_SESSION_BUS_ADDRESS=unix:path=$bus") ;;
+    cgroupfs) ;;
+    *) die 'invalid cgroup manager marker' ;;
+esac
+if [[ $cmd == start ]]; then printf '%s\n' "$manager" > "$marker"; fi
 p() {
-    podman --root "$state/store" --runroot "$state/run/storage" --storage-driver=vfs \
-        --cgroup-manager=cgroupfs --events-backend=file "$@"
+    env "${podman_env[@]}" podman --root "$state/store" --runroot "$state/run/storage" --storage-driver=vfs \
+        --cgroup-manager="$manager" --events-backend=file "$@"
 }
-[[ $(p info --format '{{.Host.Security.Rootless}} {{.Store.GraphRoot}}') == "true $state/store" ]] || die 'expected an isolated rootless store'
+info=$(p info --format '{{.Host.Security.Rootless}} {{.Store.GraphRoot}} {{.Store.RunRoot}} {{.Host.CgroupManager}}')
+[[ $info == "true $state/store $state/run/storage $manager" ]] || die "expected isolated rootless Podman with cgroup manager $manager"
 name=inkbot-rmemu
 node=docker.io/library/node@sha256:d113b57989a96e3d0815c7ac54fd3f86d3e65abfb60bba336fd39f9a7db1a31c
 ubuntu=docker.io/library/ubuntu@sha256:90aa95dc2dc1c90f4757324b71c82f19bcafc69e46b22ac44fa3aeef7541a563
 firmware=localhost/inkbot-ferrari:3.27.1.0
 builder=localhost/inkbot-rmemu-builder:local
-limited=(--security-opt=no-new-privileges --cpus=3 --memory=3g --pids-limit=384 --ulimit core=0:0)
+limited=(--cgroupns=private --security-opt=no-new-privileges --cpus=3 --memory=3g --pids-limit=384 --ulimit core=0:0)
 
 fetch() {
     local url=$1 dst=$state/$2 sha=$3
@@ -79,7 +104,23 @@ prepare() {
     cp -R "$state/rmemu/"{shim,daemon} "$state/build/"
     p build --jobs=1 --network=pasta --target=build --pull=never --layers=false -t "$builder" \
         -f "$state/rmemu/docker/Dockerfile" "$state/build" > "$state/build.log" 2>&1
+    # Check the kernel's effective limits before extraction, not just the
+    # requested Podman options. Stdout is the tar stream; use sh builtins.
+    # shellcheck disable=SC2016 # Variables belong to the Ubuntu container.
     p run --rm --network=none "${limited[@]}" -v "$state/payload:/fw:ro" "$ubuntu" sh -ec '
+        cg=/sys/fs/cgroup
+        nnp=
+        while read -r key value; do
+            if test "$key" = NoNewPrivs:; then nnp=$value; break; fi
+        done </proc/self/status
+        read -r scope </proc/self/cgroup && test "$scope" = 0::/ &&
+        read -r quota period <"$cg/cpu.max" && test "$period" -gt 0 && test "$quota" -eq "$((3 * period))" &&
+        read -r mem <"$cg/memory.max" && test "$mem" = 3221225472 &&
+        read -r pids <"$cg/pids.max" && test "$pids" = 384 &&
+        test "$nnp" = 1 && test -z "${DBUS_SESSION_BUS_ADDRESS+x}${DBUS_SYSTEM_BUS_ADDRESS+x}" || {
+            echo "rmemu: expected private cgroup v2 limits, no-new-privileges and no host bus in guest" >&2
+            exit 1
+        }
         mkdir /out
         debugfs -R "rdump / /out" /fw/rootfs.ext4 >/tmp/debug.log 2>&1
         test -x /out/usr/bin/xochitl
@@ -240,7 +281,8 @@ case $cmd in
             p rm -fv "$name"
         fi
         if p container exists extract; then p rm -f extract; fi
-        [[ -z $(p ps -aq) ]] || die 'another command is still active in the test workspace'
+        remaining=$(p ps -aq) || die 'could not verify the private container list'
+        [[ -z $remaining ]] || die 'another command is still active in the test workspace'
         # VFS layers contain subordinate UIDs; remove only this private store
         # from its own user namespace. Never run a system-wide Podman reset.
         ns=$(p unshare readlink /proc/self/ns/user)

@@ -19,9 +19,6 @@ fixture=$lab/fixture/xovi
 mkdir -p "$lab/bin" "$lab/system" "$lab/proc/123" "$lab/proc/456" "$home" "$bundle/ui"
 : > "$lab/mountinfo"; : > "$lab/proc/123/maps"; : > "$lab/events"
 : > "$lab/xochitl"; chmod 700 "$lab/xochitl"
-printf 'IMG_VERSION="3.28.0.172"\n' > "$lab/os-release"
-printf 'reMarkable Ferrari\n' > "$lab/model"
-echo aarch64 > "$lab/arch"
 ln -s "$app/inkbot" "$lab/proc/456/exe"
 ln -s "$lab/xochitl" "$lab/proc/123/exe"
 
@@ -188,11 +185,40 @@ stage() {
     cp "$lab/xovi.tar.gz" "$stage/xovi.tar.gz"
 }
 clean() { remote clean "$stage"; [ ! -e "$stage" ]; }
+
+# Exercise the standalone allowlist, not actual firmware availability on a model.
+reject_model() {
+    reject remote probe
+    grep -Fq 'Unsupported tablet model or architecture' "$lab/out"
+}
+probe_model() {
+    echo "$1" > "$lab/model"
+    echo "$2" > "$lab/arch"
+    for firmware in 3.24.0.0 3.28.0.172 3.30.0.120; do
+        printf 'IMG_VERSION="%s"\n' "$firmware" > "$lab/os-release"
+        reply=$(remote probe)
+        [ "$reply" = "$3 absent absent stock" ] || { echo "wrong probe for $1 on $firmware: $reply" >&2; exit 1; }
+    done
+    echo "$4" > "$lab/arch"; reject_model
+}
+probe_model 'reMarkable 1.0' armv7l armv7 aarch64
+probe_model 'reMarkable 2.0' armv7l armv7 aarch64
+probe_model 'reMarkable Ferrari' aarch64 arm64 armv7l  # Paper Pro
+probe_model 'reMarkable Chiappa' aarch64 arm64 armv7l  # Paper Pro Move
+probe_model 'reMarkable Tatsu' aarch64 arm64 armv7l    # Paper Pure
+echo 'reMarkable Unknown' > "$lab/model"
+for cpu in armv7l aarch64; do echo "$cpu" > "$lab/arch"; reject_model; done
+echo 'reMarkable Ferrari' > "$lab/model"
+echo x86_64 > "$lab/arch"; reject_model
+echo aarch64 > "$lab/arch"
+for firmware in 3.23.9.999 3.31.0.0 4.24.0.0 3.30.0 3.24.0.0-beta ''; do
+    printf 'IMG_VERSION="%s"\n' "$firmware" > "$lab/os-release"
+    reject remote probe
+    grep -Fq 'Expected firmware 3.24 through 3.30' "$lab/out"
+done
+printf 'IMG_VERSION="3.28.0.172"\n' > "$lab/os-release"
 [ "$(remote probe)" = 'arm64 absent absent stock' ]
-echo armv7l > "$lab/arch"; reject remote probe
-echo 'reMarkable 2.0' > "$lab/model"
-[ "$(remote probe)" = 'armv7 absent absent stock' ]
-echo aarch64 > "$lab/arch"; echo 'reMarkable Ferrari' > "$lab/model"
+[ ! -s "$lab/events" ]; [ ! -e "$xovi" ]; [ ! -e "$app" ]
 ln -s "$lab/foreign" "$app"; reject remote probe; rm "$app"
 mkdir -p "$home/.vellum/share/inkbot"; reject remote probe; rmdir "$home/.vellum/share/inkbot"
 : > "$home/rm-agent"; reject remote probe; rm "$home/rm-agent"
