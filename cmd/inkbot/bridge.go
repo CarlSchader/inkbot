@@ -32,6 +32,7 @@ type bridge struct {
 	active      atomic.Pointer[activeChat]
 	handles     chatHandles
 	views       *viewServer
+	reviews     contextTickets
 	updates     *updateManager
 	history     *historyStore
 	layout      layoutSettings
@@ -223,12 +224,17 @@ func (b *bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if v := r.Header.Values("X-InkBot-Actions"); len(v) == 1 && v[0] == "1" {
 				health["documentActions"] = true
 			}
+			if v := r.Header.Values("X-InkBot-Context"); len(v) == 1 && v[0] == "1" {
+				health["documentPreview"] = true
+			}
 		}
 		writeJSON(w, http.StatusOK, health)
 	case "/v1/view/reserve", "/v1/view/claim", "/v1/view/discard":
 		b.views.serve(w, r)
 	case "/v1/layout":
 		b.serveLayout(w, r)
+	case "/v1/document-preview", "/v1/document-discard":
+		b.serveContext(w, r)
 	case "/v1/document-access":
 		b.serveDocumentAccess(w, r)
 	case "/v1/web":
@@ -285,10 +291,16 @@ func (b *bridge) chat(w http.ResponseWriter, r *http.Request) {
 	var chat chatRequest
 	dec := json.NewDecoder(bytes.NewReader(body))
 	dec.DisallowUnknownFields()
-	err = readChatObject(dec, map[string]any{
+	var review contextReview
+	fields := map[string]any{
 		"stream": &chat.Stream, "webSearch": &chat.WebSearch, "requestId": &chat.RequestID, "session": &chat.Session,
 		"messages": &chat.Messages, "context": &chat.Context, "pageImage": &chat.PageImage, "documents": &chat.Documents,
-	})
+		"review": &review,
+	}
+	err = readChatObject(dec, fields)
+	if err == nil && fields["review"] == nil && !validContextChat(r, &chat, fields, body) {
+		err = errChatObject
+	}
 	if errors.Is(err, errListLimit) {
 		fail(w, http.StatusBadRequest, errListLimit.Error())
 		return
@@ -317,7 +329,13 @@ func (b *bridge) chat(w http.ResponseWriter, r *http.Request) {
 	defer cancel()
 	slot.id, slot.cancel = chat.RequestID, cancel
 	close(slot.accepted)
+	if review.Ticket == "" {
+		b.reviews.invalidate()
+	}
 	if chat.RequestID != "" && !b.handles.consume(chat.RequestID) {
+		if review.Ticket != "" {
+			b.reviews.take(review.Ticket)
+		}
 		fail(w, http.StatusGone, "This question was stopped or already submitted.")
 		return
 	}
@@ -354,10 +372,20 @@ func (b *bridge) chat(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
-	references, err := chat.references(docs.location())
-	if err != nil {
-		fail(w, http.StatusBadRequest, err.Error())
-		return
+	var references []block
+	if review.Ticket != "" {
+		var issue *problem
+		references, issue = b.consumeContext(ctx, review, chat.Messages[0])
+		if issue != nil {
+			fail(w, issue.status, issue.message)
+			return
+		}
+	} else {
+		references, err = chat.references(docs.location())
+		if err != nil {
+			fail(w, http.StatusBadRequest, err.Error())
+			return
+		}
 	}
 	messages, err := prepareMessages(chat.Messages, references)
 	if err != nil {

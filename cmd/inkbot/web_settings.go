@@ -175,5 +175,8 @@ func (b *bridge) changeSetting(w http.ResponseWriter, r *http.Request, fields ma
 	if r.Context().Err() != nil {
 		return
 	}
+	// Both Web and document changes invalidate even an away-and-back
+	// approval. Never hold the ticket lock while loading or saving settings.
+	b.reviews.invalidate()
 	apply()
 }

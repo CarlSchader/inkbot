@@ -342,6 +342,44 @@ Item {
             chatPanel.y = 300
         }
 
+        function test_reviewSource_data() {
+            return [{tag: "side"}, {tag: "bottom"}]
+        }
+        function test_reviewSource(row) {
+            selectable()
+            const below = row.tag === "bottom"
+            if (below) dock()
+            const owner = "session:thread:draft:grant"
+            view.pageBorderRect = Qt.rect(80, 40, 400, 360)
+            const whole = context.reviewSource("whole", false, owner)
+            verify(!!whole && context.sameReviewSource(whole, owner))
+            compare([whole.id, whole.pageId, whole.page, whole.pages], [bookId, sheetId, 3, 3])
+            verify(!whole.viewport && !whole.region && !whole.image && !JSON.stringify(whole).includes("Notes"))
+            compare(context.reviewSource("whole", true, owner), null)
+            compare(context.reviewSource("box", false, owner), null)
+            const area = context.reviewSource("area", true, owner)
+            verify(area.image && context.sameReviewSource(area, owner))
+            compare(area.region, {left: 0, top: 0, right: below ? 1 : 220/400, bottom: below ? 260/360 : 1})
+            compare(area.viewport, {x: 10, y: 30, width: below ? 200 : 110, height: below ? 130 : 180})
+            verify(!context.sameReviewSource(area, owner + ":changed"))
+            drawBox()
+            verify(!context.sameReviewSource(area, owner) && !context.sameReviewSource(whole, owner))
+            const box = context.reviewSource("box", false, owner)
+            compare(box.viewport, {x: 20, y: 40, width: 55, height: 40})
+            compare(box.region, {left: 20/400, top: 20/360, right: 130/400, bottom: 100/360})
+            verify(context.sameReviewSource(box, owner))
+            view.scroll.x += 0.25 // no notification before confirmation
+            verify(!context.sameReviewSource(box, owner))
+            compare(context.reviewSource("area", false, owner), null)
+            context.clearSelection()
+            verify(!context.sameReviewSource(whole, owner))
+            view.mapping = "flip"
+            compare(context.reviewSource("area", false, owner), null)
+            view.document.id = sheetId
+            compare(context.reviewSource("whole", false, owner), null)
+            compare(context.pending, null)
+        }
+
         function test_bottomMappedViewportAndSelection() {
             selectable()
             dock()
@@ -727,11 +765,13 @@ Item {
             preview.visible = true
             verify(waitForRendering(decoded))
             const image = grabImage(preview)
-            const inkX = (130 + view.x / view.scale) * image.width / w
-            const inkY = (120 + view.y / view.scale) * image.height / h
+            // The threaded render loop may grab additional physical pixels
+            // beyond the displayed PNG. Sample the decoded extent, not padding.
+            const inkX = (130 + view.x / view.scale) * preview.width / w
+            const inkY = (120 + view.y / view.scale) * preview.height / h
             compare(image.pixel(Math.round(inkX), Math.round(inkY)), Qt.color("black"))
-            for (const x of [0, image.width - 1]) {
-                for (const y of [0, Math.floor(image.height / 2), image.height - 1])
+            for (const x of [0, preview.width - 1]) {
+                for (const y of [0, Math.floor(preview.height / 2), preview.height - 1])
                     compare(image.pixel(x, y), Qt.color("#00ff00"), "Only exposed notebook pixels: " + x + "," + y)
             }
         }

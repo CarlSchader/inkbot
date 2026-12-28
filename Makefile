@@ -72,7 +72,7 @@ ifeq ($(shell uname -s),Linux)
 	PATH="$$(dirname "$$(command -v "$(GO)")"):$$PATH" CGO_ENABLED=0 GOTOOLCHAIN=local GOPROXY=off \
 		$(GO) test -tags=integration -count=1 ./tests
 	QMLTESTRUNNER="$(QMLTESTRUNNER)" CGO_ENABLED=0 GOTOOLCHAIN=local GOPROXY=off \
-		$(GO) test -tags=integration -run '^Test(Update|History|Actions)Panel$$' -count=1 ./cmd/inkbot
+		$(GO) test -tags=integration -run '^Test(Update|History|Actions|Context)Panel$$' -count=1 ./cmd/inkbot
 endif
 
 clean:
