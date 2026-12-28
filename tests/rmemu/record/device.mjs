@@ -6,7 +6,7 @@ import { setTimeout as delay } from 'node:timers/promises';
 import { Device } from '/rmemu/host/device.mjs';
 import { play } from '/rmemu/host/gestures.mjs';
 import { channel } from './channel.mjs';
-import { question, circle, findLauncher } from './ink.mjs';
+import { question, circle, findLauncher, footer, activeMode } from './ink.mjs';
 
 const dev = new Device();
 let width = 1620;
@@ -52,15 +52,16 @@ async function ask() {
   const target = findLauncher(dark, width);
   assert(target, 'Expected one Ink Chat launcher');
   await tap(...target, 2000);
-  if (dark(810,1583,60,40) > 1200) await tap(1058,1603,1050);
-  assert(dark(1028,1525,60,40) > 1200, 'Expected Ink mode');
+  if (activeMode(dark) === 'type') await tap(footer.ink,footer.y,1050);
+  assert.equal(activeMode(dark), 'ink', 'Expected Ink mode');
   for (const stroke of question()) {
     await play(dev,stroke);
     await delay(50);
   }
   await delay(1700);
-  assert(dark(790,1730,735,385) > 1800, 'No visible handwritten prompt');
-  await tap(1492,1545);
+  assert(dark(790,1622,735,385) > 1800, 'No visible handwritten prompt');
+  assert(dark(footer.send-30,footer.y-20,60,40) > 1200, 'Send not enabled');
+  await tap(footer.send,footer.y);
 }
 
 async function record() {
@@ -82,7 +83,7 @@ async function record() {
     delay(135000).then(() => { throw Error('No reply'); })
   ]);
   await delay(4750);
-  assert(dark(1245,2074,60,40) > 1200, 'Expected Read mode');
+  assert.equal(activeMode(dark), 'read', 'Expected Read mode');
   if (/pine loop/i.test(event.reply) && event.sources?.length === 2) {
     await play(dev,circle());
   }

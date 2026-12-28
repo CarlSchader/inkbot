@@ -52,6 +52,11 @@ Item {
             waitForRendering(chat, 80)
             mouseClick(item)
         }
+        function choose(sheet, name) {
+            tap(sheet + "Button")
+            tryCompare(chat, "sheet", sheet)
+            tap(name)
+        }
         function submit(count) {
             tap("send")
             tryVerify(() => !chat.busy && !chat.checking && chat.messages.length === count,
@@ -114,13 +119,13 @@ Item {
             mouseClick(control("inkSurface"), 50, 50)
             const side = resizeDock(80, 0, 0).side
             compare(side, Math.round(panel.width * 10000 / scene.width))
-            tap("dockToggle")
+            choose("menu", "dockToggle")
             compare(savedLayout(2), {dock: "bottom", side, bottom: 0})
             const saved = resizeDock(0, -85, 2)
             compare(saved.side, side)
             compare(saved.bottom, Math.round(panel.height * 10000 / scene.height))
             verify(chat.hasInk && chat.draft === "Local draft")
-            tap("newChat")
+            choose("menu", "newChat")
             tap("historyConfirm")
             compare(savedLayout(3), saved)
             verify(chat.bottomDocked && !chat.hasInk && !chat.draft)
@@ -135,7 +140,7 @@ Item {
             tryVerify(() => context.info.viewport?.width === scene.width && context.info.viewport.height === panel.y)
             selectionAndCitation()
             compare(savedLayout(0), saved)
-            tap("dockToggle")
+            choose("menu", "dockToggle")
             compare(savedLayout(1), {dock: "side", side: saved.side, bottom: saved.bottom})
             verify(!chat.bottomDocked)
             compare(panel.width, Math.round(scene.width * saved.side / 10000))
@@ -152,19 +157,21 @@ Item {
         function documentPreferences(book) {
             const phase = book.phase
             if (phase === "defaults" || phase === "noText" || phase === "plain") {
-                control("modelButton") // The status text is visible even before health returns.
-                tap(phase === "defaults" ? "providerStatus" : "modelButton")
+                tryVerify(() => !chat.checking && chat.provider === "openrouter")
+                tap(phase === "defaults" ? "providerStatus" : "providerButton")
                 compare(control("modelId").text, book.model)
                 tap("modelBack")
                 verify(control("providerStatus").text.includes("OpenRouter"))
                 if (phase === "plain") {
+                    tap("sharingButton")
                     verify(!chat.documentsAvailable && !findChild(chat, "documentAccess").visible)
+                    tap("sheetBack")
                     chat.draft = "Plain question"
                     submit(2)
                     return
                 }
             }
-            tap("documentAccess")
+            choose("sharing", "documentAccess")
             compare(control("savedText").selected, phase !== "noText")
             if (phase !== "noText") {
                 compare(control("searchLibrary").selected, phase === "defaults" || phase === "noImages")
@@ -176,7 +183,7 @@ Item {
             submit(2)
             if (phase === "recorder" || phase === "noLibrary")
                 return
-            tap("documentAccess")
+            choose("sharing", "documentAccess")
             if (phase === "defaults") {
                 setPermission("savedImages", false)
             } else if (phase === "noImages") {
@@ -192,24 +199,29 @@ Item {
 
         function webPreference(phase) {
             chat.opened = true
+            tap("sharingButton")
             const web = control("webButton")
             verify(!chat.documentsAvailable)
             if (phase === "off") {
                 compare(web.text, "Web: Off")
+                tap("sheetBack")
                 chat.draft = "NEW_BRIDGE"
                 submit(2)
                 return
             }
             compare(phase, "on")
             compare(web.text, "Web: On")
-            verify(control("webDisclosure").text.includes("DuckDuckGo"))
+            tap("sheetBack")
             chat.draft = "WEB_REQUEST"
+            verify(control("webDisclosure").text.includes("DuckDuckGo"))
             submit(2)
             verify(control("sourceLabels").text.includes("canopy.example.org"))
             verify(!findChild(chat, "sourcePage0"), "A web source is not a page button")
-            tap("webButton")
+            choose("sharing", "webButton")
             tap("webToggle")
+            tap("sharingButton")
             compare(control("webButton").text, "Web: Off")
+            tap("sheetBack")
             compare(fixture().chats, 1, "Changing the preference must not send a prompt")
             tap("typeMode")
             chat.draft = "AFTER_TOGGLE"
@@ -217,18 +229,18 @@ Item {
         }
 
         function selectionAndCitation() {
-            tap("circle")
+            choose("tools", "circle")
             const surface = control("selectionSurface")
             mousePress(surface, scene.offset + 100, 170)
             for (const p of [[450, 170], [450, 390], [100, 390], [100, 170]])
                 mouseMove(surface, scene.offset + p[0], p[1])
             mouseRelease(surface, scene.offset + 100, 170)
             verify(findChild(chat, "selectionBox").visible && !surface.enabled)
-            tap("documentAccess")
+            choose("sharing", "documentAccess")
             verify(!control("selectionImages").selected)
             tap("selectionImages")
             tap("accessDone")
-            tap("quickActions")
+            choose("tools", "quickActions")
             tap("quickExplain")
             verify(chat.draft.startsWith("Explain the selection"))
             chat.draft += " EDITED_ACTION"

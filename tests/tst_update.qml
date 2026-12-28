@@ -37,6 +37,14 @@ Item {
             mouseClick(item)
         }
 
+        function openUpdates() {
+            compare(control("menuButton").text.includes("Update"), panel.notice)
+            tap("menuButton")
+            tryCompare(chat, "sheet", "menu")
+            compare(control("updates").selected, panel.notice)
+            tap("updates")
+        }
+
         function expectState(state) {
             tryVerify(() => !panel.pending && panel.stateName === state, 5000, "Expected " + state)
         }
@@ -51,7 +59,7 @@ Item {
             chat.opened = true
             tryVerify(() => !chat.checking && !!panel.version)
             if (setup.scenario === "managed") {
-                tap("updates")
+                openUpdates()
                 verify(!panel.supported && !findChild(chat, "updateCheck").visible)
                 verify(control("updateMessage").text.includes("package manager"))
                 tap("updateBack")
@@ -59,7 +67,7 @@ Item {
             }
             if (setup.scenario === "demo") {
                 tryVerify(() => panel.info && !panel.pending)
-                tap("updates")
+                openUpdates()
                 verify(!findChild(chat, "updateAutomatic").visible)
                 compare(fixture().checks, 0, "Opening the demo must not check for releases")
                 tap("updateCheck")
@@ -70,9 +78,9 @@ Item {
             }
             compare(setup.scenario, "live")
             expectState("available")
-            verify(control("updates").selected && !panel.editing)
+            verify(panel.notice && !panel.editing)
             chat.draft = "Unsent draft"
-            tap("updates")
+            openUpdates()
             verify(!chat.canSend && panel.editing)
             verify(control("updateStatus").text.includes("9.8.7"))
             compare(control("updateNotes").textFormat, Text.PlainText)
@@ -86,7 +94,7 @@ Item {
             chat.opened = true
             tryVerify(() => !chat.checking && panel.info && !panel.pending)
             verify(!panel.notice)
-            tap("updates")
+            openUpdates()
             compare(fixture().checks, 1, "The daily check must be cached")
             verify(control("updateAutomatic").selected)
             tap("updateAutomatic")

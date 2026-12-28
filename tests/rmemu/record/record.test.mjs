@@ -14,14 +14,14 @@ import { once } from 'node:events';
 import { deflateSync } from 'node:zlib';
 import { channel } from './channel.mjs';
 import { checkQuestion } from './host.mjs';
-import { question, circle, findLauncher } from './ink.mjs';
+import { question, circle, findLauncher, activeMode, footer, bottomFooter } from './ink.mjs';
 import { apply } from './render.mjs';
 import { relayAnswer } from './transport.mjs';
 
 const health = {ok:true, session:'a'.repeat(32), requestId:'b'.repeat(32), provider:'custom'};
 // Project the gesture coordinates into the same logical pad as InkPad.qml.
 const strokes = Array.from(question(), g => g.points.map(([x,y]) =>
-  [Math.round((x-740)*1440/850), Math.round((y-1710)*720/420)]));
+  [Math.round((x-749)*1440/835), Math.round((y-1602)*720/418)]));
 const request = {
   session: health.session, requestId:health.requestId, stream:true,
   messages: [{role:'user', text:'', ink:{width:1440,height:720,strokes}}],
@@ -385,9 +385,28 @@ test('only a unique Ink Chat mark yields a launcher tap in device coordinates', 
   }
 });
 
+test('both portrait footers need a unique active mode at either UI scale', () => {
+  for (const scale of [1404/1620, 1]) {
+    for (const [bar,type,ink,read,send,edge] of [[footer,998,1167,1336,1505,2124], [bottomFooter,1060,1215,1370,1525,2138]]) {
+      const frame = marks => (x,y,w,h) => marks.reduce((total,cx) => {
+        const cols = Math.max(0, Math.min(x+w,cx+50) - Math.max(x,cx-50));
+        const rows = Math.max(0, Math.min(y+h,edge) - Math.max(y,edge-4));
+        return total + Math.round(cols*scale)*Math.round(rows*scale);
+      },0);
+      assert.equal(activeMode(frame([type]), bar), 'type');
+      assert.equal(activeMode(frame([ink]), bar), 'ink');
+      assert.equal(activeMode(frame([read]), bar), 'read');
+      assert.equal(activeMode(frame([read]), bar === footer ? bottomFooter : footer), null);
+      const filled = (x,y,w,h) => x > 1200 ? w*h : 0;
+      for (const dark of [frame([]), frame([type,ink]), frame([send]), filled, () => 1000])
+        assert.equal(activeMode(dark, bar), null);
+    }
+  }
+});
+
 test('pen strokes stay in the prompt pad and circle stays on the document', () => {
   for (const g of question()) for (const [x,y] of g.points)
-    assert(x>740 && x<1590 && y>1710 && y<2130);
+    assert(x>749 && x<1584 && y>1602 && y<2019);
   for (const [x,y] of circle().points) assert(x>0 && x<712 && y>963 && y<1289);
 });
 

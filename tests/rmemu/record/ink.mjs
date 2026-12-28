@@ -29,13 +29,24 @@ function smooth(p) {
     [0.76*x+0.24*a, 0.76*y+0.24*b])), p.at(-1)];
 }
 
+// Portrait Side and Bottom controls in the emulator's 1620×2160 input grid.
+export const footer = {tools:828, type:998, ink:1167, read:1336, send:1505, y:2082, edge:2124};
+export const bottomFooter = {tools:905, type:1060, ink:1215, read:1370, send:1525, y:2101, edge:2138};
+
+// Require a unique underline. A solid fill (e.g. Send once) is not a mode.
+export function activeMode(dark, bar = footer) {
+  const marked = ['type','ink','read'].filter(name => dark(bar[name]-46,bar.edge-13,92,15) > 200 &&
+    dark(bar[name]-46,bar.edge-18,92,5) < 50);
+  return marked.length === 1 ? marked[0] : null;
+}
+
 export function* question() {
   for (const [row, line] of ['Shortest trail', 'for my dog?', 'Use both pages.'].entries()) {
     let x = 794;
     const unit = [6.8,7.1,6.0][row];
     for (const ch of line) {
       if (ch === ' ') { x += unit*4; continue; }
-      const y = 1740 + row*136 + 2.7*Math.sin(x/76);
+      const y = 1632 + row*136 + 2.7*Math.sin(x/76);
       const strokes = paths[ch];
       for (const stroke of strokes) {
         const points = smooth(stroke).map(([a,b]) => [Math.round(x+(a+1.1-.11*b)*unit),Math.round(y+b*unit)]);
