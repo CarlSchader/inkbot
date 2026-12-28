@@ -6,6 +6,8 @@ This is an optional firmware-level check for InkBot developers. For a quick chec
 
 The target is a fresh **Paper Pro** (`ferrari`) running reMarkable OS **3.27.1.0** in portrait. Its input coordinates and framebuffer span 1620×2160. On the reference setup, `xochitl` drew a 1404×1872 UI in the upper left. The driver accounts for that when measuring pixels. It is not a general test for other models or layouts.
 
+This runner boots the stock Paper Pro UI with simulated display and input. The separate [standalone installer checks](../check-standalone.sh) use synthetic model and CPU identifiers for reMarkable 1, reMarkable 2, Paper Pro, Paper Pro Move and Paper Pure. The [desktop Qt tests](../tst_Chat.qml) exercise representative screen sizes in both orientations and docks. Neither synthetic test boots those devices’ firmware or establishes their actual UI viewport or hardware compatibility.
+
 The [runner](run.sh) verifies downloads by SHA-256. Its inputs include:
 
 - [rmemu at `bdab981`](https://github.com/aetherino/rmemu/tree/bdab98106472e1aceab31d633b2dbc18607dd586) for the display and input shim and the Node device interface.
@@ -19,6 +21,18 @@ Only use firmware you are entitled to run. InkBot does not ship reMarkable softw
 Use a **disposable ARM64 Linux host**, not a tablet. The reference host is NixOS on AArch64 with 4 KiB pages and rootless Podman 6.2.1. Allow 8 GiB free on the workspace filesystem. Podman needs `pasta` for the build and support for container resource limits. Install Go 1.22+, Zig 0.16.0 (for `make package`), Make, Bash, `curl`, `jq`, GNU `cpio`, `gzip`, GNU tar and coreutils (including `sha256sum`), `awk` and `ps`. Node 24, `debugfs` and the shim compiler run in containers.
 
 Setup downloads pinned sources, firmware, container images and compiler dependencies. The runner uses separate Podman storage under the workspace and disposable `/home` and `/data` volumes. The emulator runs without an external network. The Node driver shares its network namespace; no host ports or SSH login are needed. Never supply a key, account, personal notebook or real device to the emulator. The optional recording workflow keeps its own InkBot profile on a trusted workstation outside these containers. Don't run with `sudo`, publish ports or enable privileged mode.
+
+### Rootless resource limits
+
+Use cgroup v2 with CPU, memory and PID controllers delegated to your user. A non-interactive SSH session may not have permission to create cgroups even when the systemd user manager does. When `start` finds your local user bus at `/run/user/$UID/bus`, it selects Podman’s `systemd` cgroup manager. Only host-side Podman gets that validated address. The bus is not mounted in the containers, and Podman’s runtime directory and VFS store stay private to the workspace.
+
+Without a user bus, `start` uses `cgroupfs`, which requires direct delegation. Later commands, including `stop`, reuse the recorded manager; older workspaces use `cgroupfs`. If the bus is missing on a later invocation or Podman falls back to another manager, restore access to the same user session and retry. For `cannot set limits without cgroups`, check delegation before starting a new workspace. Before extracting the firmware, the Ubuntu container checks its private cgroup (3 CPUs, 3 GiB, 384 PIDs), `NoNewPrivs` and absence of host bus addresses. Do not remove the limits or run as root.
+
+To check the runner without Podman, downloads or firmware, run the mocks as a non-root Linux user with Node 24, Bash, coreutils and `flock`:
+
+```sh
+node --test --test-name-pattern='^runner:' tests/rmemu/record/record.test.mjs
+```
 
 ### Reusing a verified firmware download
 
