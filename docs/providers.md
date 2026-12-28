@@ -84,8 +84,8 @@ On the tablet, open **Menu → Settings → Help → Copyright and licenses → 
 4. Enter `4` for **OpenRouter**. If offered, choose `1` to use saved settings (skip to step 6) or `2` to replace them.
 
 5. For new or replacement settings, wait for each prompt:
-   - In 0.7.1, enter the [OpenRouter model ID](https://openrouter.ai/models) (`vendor/model`) at `Model ID:`. If your version offers a model picker, select the model or enter the ID manually. Choose a model with image input for **Ink**.
-   - At the tools prompt (`Enable document tools for a tool-capable model? [Y/n]` in 0.7.1), enter `y` only if the model supports tool calling and you want those tools. Otherwise enter `n`. If the prompt also mentions web search, `n` disables both for this profile.
+   - In 0.7.1 and 0.8.0, enter the [OpenRouter model ID](https://openrouter.ai/models) (`vendor/model`) at `Model ID:`. If your version offers a model picker, select the model or enter the ID manually. Choose a model with image input for **Ink**.
+   - At the tools prompt (`Enable document tools for a tool-capable model? [Y/n]` in 0.7.1 and 0.8.0), enter `y` only if the model supports tool calling and you want those tools. Otherwise enter `n`. If the prompt also mentions web search, `n` disables both for this profile.
    - Paste your [OpenRouter API key](https://openrouter.ai/settings/keys) only at `Provider API key (hidden):`, never in a command.
    - Enter `y` to save the profile on the tablet and use it now.
 
