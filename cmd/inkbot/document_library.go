@@ -97,9 +97,10 @@ func lookupDocument(ctx context.Context, dir *os.File, id string) (libraryEntry,
 			Type, Parent, VisibleName, ID          string
 			Deleted, Trashed, Archived, IsArchived bool
 			CloudOnly, IsCloudOnly                 bool
+			Hidden, IsHidden                       bool
 		}
 		if libraryJSON(dir, id+".metadata", 64<<10, &m) != nil || m.Deleted || m.Trashed || m.Archived || m.IsArchived ||
-			m.CloudOnly || m.IsCloudOnly || (m.ID != "" && localUUID(m.ID) != id) {
+			m.CloudOnly || m.IsCloudOnly || m.Hidden || m.IsHidden || (m.ID != "" && localUUID(m.ID) != id) {
 			return libraryEntry{}, false
 		}
 		name := strings.TrimSpace(strings.Map(func(r rune) rune {

@@ -5,6 +5,7 @@ import QtTest 1.3
 import "../ui"
 
 Item {
+    id: host
     width: 1404
     height: 1872
     readonly property bool rmAllowQtGrab: true
@@ -16,10 +17,12 @@ Item {
         color: "white"
         property int page: 0
         property bool beta: false
+        property string bookA
+        property string bookB
+        property bool missingTitle: false
         property var document: ({
-            id: beta ? "22222222-2222-4222-8222-222222222222" : "11111111-1111-4111-8111-111111111111",
-            visibleName: "SAME_TITLE", pageCount: 4,
-            idForPage: () => "33333333-3333-4333-8333-333333333333"
+            id: beta ? bookB : bookA, visibleName: missingTitle ? "" : "SAME_TITLE", pageCount: 5,
+            idForPage: i => "33333333-3333-4333-8333-33333333333" + (i + 1)
         })
         function viewToScene(p) { return p }
         Rectangle { x: 30; y: 40; width: 70; height: 60; color: "black" }
@@ -42,9 +45,11 @@ Item {
         }
 
         function control(name) {
-            const item = findChild(chat, name)
-            verify(!!item, "Missing " + name)
-            tryVerify(() => item.visible && item.enabled, 2000, "Inactive " + name)
+            let item
+            tryVerify(() => {
+                item = findChild(chat, name)
+                return item && item.visible && item.enabled
+            }, 3000, "Inactive " + name)
             return item
         }
 
@@ -133,6 +138,162 @@ Item {
             loaded(0, false)
         }
 
+        function recordThreads() {
+            loaded(0)
+            page.page = 2
+            chat.draft = "A_PAGE3"
+            tap("send")
+            fixture("/started")
+            page.page = 3 // Finishes on 4, but only 3 and 5 belong to A.
+            fixture("/release")
+            loaded(2)
+            const a = history.thread
+            page.page = 4
+            send("A_PAGE5")
+            compare(history.thread, a)
+            tap("newChat")
+            loaded(0)
+            verify(!history.thread)
+            send("B_PAGE5")
+            verify(a && history.thread && history.thread !== a)
+            page.beta = true
+            loaded(0)
+            send("OTHER_DOC")
+        }
+
+        function rows(expected) {
+            const list = findChild(chat, "historyList")
+            tryVerify(() => !history.pending && list.count === expected.length && expected.every((text, i) => {
+                const row = list.itemAtIndex(i)
+                return row && row.text.startsWith(text)
+            }), 4000, "Unexpected chats or page associations")
+            verify(!history.error && !findChild(chat, "historyRefresh").visible)
+            return list
+        }
+
+        function pick(list, index) {
+            waitForRendering(chat, 80)
+            mouseClick(list.itemAtIndex(index))
+        }
+
+        function resumeThread() {
+            loaded(2)
+            compare(chat.messages[0].text, "B_PAGE5")
+            chat.draft = "UNSENT_DRAFT"
+            tap("historyButton")
+            rows(["B_PAGE5", "A_PAGE3"])
+            tap("historyAll")
+            pick(rows(["OTHER_DOC", "B_PAGE5", "A_PAGE3"]), 0)
+            compare(control("historyPreview").messages[0].text, "OTHER_DOC")
+            verify(control("historyReadOnly").text.includes("Read only"))
+            for (const name of ["historyContinue", "historyDelete"]) {
+                const button = findChild(chat, name)
+                verify(!button || !button.visible || !button.enabled)
+            }
+            keyClick(Qt.Key_Return, Qt.ControlModifier)
+            tap("historyBack")
+            tap("historyDocument")
+            rows(["B_PAGE5", "A_PAGE3"])
+            tap("historyChooseDocument")
+            const books = rows(["SAME_TITLE", "SAME_TITLE"])
+            verify(books.itemAtIndex(0).text !== books.itemAtIndex(1).text)
+            verify(books.itemAtIndex(1).subtitle.includes("Current document"))
+            pick(books, 0)
+            rows(["OTHER_DOC"])
+            tap("historyBack")
+            compare(chat.messages[0].text, "B_PAGE5")
+            compare(chat.draft, "UNSENT_DRAFT")
+            tap("attachView")
+            verify(chat.attachView)
+
+            tap("historyButton")
+            tap("historyPage")
+            rows(["B_PAGE5", "A_PAGE3"])
+            tap("historyChoosePage")
+            pick(rows(["Page 3", "Page 5"]), 0)
+            pick(rows(["A_PAGE3"]), 0)
+            tap("historyContinue")
+            tap("historyCancel")
+            verify(chat.attachView && chat.draft === "UNSENT_DRAFT")
+            compare(chat.messages[0].text, "B_PAGE5")
+            tap("historyContinue")
+            tap("historyConfirm")
+            loaded(4)
+            verify(!chat.attachView && !chat.draft && !chat.hasInk && !chat.otherDraft)
+            compare(chat.messages[2].text, "A_PAGE5")
+
+            chat.draft = "A_RESUMED"
+            tap("send")
+            fixture("/started")
+            verify(history.pending && !findChild(chat, "newChat").enabled)
+            fixture("/release")
+            tryVerify(() => !chat.busy && !!history.error)
+            page.page = 1 // Retry from page 2 must still tag page 5, only once.
+            tap("historyButton")
+            tap("historyRetry")
+            loaded(6)
+        }
+
+        function checkThreads(phase) {
+            if (phase === "record") return recordThreads()
+            if (phase === "resume") return resumeThread()
+            if (phase === "foreign") {
+                loaded(0)
+                tap("historyButton")
+                tap("historyAll")
+                rows([])
+            } else if (phase === "delete") {
+                loaded(6)
+                tap("historyButton")
+                tap("historyPage")
+                tap("historyChoosePage")
+                pick(rows(["Page 3", "Page 5"]), 1)
+                const list = rows(["A_PAGE3", "B_PAGE5"])
+                verify(list.itemAtIndex(0).subtitle.includes("Saved"))
+                pick(list, 1)
+                tap("historyDelete")
+                tap("historyCancel")
+                tap("historyDelete")
+                tap("historyConfirm")
+                loaded(6) // Deleting B never replaces A.
+                compare(chat.messages[4].text, "A_RESUMED")
+            } else if (phase === "disable") {
+                loaded(6)
+                tap("newChat")
+                loaded(0)
+                send("FRESH_CHAT")
+                tap("historyButton")
+                rows(["FRESH_CHAT", "A_PAGE3"])
+                tap("historySettings")
+                tap("historyToggle")
+                verify(control("historyStatus").text.toLowerCase().includes("all chats"))
+                tap("historyConfirm")
+                loaded(0, false)
+            } else if (phase === "disabled") {
+                loaded(0, false)
+                page.beta = true
+                loaded(2)
+                compare(chat.messages[0].text, "OTHER_DOC")
+            } else if (phase === "oldBrowse") {
+                loaded(2)
+                tap("historyButton")
+                rows(["OLD_QUESTION"])
+                tap("historyPage")
+                tap("historyChoosePage")
+                pick(rows(["Page unknown"]), 0)
+                rows(["OLD_QUESTION"])
+            } else if (phase === "oldResume") {
+                loaded(2)
+                send("OLD_FOLLOW")
+            } else {
+                compare(phase, "migrated")
+                loaded(4)
+                tap("historyButton")
+                tap("historyPage")
+                rows(["OLD_QUESTION"])
+            }
+        }
+
         function test_history() {
             const token = Qt.application.arguments.find(arg => /^thread-[0-9a-f]{32}$/.test(arg))
             if (!token)
@@ -140,10 +301,22 @@ Item {
             const setup = fixture()
             verify(setup.token === token, "Not the expected test bridge")
             const phase = setup.phase
+            if (phase === "delete") {
+                host.width = 480
+                host.height = 720
+            }
+            page.bookA = setup.a
+            page.bookB = setup.b
             page.beta = phase === "optout" || phase === "verify"
+            page.missingTitle = phase === "oldBrowse"
+            if (!setup.legacy) page.page = 4
             history = findChild(chat, "historyPanel")
             chat.opened = true
-            if (phase === "seed") {
+            tryCompare(chat, "checking", false)
+            compare(chat.historyThreads, !setup.legacy)
+            if (!setup.legacy && phase !== "fill" && phase !== "window") {
+                checkThreads(phase)
+            } else if (phase === "seed") {
                 seed()
             } else if (phase === "other" || phase === "rekey") {
                 loaded(0)
@@ -177,7 +350,8 @@ Item {
                 const grip = control("resizeHandle"), panel = control("chatPanel")
                 const width = panel.width
                 mouseDrag(grip, grip.width / 2, grip.height / 2, -60, 0)
-                tryVerify(() => panel.width > width)
+                tryVerify(() => panel.width > width && !chat.layoutSaving)
+                verify(!chat.layoutError)
                 compare(chat.messages[0].text, "ROW_100")
                 send("ROW_120")
                 send("ROW_121")
