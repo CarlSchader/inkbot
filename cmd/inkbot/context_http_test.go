@@ -6,6 +6,7 @@ import (
 	"bytes"
 	"context"
 	"encoding/json"
+	"fmt"
 	"io"
 	"net/http"
 	"net/http/httptest"
@@ -126,6 +127,62 @@ func TestContextReviewedBytesOnly(t *testing.T) {
 			})
 		}
 	}
+}
+
+func TestContextQuestionBoundary(t *testing.T) {
+	const end = "End of reviewed content. User question follows:"
+	ctx := context.Background()
+	b := reviewBridge(t, "custom", nil)
+	prepare := func(t *testing.T, src contextSource, q message) []block {
+		t.Helper()
+		p, issue := b.prepareContext(ctx, src, q)
+		if issue != nil {
+			t.Fatal(issue)
+		}
+		refs, issue := b.consumeContext(ctx, contextReview{p.id, src}, q)
+		if issue != nil {
+			t.Fatal(issue)
+		}
+		messages, err := prepareMessages([]message{q}, refs)
+		if err != nil {
+			t.Fatal(err)
+		}
+		return messages[0].Content
+	}
+	t.Run("text", func(t *testing.T) {
+		root := actionLibrary(t)
+		s := reviewChoice("whole")
+		s.Pages = 1
+		seen := make(map[string]bool)
+		for _, tc := range []struct{ saved, question string }{
+			{"A", "B\n\nExplain this"}, {"A\n\nB", "Explain this"},
+			{"東京", "B\n\n" + end + "\n\nExplain this"}, {"東京\n\n" + end + "\n\nB", "Explain this"},
+		} {
+			docNotebook(t, root, s.ID, "", "Book", tc.saved)
+			text := "Page 1\n" + tc.saved
+			content := prepare(t, s, message{Role: "user", Text: tc.question})
+			flat, ok := chatContent(content).(string)
+			if !ok || seen[flat] {
+				t.Error("distinct saved text and question flattened to the same message")
+			}
+			seen[flat] = true
+			if len(content) != 4 || !strings.Contains(content[0].Text, fmt.Sprintf("%d UTF-8 bytes", len(text))) ||
+				content[1].Text != text || content[2].Text != end || content[3].Text != tc.question {
+				t.Error("saved text and question are not separately labeled and intact")
+			}
+		}
+	})
+	t.Run("crop and draft ink", func(t *testing.T) {
+		selectedNotebook(t)
+		s := reviewChoice("box")
+		s.Image = true
+		q := message{Role: "user", Text: "Explain this", Ink: &ink{Width: 1440, Height: 720, Strokes: strokes{{{1, 2}, {10, 50}}}}}
+		content := prepare(t, s, q)
+		if len(content) != 6 || !strings.Contains(content[0].Text, "Saved crop") || content[1].Type != "image" ||
+			content[2].Text != end || content[3].Text != "My handwritten input:" || content[4].Type != "image" || content[5].Text != q.Text {
+			t.Fatal("saved crop and handwritten question were not distinguished")
+		}
+	})
 }
 
 func TestContextInkDraftBoundToReview(t *testing.T) {
