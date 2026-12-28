@@ -4,7 +4,7 @@
 
 | Version | What changed |
 | --- | --- |
-| [0.12.0](https://github.com/CarlSchader/inkbot/releases/tag/v0.12.0) | [Web search notices and OpenRouter routing](docs/manual.md#web-search), clearer math, steadier scrolling and less work for short pen strokes and long unbroken text. Targets two [long-chat issues](docs/manual.md#release-notes): missed pen strokes above Bottom and text showing through the Side keyboard. |
+| [0.12.0](https://github.com/CarlSchader/inkbot/releases/tag/v0.12.0) | [Web search notices and OpenRouter routing](docs/manual.md#web-search), clearer math and less work for short pen strokes and long unbroken text. [Long chats](docs/manual.md#release-notes) no longer jump to the end when you release a drag toward older messages. Also addresses missed pen strokes above Bottom and text showing through the Side keyboard. |
 | [0.11.0](https://github.com/CarlSchader/inkbot/releases/tag/v0.11.0) | Keep separate [local chats](docs/manual.md#local-chat-history), browse by document or page, and resume or delete a chat in its original document. **New chat** no longer deletes the previous conversation. |
 | [0.10.0](https://github.com/CarlSchader/inkbot/releases/tag/v0.10.0) | A compact Ink Chat launcher near the upper right. [Dock chat on the side or bottom](docs/manual.md#open-and-position-the-panel) and remember a separate size for each. |
 | [0.9.0](https://github.com/CarlSchader/inkbot/releases/tag/v0.9.0) | [Circle and ask](docs/manual.md#circle-and-ask), [quick actions and page jumps](docs/manual.md#quick-actions-and-sources), [OpenRouter model picker and running ID](docs/providers.md#choose-an-openrouter-model), [web search](docs/manual.md#web-search) and [persistent document permissions](docs/manual.md#ask-about-saved-documents). |

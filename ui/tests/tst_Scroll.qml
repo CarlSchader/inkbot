@@ -119,6 +119,43 @@ Item {
             tryVerify(() => list.atYEnd && list.parent.following && Math.abs(stack.height - list.height - list.contentY) <= 2,
                       1000, "Must reach the real newest row without trailing space")
         }
+        property int tailEpoch: 0
+        function test_idleTail_data() { return [{tag: "side"}, {tag: "bottom", bottom: true}] }
+        function test_idleTail(data) {
+            start(!!data.bottom)
+            // An imperative null write removes this binding even on desktop Qt
+            // where it doesn't emit the redundant model change seen on tablet.
+            let observed = -1
+            chat.tail = Qt.binding(function() {
+                observed = test.tailEpoch
+                return null
+            })
+            compare(observed, tailEpoch)
+            const before = list.contentY
+            drag([12, 24, 36, 48, 60, 72], 20)
+            verify(list.contentY < before - 20 && !list.atYEnd && !list.parent.following)
+            ++tailEpoch
+            compare(observed, tailEpoch, "Scrolling must not assign a missing preview tail")
+        }
+        function test_activeTail() {
+            start(false)
+            chat.draft = "Burst"
+            chat.send()
+            health(true)
+            const post = take("/v1/chat"), answer = "A reply in many pieces. ".repeat(24).trim()
+            post.responseText = answer.match(/\S+\s*/g).map(delta => JSON.stringify({delta}) + "\n").join("")
+            post.receive({reply: answer})
+            verify(chat.tail && !chat.request && !chat.turn)
+            // Hold the display timer so only the reading gesture can clear it.
+            const timer = chat.data.find(c => c instanceof Timer && c.running && c.interval === 100)
+            verify(!!timer)
+            timer.interval = 30000
+            take("/v1/history", "append").receive({remember: true, revision: "2".repeat(32), thread: active})
+            tryVerify(() => !!chat.tail && list.parent.sawPartial && list.atYEnd)
+            drag([12, 24, 36, 48, 60, 72], 20)
+            verify(!chat.tail && !timer.running && !list.parent.following)
+            compare(chat.messages[chat.messages.length - 1].text, answer)
+        }
         function test_lift_data() {
             return [{tag: "chat"}, {tag: "quick", delay: 7}, {tag: "bottom", bottom: true},
                     {tag: "history", preview: true}, {tag: "bottom-history", bottom: true, preview: true}]

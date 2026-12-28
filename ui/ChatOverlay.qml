@@ -2034,7 +2034,9 @@ Item {
             documentKey: pageContext.documentId
             pageCount: pageContext.info.pages || 0
             onSourceTapped: function(row, index) { chat.openSource(transcript.messages[row], index) }
-            onFollowingChanged: if (!following) chat.tail = null
+            // On tablet Qt, even null → null can rebind messages and
+            // re-enable following as the reader releases a scroll.
+            onFollowingChanged: if (!following && chat.tail) chat.tail = null
             x: chatPanel.panoramic ? chatPanel.centerX : chatPanel.margin
             y: chatPanel.panoramic ? chatPanel.margin : chatPanel.controlsBottom
             width: chatPanel.separateEditor ? (chatPanel.panoramic ? chatPanel.centerWidth : chatPanel.columnWidth) :
