@@ -348,6 +348,7 @@ Item {
             const install = control("updateInstall")
             verify(!install.enabled && install.text === "Install & restart")
             verify(control("updateMessage").text.includes("Save your work"))
+            verify(control("updateMessage").text.includes("Unsaved chats and drafts will be lost."))
             mouseClick(install)
             tap("updateSaved")
             keyClick(Qt.Key_Return, Qt.ControlModifier)

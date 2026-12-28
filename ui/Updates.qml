@@ -341,7 +341,7 @@ Item {
                       panel.failure ? panel.failure :
                       !panel.supported ? "In-app updates require a supported tablet set up with the official InkBot installer. For a managed installation, use your package manager." :
                       panel.resultOnly ? "The bridge changed. Start a new chat before sending another message." :
-                      panel.ready ? "Save your work first. Installing restarts the notebook interface. This chat and unsent drafts will be lost. Your provider settings stay on the tablet." :
+                      panel.ready ? "Save your work first. Installing restarts the notebook interface. Unsaved chats and drafts will be lost. Your provider settings stay on the tablet." :
                       panel.info && panel.info.message ? panel.plain(panel.info.message) :
                       panel.preparing ? "Checking the downloaded package against the release on GitHub." :
                       panel.stateName === "idle" ? "Use Check for updates to ask GitHub for the latest stable version of InkBot." : ""

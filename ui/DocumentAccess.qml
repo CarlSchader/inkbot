@@ -41,8 +41,8 @@ Item {
         persistent && unconfirmed ? "Off · retry save" : !textEnabled ? "Saved text off" :
         selectionOnly ? (!hasSelection ? "Circle again" : selectionImages ? "Box + image · once" : "Box · text only") :
         persistent ? (!hasDocument ? "No saved file" :
-                      library ? (images ? "Library text + 1 page image" : "Library text") :
-                      images ? "File text + 1 page image" : "This file’s text") :
+                      library ? (images ? "Library text + images of 1 page" : "Library text") :
+                      images ? "File text + images of 1 page" : "This file’s text") :
         library && images ? "Library + image · once" :
         library ? "Library text · once" :
         images ? "Document + image · once" :
