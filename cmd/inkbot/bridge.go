@@ -193,6 +193,9 @@ func (b *bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		}
 		if v := r.Header.Values("X-InkBot-History"); len(v) == 1 && v[0] == "1" && b.history != nil {
 			health["history"] = true
+			if v := r.Header.Values("X-InkBot-Threads"); len(v) == 1 && v[0] == "1" {
+				health["historyThreads"] = true
+			}
 		}
 		if v := r.Header.Values("X-InkBot-Layout"); len(v) == 1 && v[0] == "1" {
 			health["layout"] = b.layout.current()

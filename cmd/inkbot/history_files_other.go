@@ -7,8 +7,8 @@ import (
 	"os"
 )
 
-func (*historyStore) apply(context.Context, historyRequest) (historyThread, *problem) {
-	return historyThread{}, &problem{403, "Local chat history is unavailable."}
+func (*historyStore) apply(context.Context, historyRequest) (any, *problem) {
+	return nil, &problem{403, "Local chat history is unavailable."}
 }
 
 func purgeHistory(string) error { return os.ErrPermission }

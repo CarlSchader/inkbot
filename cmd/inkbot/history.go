@@ -2,6 +2,7 @@ package main
 
 import (
 	"bytes"
+	"context"
 	"crypto/sha256"
 	"encoding/binary"
 	"encoding/hex"
@@ -26,6 +27,9 @@ const (
 	historyTotalBytes   = 64 << 20
 	historyMaxFiles     = 512
 	historyRequestBytes = 512 << 10
+	historyMaxChats     = 32
+	historyPageLimit    = 1024
+	historyLastPage     = 10_000_000
 )
 
 // Preserve the existing InkPad wire format. This is never the page-view PNG.
@@ -170,61 +174,99 @@ func validHistoryContent(messages []message) bool {
 
 type historyRequest struct {
 	session, id, action, revision string
+	threads, browsing             bool
+	thread, pageID                string
+	page                          int
 	pair                          []message
+	extra                         map[string]json.RawMessage
+}
+
+func (q *historyRequest) take(key string, dst any) bool {
+	value := q.extra[key]
+	delete(q.extra, key)
+	return len(value) > 0 && !bytes.Equal(value, []byte("null")) && json.Unmarshal(value, dst) == nil
+}
+
+func historyUUID(value string) string {
+	id := localUUID(value)
+	if id == "00000000-0000-0000-0000-000000000000" {
+		return ""
+	}
+	return id
 }
 
 // Load has no revision. Every mutation is a compare-and-swap. Append takes
 // exactly one completed pair, never a replacement transcript or chat request.
 func decodeHistoryRequest(raw []byte) (historyRequest, bool) {
-	var q historyRequest
+	q := historyRequest{extra: make(map[string]json.RawMessage)}
 	d := json.NewDecoder(bytes.NewReader(raw))
 	if v, err := d.Token(); err != nil || v != json.Delim('{') || !utf8.Valid(raw) {
 		return q, false
 	}
-	seen := make(map[string]bool)
 	for d.More() {
 		k, err := d.Token()
 		key, ok := k.(string)
-		if err != nil || !ok || seen[key] {
+		var value json.RawMessage
+		if err != nil || !ok || len(key) > 32 || len(q.extra) >= 12 || q.extra[key] != nil || d.Decode(&value) != nil {
 			return q, false
 		}
-		seen[key] = true
-		if key == "messages" {
-			var encoded json.RawMessage
-			if d.Decode(&encoded) != nil || decodeList(encoded, &q.pair, 2) != nil || len(q.pair) != 2 || !validHistoryContent(q.pair) {
-				return q, false
-			}
-			continue
-		}
-		t, err := d.Token()
-		value, ok := t.(string)
-		if err != nil || !ok || value == "" {
-			return q, false
-		}
-		switch key {
-		case "session":
-			q.session = value
-		case "id":
-			q.id = localUUID(value)
-		case "action":
-			q.action = value
-		case "revision":
-			q.revision = value
-		default:
-			return q, false
-		}
+		q.extra[key] = value
 	}
 	if v, err := d.Token(); err != nil || v != json.Delim('}') || len(bytes.TrimSpace(raw[d.InputOffset():])) != 0 ||
-		q.session == "" || q.id == "" || q.id == "00000000-0000-0000-0000-000000000000" || seen["messages"] != (q.action == "append") {
+		!q.take("session", &q.session) || q.session == "" || !q.take("action", &q.action) || !q.take("id", &q.id) {
+		return q, false
+	}
+	q.id = historyUUID(q.id)
+	if q.id == "" || q.extra["threads"] != nil && (!q.take("threads", &q.threads) || !q.threads) {
 		return q, false
 	}
 	switch q.action {
 	case "load":
-		return q, !seen["revision"]
-	case "append", "clear", "disable", "enable":
-		return q, validRequestID(q.revision)
+		return q, len(q.extra) == 0
+	case "list", "documents", "pages", "preview":
+		q.browsing = true // the browser validates the exact extra fields for this action
+		return q, q.threads && len(raw) <= 4096
+	case "new", "resume", "delete":
+		if !q.threads {
+			return q, false
+		}
+	case "clear":
+		if q.threads {
+			return q, false
+		}
+	case "enable", "disable", "append":
+	default:
+		return q, false
 	}
-	return q, false
+	if !q.take("revision", &q.revision) || !validRequestID(q.revision) {
+		return q, false
+	}
+	if q.threads {
+		if !q.take("thread", &q.thread) || (q.thread != "" || q.action == "resume" || q.action == "delete") && !validRequestID(q.thread) {
+			return q, false
+		}
+		if q.action == "append" && q.extra["page"] != nil {
+			if !q.take("page", &q.page) || q.page < 1 || q.page > historyLastPage {
+				return q, false
+			}
+			if q.extra["pageId"] != nil {
+				if !q.take("pageId", &q.pageID) {
+					return q, false
+				}
+				q.pageID = historyUUID(q.pageID)
+				if q.pageID == "" {
+					return q, false
+				}
+			}
+		}
+	}
+	if q.action == "append" {
+		if decodeList(q.extra["messages"], &q.pair, 2) != nil || len(q.pair) != 2 || !validHistoryContent(q.pair) {
+			return q, false
+		}
+		delete(q.extra, "messages")
+	}
+	return q, len(q.extra) == 0
 }
 
 func (b *bridge) serveHistory(w http.ResponseWriter, r *http.Request) {
@@ -252,32 +294,46 @@ func (b *bridge) serveHistory(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "Invalid chat history request.")
 		return
 	}
-	store := b.history
 	if q.session != b.session {
 		fail(w, http.StatusConflict, "InkBot changed. Reopen the panel.")
 		return
 	}
-	if store == nil {
+	if b.history == nil {
 		fail(w, http.StatusForbidden, "Local chat history is unavailable.")
 		return
 	}
-	scope, err := b.historyScope()
-	if err != nil && !errors.Is(err, errLogin) {
-		fail(w, http.StatusServiceUnavailable, "Account settings unavailable. Retry local history shortly.")
-		return
-	}
-	if scope != store.scope {
-		fail(w, http.StatusConflict, "InkBot account changed. Reopen the panel.")
-		return
-	}
-	thread, issue := store.apply(r.Context(), q)
+	out, issue := b.applyHistory(r.Context(), q)
 	if issue != nil {
 		fail(w, issue.status, issue.message)
 		return
 	}
-	out := map[string]any{"remember": thread.Remember, "revision": thread.Revision}
-	if q.action == "load" {
-		out["messages"] = thread.Messages
-	}
 	writeJSON(w, http.StatusOK, out)
+}
+
+// A browse may wait behind another local scan. Check the account after the
+// wait, and again before exposing a result if its registration can change.
+func (b *bridge) applyHistory(ctx context.Context, q historyRequest) (any, *problem) {
+	s := b.history
+	s.mu.Lock()
+	defer s.mu.Unlock()
+	check := func() *problem {
+		scope, err := b.historyScope()
+		if err != nil && !errors.Is(err, errLogin) {
+			return &problem{http.StatusServiceUnavailable, "Account settings unavailable. Retry local history shortly."}
+		}
+		if scope != s.scope {
+			return &problem{http.StatusConflict, "InkBot account changed. Reopen the panel."}
+		}
+		return nil
+	}
+	if issue := check(); issue != nil {
+		return nil, issue
+	}
+	out, issue := s.apply(ctx, q)
+	if issue == nil && b.plan != nil && q.browsing {
+		if changed := check(); changed != nil {
+			return nil, changed
+		}
+	}
+	return out, issue
 }
