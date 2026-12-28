@@ -110,7 +110,7 @@ Item {
         signal activated()
         enabled: available && !chat.penDown
         visuallyEnabled: available && !!parent && parent.enabled
-        pressScope: () => chat.inputScope()
+        pressScope: () => chat.tapScope()
         onClicked: if (visible && enabled && chat.verifyDocument()) activated()
     }
 
@@ -858,6 +858,21 @@ Item {
         const page = view && Number.isInteger(view.page) ? view.page + 1 : 0
         return [currentKey(), pageContext.documentSerial, page, pageContext.pageKey(page),
                 pageContext.document ? pageContext.document.pageCount : 0].join(":")
+    }
+
+    // The exposed notebook may take focus during a held tap, even between
+    // two paper fields while chat is already unfocused. Reject that contact,
+    // not a fresh tap, a previously submitted request or a saved permission.
+    property int focusRevision: 0
+    Window.onWindowChanged: if (opened) ++focusRevision
+    Connections {
+        target: chat.opened ? chat.Window.window : null
+        function onActiveFocusItemChanged() { ++chat.focusRevision }
+        function onActiveChanged() { ++chat.focusRevision }
+        function onVisibilityChanged() { ++chat.focusRevision }
+    }
+    function tapScope() {
+        return focusRevision + ":" + inputScope()
     }
 
     function threadScope() {
@@ -1608,7 +1623,7 @@ Item {
             anchors.margins: chatPanel.margin
             visible: editing || choosing || history.editing || web.editing
             canChangeSettings: chat.actionsAvailable && !chat.penDown
-            readScope: () => chat.inputScope()
+            readScope: () => chat.tapScope()
             checkOwner: () => chat.verifyDocument()
             em: chatPanel.menuEm
             wide: chatPanel.split
@@ -1757,7 +1772,7 @@ Item {
             }
             KeyButton {
                 objectName: "confirmView"
-                pressScope: () => chat.inputScope()
+                pressScope: () => chat.tapScope()
                 text: "Send once"
                 selected: true
                 enabled: chat.reviewingView && preview.status === Image.Ready
@@ -2348,7 +2363,7 @@ Item {
                 KeyButton {
                     objectName: "stop"
                     anchors.fill: parent
-                    pressScope: () => chat.inputScope()
+                    pressScope: () => chat.tapScope()
                     visible: !!chat.request
                     selected: true
                     text: "Stop"
@@ -2379,9 +2394,7 @@ Item {
             enabled: chat.canEdit && !chatPanel.resizing
             TextKeyboard {
                 id: keyboard
-                pressScope: () => chat.inputScope()
-                readonly property bool ownerFocused: chat.activeFocus
-                onOwnerFocusedChanged: ++contactRevision
+                pressScope: () => chat.tapScope()
                 visible: chat.mode === "type"
                 width: parent.width
                 height: chat.mode === "type" ? parent.height : implicitHeight
