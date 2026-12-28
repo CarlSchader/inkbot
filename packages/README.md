@@ -1,20 +1,22 @@
 # Packaging InkBot for Vellum
 
-`inkbot/VELBUILD` is a standalone recipe for **0.12.0-r0**. It is not a catalog listing. See the [tablet guide](../docs/manual.md#before-installing-on-a-tablet) for precautions, supported firmware, migration, activation and removal. The APK is for Vellum on reMarkable, **not Android**.
+`inkbot/VELBUILD` is a standalone recipe for **0.13.0-r0**. It is not a catalog listing. See the [tablet guide](../docs/manual.md#before-installing-on-a-tablet) for precautions, supported firmware, migration, activation and removal. The APK is for Vellum on reMarkable, **not Android**.
 
-**Upgrade a Vellum installation through Vellum**, using a newer signed APK. The included `Updates.qml` panel explains why [in-app updates](../docs/setup.md#in-app-updates) are unavailable on managed installs. InkBot does not check GitHub for updates or replace package-managed files. Don't run the standalone installer over a Vellum installation.
+**reMarkable 1 remains unverified.** The OS 3.27.1.0 emulator reset with a watchdog event during XOVI setup, before InkBot could run. The cause is unknown. See [ARMv7 emulator results](../tests/device-qa.md#armv7-emulator-results).
 
-**Before your first live question**, review the [tool settings](../docs/providers.md#web-search-and-document-access). Since 0.9.0, Saved text, Search library, Saved images and Web default **on** when supported. A model can request excerpts from other documents and images of one saved page per question without preview. Turn off **Document access → Saved text** to block all three document tools. Even local models can send search terms based on your chat or notes to DuckDuckGo. Choose **Web: On → Turn off** separately.
+**Upgrade a Vellum installation through Vellum**, using a newer signed APK. **Menu → Updates** shows the installed version and explains why [in-app updates](../docs/setup.md#in-app-updates) are unavailable on managed installs. InkBot does not check GitHub for updates or replace package-managed files. Don't run the standalone installer over a Vellum installation.
 
-**OpenRouter in 0.12.0:** With Web on, InkBot requires an endpoint that supports all requested parameters, including tools. This can change the route and price or leave no matching endpoint. InkBot keeps your selected model ID or alias. For plain chat, turn off Web and Saved text. Existing opt-outs stay off.
+**Before your first live question**, review the [tool settings](../docs/providers.md#web-search-and-document-access). Since 0.9.0, Saved text, Search library, Saved images and Web default **on** when supported. A model can request excerpts from other documents and images of one saved page per question without preview. Turn off **Sharing → Document access → Saved text** to block all three document tools. Even local models can send search terms based on your chat or notes to DuckDuckGo. Choose **Sharing → Web: On → Turn off** separately.
 
-**Chat history is on by default**, including in demo, for supported tablet documents. InkBot saves text, ink, replies, activity times and page references per document and provider profile in `/home/root/.config/inkbot-history/`. Storage is root-only, **not encrypted**. **New chat** keeps earlier saved chats. To delete one chat, open its [History](../docs/manual.md#local-chat-history) preview in the original document, tap **Delete…** and confirm. **History → Settings → Turn off & delete…** deletes **all chats for this document and profile** after confirmation.
+**OpenRouter since 0.12.0:** With Web on, InkBot requires an endpoint that supports all requested parameters, including tools. This can change the route and price or leave no matching endpoint. InkBot keeps your selected model ID or alias. For plain chat, turn off Web and Saved text. Existing opt-outs stay off.
+
+**Chat history is on by default**, including in demo, for supported tablet documents. InkBot saves text, ink, replies, activity times and page references per document and provider profile in `/home/root/.config/inkbot-history/`. Storage is root-only, **not encrypted**. **Menu → New chat** keeps earlier saved chats. To delete one chat, open [Chats](../docs/manual.md#local-chat-history) in its original document, select the conversation, tap **Delete…** and confirm. **Chats → Settings → Turn off & delete…** deletes **all chats for this document and profile** after confirmation. Live questions can still include up to five recent exchanges even with saving off.
 
 **Back up history securely before upgrading.** Browsing an older chat doesn't convert it, but saving changes can. Rolling back the APK doesn't roll back chat files. Keep them intact and use 0.11.0 or later to read or purge the [new history format](../docs/manual.md#upgrading-chat-history).
 
 Both APKs include `DocumentAccess.qml` and the `inkbot-pdf` helper. The helper uses the tablet's existing `/usr/lib/libpdfium.so` at runtime. No PDFium library, model, document or account settings are bundled. A missing or incompatible library makes PDF extraction unavailable; it does not trigger an upload of the file.
 
-Both APKs also include the `RmShot.qml` client, **not** the screenshot plugins. Text and ink work without them. **View unavailable** is expected by default. The [optional image review](../docs/manual.md#optional-paper-pro-page-images) requires separately installed, verified extensions and a specific Paper Pro 3.27.1.0 portrait layout. Don't overwrite package-managed XOVI files to enable it.
+Both APKs also include the `RmShot.qml` client, **not** the screenshot plugins. Text and ink work without them. **Tools → View unavailable** is expected by default. The [optional image review](../docs/manual.md#optional-paper-pro-page-images) requires separately installed, verified extensions and a specific Paper Pro 3.27.1.0 portrait layout. Don't overwrite package-managed XOVI files to enable it.
 
 ## Build locally
 
@@ -35,7 +37,7 @@ The recipe fetches the **pinned public commit**, not your working tree, and both
 
 Outputs:
 
-- `dist/aarch64/inkbot-0.12.0-r0.apk` and `dist/armv7/inkbot-0.12.0-r0.apk`
+- `dist/aarch64/inkbot-0.13.0-r0.apk` and `dist/armv7/inkbot-0.13.0-r0.apk`
 - `dist/inkbot-dev.rsa.pub` — **public** signing key. Override the basename at build time, e.g. `make vellum VBUILD_KEY_NAME=inkbot-lab`. An isolated test build may use a name such as `inkbot-local-<12 hex digits>.rsa.pub`. The filename must match the APK signature: **do not rename it**.
 
 vbuild creates or reuses the corresponding private key under `~/.config/vbuild/` and updates `abuild.conf`. Keep the private key there; never transfer, publish or commit it. Don't start another vbuild job using the same configuration during a build.
@@ -48,7 +50,7 @@ On your computer, pick the tablet architecture and the **matching public key**. 
 
 ```sh
 arch=aarch64                # or armv7
-apk=inkbot-0.12.0-r0.apk
+apk=inkbot-0.13.0-r0.apk
 pub=inkbot-dev.rsa.pub      # use your actual signer filename here and below
 sha256sum "dist/$arch/$apk" "dist/$pub"
 ssh root@10.11.99.1 'umask 077; mkdir /home/root/inkbot-stage' &&
@@ -59,7 +61,7 @@ In a tablet SSH shell:
 
 ```sh
 cd /home/root/inkbot-stage
-apk=inkbot-0.12.0-r0.apk
+apk=inkbot-0.13.0-r0.apk
 pub=inkbot-dev.rsa.pub
 sha256sum "$apk" "$pub"
 ```
