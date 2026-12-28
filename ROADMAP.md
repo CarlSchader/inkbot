@@ -20,6 +20,13 @@
 
 **Still to verify on a physical Paper Pro:** live ink, streaming and **Stop**, upgrades and rollback from 0.6.0 through 0.10.0, browsing and restoring multiple chats, formatted replies, launcher placement, resizing both docks, selection accuracy and page jumps. Desktop previews don't establish hardware compatibility.
 
+## Request decisions
+
+- [#8 — Switch providers on the tablet](https://github.com/CarlSchader/inkbot/issues/8). Switching saved profiles is separate from a new ChatGPT sign-in. Use the [computer wizard](docs/manual.md#use-your-chatgpt-plan) for sign-in. The authorized flow requires a local callback, so a phone scanning a QR code would send the response back to itself. Revisit if OpenAI supports device sign-in for InkBot’s client.
+- [#9 — Choose what to include](https://github.com/CarlSchader/inkbot/issues/9). Raw or unlimited uploads can expose unrelated notes and exceed model limits. We propose a size-limited local preview of the exact text or crop from a saved document, visible area or drawn box. Require **Send once**. Offer whole-document text only when it fits in full; otherwise ask for a smaller selection.
+
+For future decisions, record the issue, the specific risk, a safer option and what evidence would justify revisiting it. Use synthetic examples, not private notes or sign-in details.
+
 The ideas below are tentative. No release dates or version numbers are assigned.
 
 ## Writing and study
