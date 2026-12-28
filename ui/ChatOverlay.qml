@@ -914,7 +914,7 @@ Item {
                 if (current !== attempt || !preparing || !verifyDocument())
                     return
                 if (error || (includeView && (!fields || !fields.pageImage))) {
-                    fail(error || "Could not attach this view. Try again or deselect Attach view.")
+                    fail(error || "Could not attach this view. Retry or use Tools + → Remove view.")
                     return
                 }
                 if (!consentCurrent() || (selected && (!fields || !fields.documents || !fields.context
@@ -1454,6 +1454,7 @@ Item {
             if (!chat.opened || !chat.initialized)
                 return
             resizeHandle.cancelGesture()
+            if (ink.writing) ink.interrupt() // Never join pre- and post-rotation coordinates.
             ++access.grantRevision
             if (chat.attachView || chat.preparing || (access.expanded && !access.persistent)
                     || pageContext.selecting || chat.needsSelection)
@@ -2239,6 +2240,8 @@ Item {
             x: chatPanel.panoramic ? chatPanel.centerX : chatPanel.spread ? chatPanel.margin : chatPanel.inputX
             width: chatPanel.panoramic ? chatPanel.centerWidth : chatPanel.inputWidth
             readonly property bool hasSwap: !!chat.otherDraft && !chat.changed
+            FontMetrics { id: noticeMetrics; font: status.font }
+            readonly property int lineHeight: Math.ceil(noticeMetrics.height)
             height: Math.max(status.text ? status.height : 0, hasSwap ? swap.height : 0)
             y: footer ? chatPanel.height - chatPanel.margin - height : editorArea.y - (height ? height + chat.gap : 0)
             Text {
@@ -2250,7 +2253,7 @@ Item {
                 font.weight: Font.DemiBold
                 wrapMode: Text.Wrap
                 // Keep errors below the disclosure, never over the editor.
-                readonly property real availableHeight: editorArea.y - (chatPanel.split ? chatPanel.margin : transcript.y) - chat.gap
+                readonly property real availableHeight: editorArea.compactTop - (chatPanel.split ? chatPanel.margin : transcript.y) - chat.gap
                 maximumLineCount: feedback.footer ? 3 : Math.max(1, Math.min(3, Math.floor(availableHeight / (1.15 * font.pixelSize))))
                 elide: Text.ElideRight
                 visible: text.length > 0
@@ -2358,24 +2361,76 @@ Item {
             objectName: "editorArea"
             visible: chat.composing
             x: chatPanel.inputX
-            y: actions.y - height - (height ? chat.gap : 0)
             width: chatPanel.inputWidth
-            height: chat.mode === "type" ? keyboard.height : chat.mode === "ink" ? inkSlot.height + chat.buttonHeight + chat.gap : 0
-            enabled: chat.canEdit
+            // Size notices against the compact editor, never against the space
+            // left after expanding. Only a separate editor lane has slack:
+            // Side and stacked Bottom keep all spare height for the transcript.
+            readonly property int step: chat.buttonHeight + chat.gap
+            readonly property real compactHeight: chat.mode === "type" ? keyboard.implicitHeight :
+                chat.mode === "ink" ? inkSlot.implicitWidth / 2 + step : 0
+            readonly property real compactTop: actions.y - compactHeight - (compactHeight ? chat.gap : 0)
+            readonly property real slack: chatPanel.separateEditor ? Math.max(0, compactTop - chatPanel.margin) : 0
+            // Ordinary streaming progress should not move the field while the
+            // user is typing. Longer errors and recovery controls take priority.
+            readonly property real notice: chat.mode === "type" ? Math.max(feedback.lineHeight, feedback.height) : feedback.height
+            readonly property real extra: Math.max(0, slack - (feedback.footer || !notice ? 0 : notice + chat.gap))
+            y: compactTop - extra
+            height: compactHeight + extra
+            enabled: chat.canEdit && !chatPanel.resizing
             TextKeyboard {
                 id: keyboard
+                pressScope: () => chat.inputScope()
+                readonly property bool ownerFocused: chat.activeFocus
+                onOwnerFocusedChanged: ++contactRevision
                 visible: chat.mode === "type"
                 width: parent.width
+                height: chat.mode === "type" ? parent.height : implicitHeight
                 em: chat.em
                 placeholder: chat.provider === "demo" ? "Try the offline demo…" :
                              chat.provider ? "Message " + chat.assistant + "…" : "Write a message…"
             }
+            // When the pad is width-limited, keep a little of a mixed draft
+            // in sight. This is neither a second editor nor a writing surface.
+            Text {
+                objectName: "inkDraftExcerpt"
+                anchors.bottom: inkTools.top
+                anchors.bottomMargin: chat.gap
+                width: parent.width
+                readonly property real room: parent.height - inkTools.height - chat.gap
+                // Bound the actual glyphs, not an estimated line height:
+                // fallback fonts can be taller than the surrounding labels.
+                height: Math.max(0, Math.min(room, implicitHeight))
+                clip: true
+                visible: text.length > 0 && contentHeight <= height
+                text: editorArea.visible && chat.mode === "ink" && room >= chat.em && chat.hasText ?
+                    chat.draft.trim().slice(0, 512).replace(/[\ud800-\udbff]$/, "") : ""
+                font.pixelSize: chat.em
+                color: "#444444"
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                maximumLineCount: 3
+                elide: Text.ElideRight
+            }
             Item {
+                id: inkTools
                 visible: chat.mode === "ink"
-                anchors.fill: parent
+                anchors.bottom: parent.bottom
+                width: parent.width
+                height: inkSlot.height + (rail ? 0 : editorArea.step)
+                // A pen-down can clear an error; a late reply can add one.
+                // Reserve the maximum notice up front so neither moves the pad.
+                readonly property int reserve: feedback.footer ? 0 : chat.gap +
+                    Math.max(chat.buttonHeight, feedback.lineHeight * status.maximumLineCount)
+                readonly property real rowWidth: inkSlot.implicitWidth +
+                    (chat.mode === "ink" ? 2 * Math.max(0, editorArea.slack - reserve) : 0)
+                // Move tools alongside the pad only when this actually makes
+                // it larger. Stack from the top to keep Clear off the footer.
+                readonly property int railWidth: Math.round(chat.em * 8.5)
+                readonly property bool rail: chat.mode === "ink" && chatPanel.split && width > rowWidth + railWidth + chat.gap
                 Text {
                     height: chat.buttonHeight
-                    width: expand.x - chat.gap
+                    width: inkTools.rail ? inkTools.railWidth : expand.x - chat.gap
+                    horizontalAlignment: inkTools.rail ? Text.AlignHCenter : Text.AlignLeft
                     verticalAlignment: Text.AlignVCenter
                     font.pixelSize: Math.round(chat.em * 0.88)
                     fontSizeMode: Text.HorizontalFit
@@ -2386,9 +2441,9 @@ Item {
                 InkAction {
                     id: expand
                     objectName: "fullInk"
-                    anchors.right: undoButton.left
-                    anchors.rightMargin: chat.gap
-                    width: Math.round(chat.em * 6.5)
+                    x: inkTools.rail ? 0 : undoButton.x - width - chat.gap
+                    y: inkTools.rail ? editorArea.step : 0
+                    width: inkTools.rail ? inkTools.railWidth : Math.round(chat.em * 6.5)
                     height: chat.buttonHeight
                     text: chat.height > chat.width ? "Expand\nTurn tablet left" : "Expand"
                     available: chat.actionsAvailable && !pageContext.selecting
@@ -2397,9 +2452,9 @@ Item {
                 InkAction {
                     id: undoButton
                     objectName: "undoInk"
-                    anchors.right: clearButton.left
-                    anchors.rightMargin: chat.gap
-                    width: Math.round(chat.em * 4.5)
+                    x: inkTools.rail ? 0 : clearButton.x - width - chat.gap
+                    y: inkTools.rail ? 2 * editorArea.step : 0
+                    width: inkTools.rail ? inkTools.railWidth : Math.round(chat.em * 4.5)
                     height: chat.buttonHeight
                     text: "Undo"
                     available: chat.hasInk
@@ -2408,8 +2463,9 @@ Item {
                 InkAction {
                     id: clearButton
                     objectName: "clearInk"
-                    anchors.right: parent.right
-                    width: Math.round(chat.em * 4.5)
+                    x: inkTools.rail ? 0 : parent.width - width
+                    y: inkTools.rail ? 3 * editorArea.step : 0
+                    width: inkTools.rail ? inkTools.railWidth : Math.round(chat.em * 4.5)
                     height: chat.buttonHeight
                     text: "Clear"
                     available: chat.hasInk
@@ -2418,9 +2474,11 @@ Item {
                 Item {
                     id: inkSlot
                     anchors.bottom: parent.bottom
-                    anchors.horizontalCenter: parent.horizontalCenter
+                    x: inkTools.rail ? parent.width - width : Math.round((parent.width - width) / 2)
                     readonly property int maxPadHeight: chatPanel.height - 2 * (chatPanel.margin + chat.gap) - chat.buttonHeight - actions.height
-                    width: Math.min(parent.width, chat.em * 24, chatPanel.panoramic ? Math.max(0, maxPadHeight * 2) : parent.width)
+                    implicitWidth: Math.min(parent.width, chat.em * 24, chatPanel.panoramic ? Math.max(0, maxPadHeight * 2) : parent.width)
+                    width: inkTools.rail ? Math.min(parent.width - inkTools.railWidth - chat.gap, inkTools.rowWidth + 2 * editorArea.step) :
+                        Math.min(parent.width, inkTools.rowWidth)
                     height: width / 2
                 }
                 // One editor, including its limits, stroke array and Undo stack.
