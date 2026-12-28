@@ -88,7 +88,11 @@ Item {
                    && at.y + item.height <= panel.height + 1, item.objectName + " outside dock")
             mouseClick(item)
         }
-        function tap(name) { click(control(name)) }
+        function tap(name) {
+            const item = control(name)
+            if (item.sourceSheet && !chat.sheet) tap(item.sourceSheet + "Button")
+            click(item)
+        }
         function take(path) {
             const xhr = chat.requests.shift()
             verify(!!xhr, "No request: " + path)

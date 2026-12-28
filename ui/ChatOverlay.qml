@@ -39,6 +39,11 @@ Item {
     property string provider: ""
     property string openRouterModel: ""
     property bool showModel: false
+    property string sheet: ""
+    onSheetChanged: {
+        ++draftRevision
+        confirmClear = false
+    }
     onOpenRouterModelChanged: {
         showModel = false
         ++draftRevision
@@ -78,7 +83,7 @@ Item {
                                  || history.pending || web.pending || access.saving
     readonly property bool reviewingView: opened && preparing && !!pageContext.viewPreview
     readonly property bool composing: !reviewingView && !access.editing && !access.choosing && !updates.editing
-                                      && !history.editing && !web.editing && !showModel
+                                      && !history.editing && !web.editing && !showModel && !sheet
     // Reserve at most two drafts. If a failed turn is already parked, the
     // next submission can still be stopped without overwriting either draft.
     // New/Continue can replace the editor on acknowledgement. Do not let a
@@ -89,7 +94,8 @@ Item {
     readonly property bool hasText: draft.trim().length > 0
     readonly property bool hasInk: ink.pointCount > 0
     readonly property bool tooLong: overDraftLimit(draft)
-    readonly property bool actionsAvailable: opened && !busy && !checking && !changed && !staleDocument && !chatPanel.resizing
+    readonly property bool actionsAvailable: opened && !busy && !checking && !changed && !staleDocument
+                                             && !chatPanel.resizing && !inkSheet.visible
     readonly property bool selectionReady: !pageContext.selecting && (!needsSelection ||
         (pageContext.hasSelection && documentActions && access.useText && !attachView
          && (access.persistent || (!access.library && !access.images))))
@@ -105,7 +111,78 @@ Item {
         enabled: available && !chat.penDown
         visuallyEnabled: available && !!parent && parent.enabled
         pressScope: () => chat.inputScope()
-        onClicked: if (visible && enabled) activated()
+        onClicked: if (visible && enabled && chat.verifyDocument()) activated()
+    }
+
+    component FlatAction: InkAction {
+        height: chat.navHeight
+        border.width: 0
+        color: pressed ? "black" : "white"
+        pixelSize: Math.round(chat.em * 0.94)
+    }
+    component ModeAction: FlatAction {
+        required property bool current
+        width: actions.unit
+        available: true
+        Rectangle {
+            anchors.bottom: parent.bottom
+            anchors.horizontalCenter: parent.horizontalCenter
+            visible: parent.current
+            height: Math.max(2, Math.round(chat.em * 0.14))
+            width: parent.width * 0.68
+            color: "black"
+        }
+    }
+    component SheetAction: InkAction {
+        id: entry
+        required property string sourceSheet
+        property bool offered: true
+        visible: chat.sheet === sourceSheet && offered
+        property string detail
+        property string detailName
+        readonly property int fontSize: chatPanel.menuEm
+        readonly property color inkColor: pressed ? "white" : visuallyEnabled ? "black" : "#666666"
+        width: parent.width
+        height: Math.round(fontSize * 3.7)
+        border.width: 0
+        color: pressed ? "black" : "white"
+        customLabel: true
+        Rectangle { width: parent.width; height: divider.height; color: "#aaaaaa" }
+        Column {
+            anchors.verticalCenter: parent.verticalCenter
+            width: parent.width - 2 * entry.fontSize
+            spacing: Math.round(entry.fontSize * 0.18)
+            Text {
+                width: parent.width
+                text: entry.text
+                textFormat: Text.PlainText
+                color: entry.inkColor
+                font.pixelSize: entry.fontSize
+                font.weight: Font.DemiBold
+                elide: Text.ElideRight
+            }
+            Text {
+                objectName: entry.detailName
+                visible: !!text
+                width: parent.width
+                text: entry.detail
+                textFormat: Text.PlainText
+                color: entry.pressed ? "white" : "#444444"
+                wrapMode: Text.Wrap
+                font.pixelSize: Math.round(entry.fontSize * 0.8)
+                maximumLineCount: 2
+                elide: Text.ElideRight
+            }
+        }
+        Text {
+            anchors.verticalCenter: parent.verticalCenter
+            anchors.right: parent.right
+            anchors.rightMargin: entry.fontSize * 0.35
+            visible: entry.available
+            text: "›"
+            font.pixelSize: Math.round(entry.fontSize * 1.4)
+            color: entry.inkColor
+        }
     }
 
     // Reserve room for provider, permissions and a multi-line error in landscape.
@@ -113,6 +190,41 @@ Item {
         Math.max(11, Math.round(Math.min(chatPanel.width / 25.5, height / 36)))
     readonly property int gap: Math.round(em * 0.55)
     readonly property int buttonHeight: Math.round(em * 2.25)
+    readonly property int navHeight: Math.round(em * 2.4)
+    readonly property bool viewReview: attachView && pageContext.canCapture && !pageContext.allowQtGrab
+
+    // Keep one-turn permissions and the consequences of enabled defaults in
+    // sight before Send, even with the keyboard hidden or a second draft.
+    readonly property string disclosure: {
+        if (pageContext.selecting)
+            return (bottomDocked ? "Circle above. " : "Circle on the left. ") +
+                   "The entire box counts, including the corners. Tap Cancel to stop."
+        const notes = []
+        const composingDraft = mode !== "read" || hasText || hasInk || attachView || needsSelection
+        if (attachView)
+            notes.push(!pageContext.canCapture ? "View unavailable. Check the page or remove it in Tools." :
+                       viewReview ? "Review the exposed view before sending once." :
+                       "Exposed view: sent once without preview.")
+        if (needsSelection) {
+            if (pageContext.hasSelection)
+                notes.push(access.selectionImages ? "The AI may request one image of the entire saved box, including corners. No preview." :
+                           "Only text in the box. Use Sharing to allow scans or ink.")
+        } else if (documentsAvailable && access.useText && composingDraft) {
+            if (access.images)
+                notes.push(access.library ? "AI may request one saved page’s images from your library, without preview." :
+                           "AI may request images of one saved page without preview.")
+            else if (access.library)
+                notes.push("The AI can request excerpts from other saved files.")
+        }
+        if (web.available && web.unconfirmed) notes.push(web.warning)
+        else if (composingDraft && web.allowed) notes.push(web.disclosure)
+        return notes.join(" ")
+    }
+
+    function leaveSheet() {
+        sheet = ""
+        forceActiveFocus()
+    }
 
     // A UTF-16 code unit needs at most three UTF-8 bytes (a pair needs
     // four). Short drafts and ASCII don't need a JS code-point walk per key.
@@ -153,7 +265,7 @@ Item {
         }
         if (!access.useText) {
             actionNote = access.persistent && !access.hasDocument ? "Open a saved document to use Circle." :
-                         "To circle a passage, check Saved text in Document access."
+                         "To circle a passage, check Saved text in Sharing › Document access."
             return
         }
         if (!pageContext.canSelect && !pageContext.hasSelection) {
@@ -202,6 +314,7 @@ Item {
     }
 
     function clearConversation() {
+        sheet = ""
         confirmClear = false
         pageContext.cancel()
         messages = []
@@ -223,7 +336,7 @@ Item {
         return !changed && !staleDocument && history.available && history.session === session && history.document === documentId()
     }
 
-    function showHistory(startNew) {
+    function showHistory(startNew, settingsOnly = false) {
         if (busy || checking || !composing || penDown || !verifyDocument() || !ownsHistory())
             return
         confirmClear = false
@@ -233,7 +346,7 @@ Item {
             disarmView()
         else if (pageContext.selecting)
             pageContext.clearSelection()
-        history.show(startNew)
+        history.show(startNew, settingsOnly)
     }
 
     function newChat() {
@@ -647,6 +760,7 @@ Item {
     }
 
     function fail(message, disconnected = false) {
+        sheet = ""
         resetAccess()
         timeout.stop()
         if (preparing || changed)
@@ -1105,6 +1219,7 @@ Item {
     }
 
     onOpenedChanged: {
+        sheet = ""
         confirmClear = false
         if (opened) {
             if (staleDocument) {
@@ -1135,9 +1250,19 @@ Item {
         event.accepted = true
         if (penDown)
             return
+        if (inkSheet.visible) {
+            if (event.key === Qt.Key_Escape && !event.isAutoRepeat)
+                inkSheet.back()
+            return
+        }
         if (pageContext.selecting) {
             if (event.key === Qt.Key_Escape)
                 pageContext.clearSelection()
+            return
+        }
+        if (sheet) {
+            if (event.key === Qt.Key_Escape && !event.isAutoRepeat)
+                leaveSheet()
             return
         }
         if (showModel) {
@@ -1174,7 +1299,7 @@ Item {
                 pageContext.cancelView()
             return
         }
-        if (event.key === Qt.Key_Escape)
+        if (event.key === Qt.Key_Escape && !event.isAutoRepeat)
             opened = false
         else if ((event.modifiers & Qt.ControlModifier)
                  && (event.key === Qt.Key_Return || event.key === Qt.Key_Enter)) {
@@ -1279,6 +1404,9 @@ Item {
         id: chatPanel
         objectName: "chatPanel"
         visible: chat.opened
+        // Preserve the exact transcript layout and PageContext mapping under
+        // the opaque handwriting sheet, but invalidate any held control.
+        enabled: !inkSheet.visible
         anchors.right: parent.right
         anchors.bottom: parent.bottom
         // Each dock remembers its own fraction. Rotation changes only the
@@ -1313,8 +1441,6 @@ Item {
         readonly property real inputX: width - margin - inputWidth
         readonly property bool spread: split && chat.mode === "read" && !panoramic
         readonly property int menuEm: split ? Math.max(10, Math.min(chat.em, Math.floor((height - 2 * margin) / 20))) : chat.em
-        readonly property int rowGap: split || (chat.web.available && height < chat.em * 41) ?
-                                      Math.max(2, Math.round(chat.gap / 3)) : chat.gap
 
         function boundedWidth(value) {
             return Math.max(minimumWidth, Math.min(maximumWidth, Math.round(value)))
@@ -1372,7 +1498,7 @@ Item {
             height: chat.bottomDocked ? chatPanel.margin : chatPanel.height
             visible: chat.composing && (chat.bottomDocked ? chatPanel.maximumHeight > chatPanel.minimumHeight :
                                                           chatPanel.maximumWidth > chatPanel.minimumWidth)
-            enabled: visible && !chat.preparing && !chat.checking && !chat.penDown
+            enabled: visible && !chat.preparing && !chat.checking && !chat.penDown && !inkSheet.visible
             preventStealing: true
             cursorShape: chat.bottomDocked ? Qt.SplitVCursor : Qt.SplitHCursor
             property real origin: 0
@@ -1541,7 +1667,8 @@ Item {
             Text {
                 height: chat.buttonHeight
                 verticalAlignment: Text.AlignVCenter
-                text: "OpenRouter"
+                text: chat.assistant
+                textFormat: Text.PlainText
                 font.pixelSize: Math.round(chat.em * 1.27)
                 font.weight: Font.DemiBold
             }
@@ -1558,12 +1685,15 @@ Item {
                 y: chat.buttonHeight + chat.gap * 3
                 spacing: chat.gap
                 Text {
-                    text: "Active model ID or alias"
+                    objectName: "providerDetail"
+                    text: chat.openRouterModel ? "Active model ID or alias" :
+                          chat.provider ? chat.providers[chat.provider].status : "No active provider"
                     font.pixelSize: chat.em
                     font.weight: Font.DemiBold
                 }
                 Text {
                     objectName: "modelId"
+                    visible: !!chat.openRouterModel
                     width: parent.width
                     text: chat.openRouterModel
                     textFormat: Text.PlainText
@@ -1644,103 +1774,138 @@ Item {
             x: chatPanel.margin
             y: chatPanel.margin
             width: chatPanel.columnWidth
-            height: chat.buttonHeight * 2 + chat.gap
-            readonly property int spacing: Math.round(chat.gap * 0.6)
-            Text {
-                objectName: "chatTitle"
-                anchors.left: parent.left
-                anchors.right: dockButton.left
-                anchors.rightMargin: header.spacing
-                height: chat.buttonHeight
-                verticalAlignment: Text.AlignVCenter
-                text: "InkBot"
-                font.pixelSize: Math.round(chat.em * 1.45)
-                font.weight: Font.DemiBold
-                fontSizeMode: Text.HorizontalFit
-                minimumPixelSize: Math.max(9, Math.round(chat.em * 0.85))
-            }
-            InkAction {
-                id: dockButton
-                objectName: "dockToggle"
-                anchors.right: updateButton.visible ? updateButton.left : newButton.left
-                anchors.rightMargin: header.spacing
-                width: Math.round(chat.em * 4.3)
-                height: chat.buttonHeight
-                text: chat.bottomDocked ? "Side" : "Bottom"
-                available: !chat.preparing && !chat.checking && !chat.changed && !chatPanel.resizing
-                           && !pageContext.selecting && !chat.history.pending && !updates.installing
-                onActivated: {
-                    chat.confirmClear = false
-                    chat.actionNote = ""
-                    chat.bottomDocked = !chat.bottomDocked
-                    placement.remember()
+            height: chat.navHeight
+            FlatAction {
+                id: providerButton
+                objectName: "providerButton"
+                width: parent.width - links.width - chat.gap
+                customLabel: true
+                available: !!chat.provider && chat.bridgeState === "ready" && chat.actionsAvailable && !pageContext.selecting
+                text: chat.changed ? "Previous: " + chat.assistant :
+                      chat.checking && !chat.preparing ? "Checking InkBot…" :
+                      chat.bridgeState === "offline" || !chat.provider ? "InkBot bridge unavailable" :
+                      chat.provider === "chatgpt" ? "ChatGPT plan" : chat.provider === "anthropic" ? "Claude API" : chat.assistant
+                onActivated: chat.showModel = true
+                Column {
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: parent.width
+                    Text {
+                        objectName: "providerStatus"
+                        width: parent.width
+                        text: providerButton.text
+                        textFormat: Text.PlainText
+                        color: providerButton.pressed ? "white" : "black"
+                        font.pixelSize: Math.round(chat.em * 1.12)
+                        font.weight: Font.DemiBold
+                        fontSizeMode: Text.HorizontalFit
+                        minimumPixelSize: Math.round(chat.em * 0.8)
+                        elide: Text.ElideRight
+                        rightPadding: arrow.visible ? chat.em : 0
+                        Text {
+                            id: arrow
+                            visible: !!chat.provider && !chat.changed && chat.bridgeState === "ready"
+                            text: "›"
+                            x: Math.min(parent.width - chat.em, parent.contentWidth + chat.gap)
+                            color: parent.color
+                            font: parent.font
+                        }
+                    }
+                    Text {
+                        id: modelLabel
+                        objectName: "modelLabel"
+                        visible: !!text
+                        width: parent.width
+                        font.pixelSize: Math.round(chat.em * 0.77)
+                        color: providerButton.pressed ? "white" : "black"
+                        elide: Text.ElideRight
+                        textFormat: Text.PlainText
+                        FontMetrics { id: modelMetrics; font: modelLabel.font }
+                        text: {
+                            const id = chat.openRouterModel
+                            return id.includes("/") && modelMetrics.advanceWidth(id) > width ?
+                                   "…/" + id.slice(id.lastIndexOf("/") + 1) : id
+                        }
+                    }
                 }
             }
-            InkAction {
-                id: updateButton
-                objectName: "updates"
-                anchors.right: newButton.left
-                anchors.rightMargin: header.spacing
-                width: Math.round(chat.em * 4.4)
-                height: chat.buttonHeight
-                visible: !!updates.version
-                available: !chat.busy && !chat.checking && !chat.changed
-                selected: updates.notice
-                text: updates.notice ? "Update\nv" + updates.info.latest : "Updates"
-                onActivated: {
-                    chat.confirmClear = false
-                    chat.disarmView()
-                    updates.editing = true
-                }
-            }
-            InkAction {
-                id: newButton
-                objectName: "newChat"
-                anchors.right: closeButton.left
-                anchors.rightMargin: chat.gap
-                width: Math.round(chat.em * 5)
-                height: chat.buttonHeight
-                available: !chat.busy && !chat.checking && !chat.staleDocument
-                selected: chat.confirmClear
-                text: chat.confirmClear ? "Clear?" : "New chat"
-                onActivated: {
-                    if (chat.confirmClear || (chat.history.available && !chat.changed))
-                        chat.newChat()
-                    else
-                        chat.confirmClear = true
-                }
-            }
-            KeyButton {
-                id: closeButton
-                objectName: "closeChat"
+            Row {
+                id: links
                 anchors.right: parent.right
-                width: Math.round(chat.em * 4.3)
-                height: chat.buttonHeight
-                text: "Close"
-                onClicked: chat.opened = false
+                FlatAction {
+                    objectName: "historyButton"
+                    visible: chat.historySupported && !chat.changed
+                    width: Math.round(chat.em * 4.25)
+                    available: chat.history.available && chat.actionsAvailable && !pageContext.selecting
+                    text: chat.history.error ? "Chats !" : "Chats"
+                    onActivated: chat.showHistory(false)
+                }
+                FlatAction {
+                    objectName: "menuButton"
+                    width: Math.round(chat.em * 4)
+                    available: !chat.preparing && !chat.checking && !chat.staleDocument && !chatPanel.resizing
+                               && !pageContext.selecting && !chat.history.pending && !updates.installing
+                    text: updates.notice ? "Menu\nUpdate" : "Menu"
+                    onActivated: chat.sheet = "menu"
+                }
+                KeyButton {
+                    objectName: "closeChat"
+                    width: Math.round(chat.em * 3.9)
+                    height: chat.navHeight
+                    border.width: 0
+                    text: "Close"
+                    onClicked: chat.opened = false
+                }
+            }
+        }
+
+        InkAction {
+            id: sharing
+            objectName: "sharingButton"
+            visible: chat.composing
+            x: chatPanel.spread ? chatPanel.inputX : header.x
+            y: chatPanel.spread ? chatPanel.margin : header.y + header.height + Math.round(chat.gap * 0.45)
+            width: chatPanel.columnWidth
+            height: Math.round(chat.em * 3.9)
+            border.width: 0
+            radius: Math.round(chat.em * 0.28)
+            color: pressed ? "#cccccc" : "#eeeeee"
+            customLabel: true
+            text: "Sharing"
+            available: chat.actionsAvailable && !pageContext.selecting
+            onActivated: chat.sheet = "sharing"
+            readonly property int inset: Math.round(chat.em * 0.48)
+            readonly property int line: Math.round(chat.em * 1.1)
+            Text {
+                id: shareLink
+                anchors.right: parent.right
+                anchors.rightMargin: sharing.inset
+                y: indicator.y
+                height: sharing.line
+                verticalAlignment: Text.AlignVCenter
+                text: "Sharing  ›"
+                font.pixelSize: Math.round(chat.em * 0.88)
+                font.weight: Font.DemiBold
             }
             Item {
                 id: indicator
                 objectName: "contextIndicator"
                 readonly property string text: pageContext.label
-                readonly property int size: Math.round(chat.em * 0.8)
-                anchors.bottom: parent.bottom
-                anchors.left: circleButton.right
-                anchors.leftMargin: chat.gap
-                anchors.right: viewButton.left
-                anchors.rightMargin: chat.gap
-                height: chat.buttonHeight
+                readonly property int size: Math.round(chat.em * 0.86)
+                x: sharing.inset
+                y: Math.round((sharing.height - 3 * sharing.line) / 2)
+                width: shareLink.x - x - chat.gap
+                height: sharing.line
                 Text {
                     id: pageName
                     anchors.left: parent.left
                     anchors.right: pageNumber.left
                     anchors.rightMargin: chat.gap
-                    height: pageLocation.visible ? parent.height / 2 : parent.height
+                    height: parent.height
                     verticalAlignment: Text.AlignVCenter
-                    text: pageContext.titleText.replace(/\s+/g, " ") ||
-                          (pageNumber.text || pageLocation.text ? "" : indicator.text)
+                    text: pageContext.titleText.replace(/\s+/g, " ") || (pageNumber.text ? "" : indicator.text)
                     textFormat: Text.PlainText
                     font.pixelSize: indicator.size
+                    font.weight: Font.DemiBold
                     elide: Text.ElideMiddle
                 }
                 Text {
@@ -1752,259 +1917,257 @@ Item {
                     font.pixelSize: indicator.size
                     font.weight: Font.DemiBold
                 }
-                Text {
-                    id: pageLocation
-                    visible: !!text
-                    width: parent.width
-                    anchors.bottom: parent.bottom
-                    height: parent.height / 2
-                    verticalAlignment: Text.AlignVCenter
-                    text: pageContext.viewportText
-                    font.pixelSize: indicator.size
-                    fontSizeMode: Text.HorizontalFit
-                    minimumPixelSize: Math.round(indicator.size * 0.75)
-                    elide: Text.ElideRight
-                    color: "#555555"
-                }
-            }
-            InkAction {
-                id: circleButton
-                objectName: "circle"
-                anchors.bottom: parent.bottom
-                anchors.left: parent.left
-                width: Math.round(chat.em * 4.5)
-                height: chat.buttonHeight
-                text: pageContext.selecting ? "Cancel" : pageContext.hasSelection ? "Redraw" : "Circle"
-                selected: pageContext.selecting
-                available: chat.actionsAvailable
-                onActivated: chat.circle()
-            }
-            InkAction {
-                objectName: "clearSelection"
-                anchors.fill: viewButton
-                text: "Clear selection"
-                visible: chat.needsSelection
-                available: chat.actionsAvailable && !pageContext.selecting
-                onActivated: chat.clearSelection()
-            }
-            InkAction {
-                id: viewButton
-                objectName: "attachView"
-                visible: !chat.needsSelection
-                anchors.bottom: parent.bottom
-                anchors.right: parent.right
-                width: Math.round(chat.em * 7)
-                height: chat.buttonHeight
-                text: chat.attachView ? "Remove view" :
-                      pageContext.rendererSupported ? "Attach view" : "View\nunavailable"
-                selected: chat.attachView
-                available: !chat.busy && !chat.changed && !chat.needsSelection && !pageContext.selecting
-                           && (pageContext.canCapture || chat.attachView)
-                onActivated: chat.attachView = !chat.attachView
-            }
-        }
-        Rectangle {
-            id: divider
-            visible: chat.composing
-            x: chatPanel.margin
-            y: chatPanel.spread ? chatPanel.controlsBottom : header.y + header.height + chatPanel.rowGap
-            width: chatPanel.spread ? chatPanel.innerWidth : chatPanel.columnWidth
-            height: Math.max(1, Math.round(chat.em * 0.05))
-            color: "#888888"
-        }
-        Item {
-            id: providerRow
-            visible: chat.composing
-            x: chatPanel.spread ? chatPanel.inputX : chatPanel.margin
-            y: chatPanel.spread ? chatPanel.margin : header.y + header.height + divider.height + 2 * chatPanel.rowGap
-            width: chatPanel.columnWidth
-            height: usageButton.height + (usageUrl.visible ? chat.gap + usageUrl.height : 0)
-            FontMetrics {
-                id: modelMetrics
-                font.pixelSize: providerLabel.minimumPixelSize
-                font.weight: Font.DemiBold
-            }
-            InkAction {
-                anchors.fill: providerLabel
-                visible: modelButton.visible
-                available: modelButton.available
-                color: pressed ? "#eeeeee" : "white"
-                border.width: 0
-                onActivated: modelButton.activated()
             }
             Text {
-                id: providerLabel
-                objectName: "providerStatus"
-                readonly property string modelLabel: {
-                    const prefix = "OpenRouter · "
-                    const id = chat.openRouterModel
-                    if (id.includes("/") && modelMetrics.advanceWidth(prefix + id) > width)
-                        return prefix + "…/" + id.slice(id.lastIndexOf("/") + 1)
-                    return prefix + id
-                }
-                width: parent.width - (usageButton.visible ? usageButton.width + chat.gap : 0)
-                       - (modelButton.visible ? modelButton.width + chat.gap : 0)
-                       - (historyButton.visible ? historyButton.width + chat.gap : 0)
-                height: usageButton.height
+                id: historyLabel
+                objectName: "historyStatusLabel"
+                x: sharing.inset
+                y: indicator.y + sharing.line
+                height: sharing.line
                 verticalAlignment: Text.AlignVCenter
-                font.pixelSize: Math.round(chat.em * 0.92)
-                font.weight: Font.DemiBold
+                text: !chat.history.available ? "History unavailable" : chat.history.error ? "History ! · in memory" :
+                      chat.history.pending && !chat.history.revision ? "Loading history…" :
+                      chat.history.remember ? "History on (unencrypted)" : "History off"
+                font.pixelSize: Math.round(chat.em * 0.82)
+            }
+            Text {
+                id: webSummary
+                objectName: "webSummary"
+                x: historyLabel.x + historyLabel.width + chat.em * 1.2
+                y: historyLabel.y
+                width: Math.max(0, parent.width - x - sharing.inset)
+                height: sharing.line
+                verticalAlignment: Text.AlignVCenter
+                text: !chat.web.available ? "Web unavailable" : chat.web.allowed ? "Web: On" : "Web: Off"
+                font.pixelSize: historyLabel.font.pixelSize
                 fontSizeMode: Text.HorizontalFit
                 minimumPixelSize: Math.round(chat.em * 0.7)
-                elide: Text.ElideRight
-                textFormat: Text.PlainText
-                text: chat.changed ? "Previous chat: " + chat.assistant :
-                      chat.checking && !chat.preparing ? "Checking InkBot…" :
-                      chat.bridgeState === "offline" || !chat.provider ? "InkBot bridge unavailable" :
-                      chat.openRouterModel ? modelLabel : chat.providers[chat.provider].status
-            }
-            InkAction {
-                id: modelButton
-                objectName: "modelButton"
-                visible: !!chat.openRouterModel
-                anchors.right: historyButton.visible ? historyButton.left : parent.right
-                anchors.rightMargin: historyButton.visible ? chat.gap : 0
-                width: Math.round(chat.em * 4.3)
-                height: usageButton.height
-                text: "Model"
-                available: chat.actionsAvailable && !pageContext.selecting
-                onActivated: {
-                    chat.confirmClear = false
-                    chat.showModel = true
-                }
-            }
-            InkAction {
-                id: historyButton
-                objectName: "historyButton"
-                visible: chat.historySupported && !chat.changed
-                anchors.right: usageButton.visible ? usageButton.left : parent.right
-                anchors.rightMargin: usageButton.visible ? chat.gap : 0
-                width: Math.round(chat.em * (usageButton.visible ? 6 : 6.8))
-                height: usageButton.height
-                available: chat.history.available && !chat.busy && !chat.checking
-                selected: !!chat.history.error
-                text: !chat.history.available ? "Not saved" : chat.history.pending ? "History…" :
-                      chat.history.error ? "History !" : chat.history.remember ? "History: On" : "History: Off"
-                onActivated: chat.showHistory(false)
-            }
-            KeyButton {
-                id: usageButton
-                objectName: "manageUsage"
-                visible: chat.provider === "chatgpt" && !chat.changed
-                anchors.right: parent.right
-                width: Math.round(chat.em * (historyButton.visible ? 6.8 : 7.5))
-                height: Math.round(chat.em * 1.8)
-                text: "Manage usage"
-                selected: chat.showUsage
-                onClicked: chat.showUsage = !chat.showUsage
-            }
-            Text {
-                id: usageUrl
-                objectName: "usageUrl"
-                anchors.top: usageButton.bottom
-                anchors.topMargin: chat.gap
-                width: parent.width
-                visible: usageButton.visible && chat.showUsage
-                text: "https://chatgpt.com/settings/usage"
-                textFormat: Text.PlainText
-                font.pixelSize: Math.round(chat.em * 0.9)
-                fontSizeMode: Text.HorizontalFit
-                horizontalAlignment: Text.AlignHCenter
-            }
-        }
-        Item {
-            id: accessBar
-            visible: chat.composing
-            x: providerRow.x
-            y: providerRow.y + providerRow.height + chatPanel.rowGap
-            width: providerRow.width
-            height: chat.buttonHeight
-            InkAction {
-                id: accessButton
-                objectName: "documentAccess"
-                visible: chat.documentsAvailable && !pageContext.selecting
-                text: chat.needsSelection ? "Selection access" : "Document access"
-                width: Math.round(chat.em * 8.8)
-                height: parent.height
-                available: chat.actionsAvailable
-                selected: access.expanded
-                onActivated: {
-                    chat.actionNote = ""
-                    access.editing = true
-                }
-            }
-            InkAction {
-                id: quickButton
-                objectName: "quickActions"
-                text: "Quick actions"
-                visible: !pageContext.selecting
-                anchors.right: parent.right
-                width: Math.round(chat.em * 7.1)
-                height: parent.height
-                available: chat.actionsAvailable && chat.selectionReady
-                onActivated: {
-                    chat.confirmClear = false
-                    chat.actionNote = ""
-                    access.choosing = true
+                Text {
+                    anchors.right: parent.left
+                    anchors.rightMargin: chat.em * 0.45
+                    anchors.verticalCenter: parent.verticalCenter
+                    font.pixelSize: parent.font.pixelSize
+                    text: "·"
                 }
             }
             Text {
                 objectName: "documentAccessSummary"
-                anchors.left: accessButton.visible ? accessButton.right : parent.left
-                anchors.leftMargin: accessButton.visible ? chat.gap : 0
-                anchors.right: quickButton.visible ? quickButton.left : parent.right
-                anchors.rightMargin: quickButton.visible ? chat.gap : 0
-                height: parent.height
-                text: pageContext.selecting ? (chat.bottomDocked ? "Circle above. " : "Circle on the left. ") +
-                      "The whole bounding box will be selected, including the corners." :
-                      chat.documentsAvailable ? access.summary : "Start with a prompt for text or ink."
-                textFormat: Text.PlainText
+                x: sharing.inset
+                y: historyLabel.y + sharing.line
+                width: parent.width - 2 * x
+                height: sharing.line
                 verticalAlignment: Text.AlignVCenter
-                wrapMode: Text.WordWrap
-                font.pixelSize: Math.round(chat.em * 0.8)
-                font.weight: access.expanded || pageContext.selecting ? Font.DemiBold : Font.Normal
-                fontSizeMode: Text.Fit
-                minimumPixelSize: Math.round(chat.em * 0.6)
+                font.pixelSize: historyLabel.font.pixelSize
+                fontSizeMode: Text.HorizontalFit
+                minimumPixelSize: Math.round(chat.em * 0.7)
+                text: !chat.documentsAvailable ? "Saved tools unavailable" :
+                      chat.needsSelection ? (!pageContext.hasSelection ? "Circle again or clear in Tools" :
+                          access.selectionImages ? "Box only  ·  Crop allowed once  ·  No library" : "Box only  ·  Text only  ·  No library") :
+                      access.persistent && !access.textEnabled && !access.blocked ? "Saved text off  ·  Library and images paused" :
+                      !access.useText || (!access.hasDocument && !access.library) ? access.summary :
+                      "Saved text on  ·  Library " + (!access.library ? "off" : access.persistent ? "on" : "once") +
+                      "  ·  Images " + (!access.images ? "off" : access.persistent ? "on" : "once")
             }
         }
+        Text {
+            id: disclosure
+            objectName: "webDisclosure"
+            visible: chat.composing && !!text
+            x: header.x
+            y: (chatPanel.spread ? header.y + header.height : sharing.y + sharing.height) + chat.gap
+            width: header.width
+            text: chat.disclosure
+            textFormat: Text.PlainText
+            color: "#404040"
+            wrapMode: Text.WordWrap
+            font.pixelSize: Math.round(chat.em * 0.77)
+        }
+        Rectangle {
+            id: divider
+            visible: disclosure.visible
+            x: chatPanel.margin
+            y: Math.max(sharing.y + sharing.height, disclosure.y + disclosure.height) + chat.gap
+            width: chatPanel.spread ? chatPanel.innerWidth : chatPanel.columnWidth
+            height: Math.max(1, Math.round(chat.em * 0.05))
+            color: "#aaaaaa"
+        }
+        // Hiding a page for a sheet must not resize or clamp a detached reader.
+        readonly property real controlsBottom: disclosure.text ? divider.y + divider.height + chat.gap :
+                                              sharing.y + sharing.height + chat.gap
+        // Only this sheet or the composer is interactive, never both. List
+        // entries retain the same grip, session, page and press-time guards.
         Item {
-            id: webRow
-            visible: chat.composing && chat.web.available
-            x: providerRow.x
-            y: accessBar.y + accessBar.height + chatPanel.rowGap
-            width: providerRow.width
-            height: chat.buttonHeight
-            InkAction {
-                id: webButton
-                objectName: "webButton"
-                width: Math.round(chat.em * 5.4)
-                height: parent.height
-                available: chat.actionsAvailable && !pageContext.selecting
-                selected: chat.web.allowed
-                text: chat.web.allowed ? "Web: On" : "Web: Off"
-                onActivated: {
-                    chat.confirmClear = false
-                    chat.web.editing = true
+            id: options
+            visible: !!chat.sheet
+            anchors.fill: parent
+            anchors.margins: chatPanel.margin
+            readonly property int em: chatPanel.menuEm
+            Text {
+                objectName: "sheetTitle"
+                height: back.height
+                verticalAlignment: Text.AlignVCenter
+                text: chat.sheet === "menu" ? "Menu" : chat.sheet === "tools" ? "Tools" : "Sharing"
+                font.pixelSize: Math.round(options.em * 1.23)
+                font.weight: Font.DemiBold
+            }
+            FlatAction {
+                id: back
+                objectName: "sheetBack"
+                width: options.em * 4.5
+                height: Math.round(options.em * 2.4)
+                anchors.right: parent.right
+                text: "Back"
+                available: true
+                onActivated: chat.leaveSheet()
+            }
+            Column {
+                width: parent.width
+                y: back.height + chat.gap
+                SheetAction {
+                    objectName: "newChat"
+                    sourceSheet: "menu"
+                    available: !chat.busy && !chat.checking && !chat.staleDocument
+                    text: chat.confirmClear ? "Clear this panel?" : "New chat"
+                    detail: chat.confirmClear ? "Tap again to clear this conversation and unsent drafts." :
+                            chat.historyThreads && chat.history.remember ? "Keep saved conversations in Chats" :
+                            "Start with an empty conversation"
+                    onActivated: {
+                        if (chat.confirmClear || (chat.history.available && !chat.changed)) {
+                            chat.leaveSheet()
+                            chat.newChat()
+                        } else {
+                            chat.confirmClear = true
+                        }
+                    }
+                }
+                SheetAction {
+                    objectName: "dockToggle"
+                    sourceSheet: "menu"
+                    available: !chat.preparing && !chat.checking && !chat.changed && !chatPanel.resizing
+                               && !pageContext.selecting && !chat.history.pending && !updates.installing
+                    text: chat.bottomDocked ? "Side" : "Bottom"
+                    detail: chat.bottomDocked ? "Move chat to the right side" : "Move chat below the page"
+                    onActivated: {
+                        chat.leaveSheet()
+                        chat.actionNote = ""
+                        chat.bottomDocked = !chat.bottomDocked
+                        placement.remember()
+                    }
+                }
+                SheetAction {
+                    objectName: "updates"
+                    sourceSheet: "menu"
+                    offered: !!updates.version
+                    available: chat.actionsAvailable
+                    selected: updates.notice
+                    text: updates.notice ? "Update to v" + updates.info.latest : "Updates"
+                    detail: updates.notice ? "Review the release before installing" : "Installed: InkBot " + updates.version
+                    onActivated: {
+                        chat.leaveSheet()
+                        chat.disarmView()
+                        updates.editing = true
+                    }
+                }
+                SheetAction {
+                    objectName: "manageUsage"
+                    sourceSheet: "menu"
+                    offered: chat.provider === "chatgpt" && !chat.changed
+                    available: true
+                    text: "Manage usage"
+                    detailName: "usageUrl"
+                    detail: chat.showUsage ? "https://chatgpt.com/settings/usage" : ""
+                    onActivated: chat.showUsage = !chat.showUsage
+                }
+                SheetAction {
+                    objectName: "circle"
+                    sourceSheet: "tools"
+                    text: pageContext.hasSelection ? "Redraw selection" : "Circle"
+                    detail: "Ask about a box on the saved page"
+                    available: chat.actionsAvailable
+                    onActivated: { chat.leaveSheet(); chat.circle() }
+                }
+                SheetAction {
+                    objectName: "clearSelection"
+                    sourceSheet: "tools"
+                    offered: chat.needsSelection
+                    text: "Clear selection"
+                    detail: "Return to normal document settings"
+                    available: chat.actionsAvailable && !pageContext.selecting
+                    onActivated: { chat.leaveSheet(); chat.clearSelection() }
+                }
+                SheetAction {
+                    objectName: "attachView"
+                    sourceSheet: "tools"
+                    offered: !chat.needsSelection
+                    text: chat.attachView ? "Remove view" : pageContext.rendererSupported ? "Attach view" : "View unavailable"
+                    detail: chat.attachView ? "Leave the exposed view out of this message" :
+                            !pageContext.canCapture ? "Not available for this page or layout" :
+                            pageContext.allowQtGrab ? "Send the exposed view once, without preview" :
+                            "Review the exposed view before sending once"
+                    selected: chat.attachView
+                    available: chat.actionsAvailable && !chat.needsSelection && !pageContext.selecting
+                               && (pageContext.canCapture || chat.attachView)
+                    onActivated: { chat.leaveSheet(); chat.attachView = !chat.attachView }
+                }
+                // A negotiated contextReview belongs here, separate from Attach view.
+                SheetAction {
+                    objectName: "quickActions"
+                    sourceSheet: "tools"
+                    text: "Quick actions"
+                    detail: "Summarize, translate, explain or proofread"
+                    available: chat.actionsAvailable && chat.selectionReady
+                    onActivated: {
+                        chat.leaveSheet()
+                        chat.actionNote = ""
+                        access.choosing = true
+                    }
+                }
+                SheetAction {
+                    objectName: "documentAccess"
+                    sourceSheet: "sharing"
+                    offered: chat.documentsAvailable
+                    text: chat.needsSelection ? "Selection access" : "Document access"
+                    detail: access.summary
+                    selected: access.expanded
+                    available: chat.actionsAvailable
+                    onActivated: {
+                        chat.leaveSheet()
+                        chat.actionNote = ""
+                        access.editing = true
+                    }
+                }
+                SheetAction {
+                    objectName: "webButton"
+                    sourceSheet: "sharing"
+                    offered: chat.web.available
+                    text: chat.web.allowed ? "Web: On" : "Web: Off"
+                    detail: chat.web.unconfirmed ? "Could not save. Tap to review." : "AI searches via DuckDuckGo"
+                    selected: chat.web.allowed
+                    available: chat.actionsAvailable
+                    onActivated: { chat.leaveSheet(); chat.web.editing = true }
+                }
+                SheetAction {
+                    objectName: "historySettingsLink"
+                    sourceSheet: "sharing"
+                    offered: chat.history.available
+                    text: "Chat history"
+                    detail: historyLabel.text
+                    available: chat.actionsAvailable
+                    onActivated: { chat.leaveSheet(); chat.showHistory(false, true) }
+                }
+                Text {
+                    visible: chat.sheet === "sharing"
+                    width: parent.width
+                    topPadding: chat.gap
+                    text: "Questions include title, page and position when available.\n" + pageContext.label
+                    textFormat: Text.PlainText
+                    font.pixelSize: Math.round(options.em * 0.82)
+                    wrapMode: Text.Wrap
+                    elide: Text.ElideRight
+                    maximumLineCount: 4
                 }
             }
-            Text {
-                objectName: "webDisclosure"
-                anchors.left: webButton.right
-                anchors.leftMargin: chat.gap
-                anchors.right: parent.right
-                height: parent.height
-                text: chat.web.unconfirmed ? chat.web.warning : chat.web.allowed ? chat.web.disclosure :
-                      "No DuckDuckGo searches. Tap Web to change this setting."
-                textFormat: Text.PlainText
-                verticalAlignment: Text.AlignVCenter
-                wrapMode: Text.WordWrap
-                font.pixelSize: Math.round(chat.em * 0.82)
-                fontSizeMode: Text.Fit
-                minimumPixelSize: Math.round(chat.em * 0.63)
-            }
         }
-        readonly property real controlsBottom: Math.max(header.y + header.height + rowGap,
-            webRow.y + (webRow.visible ? webRow.height + rowGap : 0))
         // Keep separate columns in typing and handwriting modes. Read uses
         // the freed space for the answer rather than leaving a blank editor.
         readonly property bool separateEditor: split && chat.mode !== "read"
@@ -2056,15 +2219,8 @@ Item {
                   chat.needsSelection ? "Only the outlined area of the saved page is available for this question." :
                   chat.documentsAvailable && access.persistent && !access.hasDocument ?
                       "Saved tools are paused. Open a saved document to use them." :
-                  chat.documentsAvailable && access.persistent && access.expanded ?
-                      "The AI can request " + (access.library ? "text from other saved files" : "this file’s text") +
-                      (access.images ? " and images of one page per question without preview" : "") +
-                      ". Change Document access before sending." :
-                  chat.documentsAvailable ?
-                      "Choose Document access to control saved text, library search and scanned or handwritten pages." :
-                      "The title, page and position are sent when available. " +
-                      (pageContext.rendererSupported ? "Attach view includes a picture of the exposed page for one message." :
-                                                       "Page images are unavailable here. Use Ink to share a sketch.")
+                  chat.documentsAvailable ? "Choose Tools for Circle or Quick actions, or Sharing to review access." :
+                      "Title, page and position are included when available. Find Quick actions in Tools."
         }
         // Some tablet renderers can leave offscreen replies visible through
         // the gaps around the composer. Mask only the lane below the transcript.
@@ -2082,19 +2238,19 @@ Item {
             readonly property bool footer: chatPanel.panoramic || chatPanel.spread
             x: chatPanel.panoramic ? chatPanel.centerX : chatPanel.spread ? chatPanel.margin : chatPanel.inputX
             width: chatPanel.panoramic ? chatPanel.centerWidth : chatPanel.inputWidth
-            height: Math.max(status.visible ? status.height : 0, swap.visible ? swap.height : 0)
-            y: footer ? chatPanel.height - chatPanel.margin - height : actions.y - (height ? height + chat.gap : 0)
+            readonly property bool hasSwap: !!chat.otherDraft && !chat.changed
+            height: Math.max(status.text ? status.height : 0, hasSwap ? swap.height : 0)
+            y: footer ? chatPanel.height - chatPanel.margin - height : editorArea.y - (height ? height + chat.gap : 0)
             Text {
                 id: status
                 objectName: "chatError"
                 anchors.verticalCenter: parent.verticalCenter
-                width: parent.width - (swap.visible ? swap.width + chat.gap : 0)
+                width: parent.width - (feedback.hasSwap ? swap.width + chat.gap : 0)
                 font.pixelSize: Math.round(chat.em * 0.84)
                 font.weight: Font.DemiBold
                 wrapMode: Text.Wrap
-                // In a short landscape with the usage URL and ink pad open,
-                // keep errors below the grants, never over the Web control.
-                readonly property real availableHeight: actions.y - (chatPanel.split ? chatPanel.margin : transcript.y) - chat.gap
+                // Keep errors below the disclosure, never over the editor.
+                readonly property real availableHeight: editorArea.y - (chatPanel.split ? chatPanel.margin : transcript.y) - chat.gap
                 maximumLineCount: feedback.footer ? 3 : Math.max(1, Math.min(3, Math.floor(availableHeight / (1.15 * font.pixelSize))))
                 elide: Text.ElideRight
                 visible: text.length > 0
@@ -2112,12 +2268,11 @@ Item {
                           (chat.attachView ? "Review your draft and attachment" : "Review your draft") +
                           " before sending to " + chat.assistant + "." :
                       chat.actionNote ? chat.actionNote :
-                      chat.errorText ? chat.errorText + (chat.attachView ? "\nRetry captures the current view once." : "") :
-                      chat.needsSelection && !pageContext.selecting ?
-                          (!pageContext.hasSelection ? "Circle again or clear the selection to use normal access." :
-                           access.selectionImages ? "Box only · one saved image allowed, without preview." :
-                           "Box only · for scans or ink, allow a crop in Selection access.") :
-                      chat.history.error ? "History unavailable. Chat stays in memory. Tap History for options." :
+                      chat.errorText ? chat.errorText + (chat.attachView ? "\nRetry captures the current view once." : "") +
+                          (chat.showUsage && chat.errorText === "ChatGPT usage limit reached." ? " See Menu › Manage usage." : "") :
+                      chat.needsSelection && !pageContext.selecting && !pageContext.hasSelection ?
+                          "Circle again or clear the selection in Tools." :
+                      chat.history.error ? "History unavailable. Chat stays in memory. Tap Chats for options." :
                       ink.full ? "Ink pad full. Undo a stroke or send what’s here." :
                       chat.layoutError ? chat.layoutError :
                       chat.otherDraft ? "Another draft saved." : ""
@@ -2126,7 +2281,7 @@ Item {
                 id: swap
                 objectName: "swapDraft"
                 anchors.right: parent.right
-                visible: !!chat.otherDraft && !chat.changed
+                visible: feedback.hasSwap
                 available: !chat.busy && !chat.checking
                 width: Math.round(chat.em * 7.5)
                 height: chat.buttonHeight
@@ -2138,35 +2293,37 @@ Item {
             id: actions
             visible: chat.composing
             x: chatPanel.inputX
-            y: editorArea.y - height - (editorArea.height ? chat.gap : 0)
-            height: chat.buttonHeight
-            spacing: Math.round(chat.gap * 0.6)
-            readonly property real unit: (chatPanel.inputWidth - spacing * 3) / 4
+            y: chatPanel.height - chatPanel.margin - height
+            height: chat.navHeight
+            spacing: Math.round(chat.gap * 0.5)
+            readonly property real unit: (chatPanel.inputWidth - spacing * 4) / 5
             InkAction {
-                objectName: "typeMode"
-                available: true
+                objectName: "toolsButton"
                 width: actions.unit
                 height: actions.height
+                text: pageContext.selecting ? "Cancel" : chat.needsSelection || chat.attachView ? "Tools +" : "Tools"
+                available: chat.actionsAvailable
+                onActivated: {
+                    if (pageContext.selecting) chat.circle()
+                    else chat.sheet = "tools"
+                }
+            }
+            ModeAction {
+                objectName: "typeMode"
                 text: chat.hasText && chat.mode !== "type" ? "Type +" : "Type"
-                selected: chat.mode === "type"
+                current: chat.mode === "type"
                 onActivated: { chat.mode = "type"; chat.forceActiveFocus() }
             }
-            InkAction {
+            ModeAction {
                 objectName: "inkMode"
-                available: true
-                width: actions.unit
-                height: actions.height
                 text: chat.hasInk && chat.mode !== "ink" ? "Ink +" : "Ink"
-                selected: chat.mode === "ink"
+                current: chat.mode === "ink"
                 onActivated: chat.mode = "ink"
             }
-            InkAction {
+            ModeAction {
                 objectName: "readMode"
-                available: true
-                width: actions.unit
-                height: actions.height
                 text: "Read"
-                selected: chat.mode === "read"
+                current: chat.mode === "read"
                 onActivated: chat.mode = "read"
             }
             Item {
@@ -2180,7 +2337,7 @@ Item {
                     visible: !chat.request
                     text: chat.cancelRequest ? "Stopping" : chat.preparing ? "Sending" :
                           chat.errorText && !chat.changed && !chat.otherDraft ? "Retry" :
-                          chat.attachView && !pageContext.allowQtGrab ? "Review" : "Send"
+                          chat.viewReview ? "Review" : "Send"
                     available: chat.sendAvailable
                     selected: true
                     onActivated: chat.send()
@@ -2198,11 +2355,12 @@ Item {
         }
         Item {
             id: editorArea
+            objectName: "editorArea"
             visible: chat.composing
             x: chatPanel.inputX
-            y: parent.height - chatPanel.margin - height
+            y: actions.y - height - (height ? chat.gap : 0)
             width: chatPanel.inputWidth
-            height: chat.mode === "type" ? keyboard.height : chat.mode === "ink" ? ink.height + chat.buttonHeight + chat.gap : 0
+            height: chat.mode === "type" ? keyboard.height : chat.mode === "ink" ? inkSlot.height + chat.buttonHeight + chat.gap : 0
             enabled: chat.canEdit
             TextKeyboard {
                 id: keyboard
@@ -2217,12 +2375,27 @@ Item {
                 anchors.fill: parent
                 Text {
                     height: chat.buttonHeight
+                    width: expand.x - chat.gap
                     verticalAlignment: Text.AlignVCenter
                     font.pixelSize: Math.round(chat.em * 0.88)
+                    fontSizeMode: Text.HorizontalFit
+                    minimumPixelSize: Math.round(chat.em * 0.7)
                     text: chat.hasText ? "Text included" : "Pen or touch"
                     color: "#444444"
                 }
                 InkAction {
+                    id: expand
+                    objectName: "fullInk"
+                    anchors.right: undoButton.left
+                    anchors.rightMargin: chat.gap
+                    width: Math.round(chat.em * 6.5)
+                    height: chat.buttonHeight
+                    text: chat.height > chat.width ? "Expand\nTurn tablet left" : "Expand"
+                    available: chat.actionsAvailable && !pageContext.selecting
+                    onActivated: inkSheet.open()
+                }
+                InkAction {
+                    id: undoButton
                     objectName: "undoInk"
                     anchors.right: clearButton.left
                     anchors.rightMargin: chat.gap
@@ -2242,15 +2415,181 @@ Item {
                     available: chat.hasInk
                     onActivated: ink.clear()
                 }
+                Item {
+                    id: inkSlot
+                    anchors.bottom: parent.bottom
+                    anchors.horizontalCenter: parent.horizontalCenter
+                    readonly property int maxPadHeight: chatPanel.height - 2 * (chatPanel.margin + chat.gap) - chat.buttonHeight - actions.height
+                    width: Math.min(parent.width, chat.em * 24, chatPanel.panoramic ? Math.max(0, maxPadHeight * 2) : parent.width)
+                    height: width / 2
+                }
+                // One editor, including its limits, stroke array and Undo stack.
                 InkPad {
                     id: ink
                     objectName: "inkSurface"
-                    anchors.bottom: parent.bottom
-                    anchors.horizontalCenter: parent.horizontalCenter
-                    readonly property int maxPadHeight: chatPanel.height - 2 * (chatPanel.margin + chat.buttonHeight + chat.gap)
-                    width: Math.min(parent.width, chat.em * 24, chatPanel.panoramic ? Math.max(0, maxPadHeight * 2) : parent.width)
+                    parent: inkSheet.visible ? largeSlot : inkSlot
+                    width: parent.width
                     onPointCountChanged: if (!chat.busy && !chat.changed) chat.errorText = ""
                 }
+            }
+        }
+    }
+
+    Rectangle {
+        id: inkSheet
+        objectName: "inkSheet"
+        anchors.fill: parent
+        color: "white"
+        visible: false
+        property string openingScope: ""
+        property string clearScope: ""
+        readonly property bool eligible: chat.opened && chat.composing && chat.canEdit && chat.mode === "ink"
+        onEligibleChanged: if (!eligible) visible = false
+
+        function open() {
+            if (!eligible || !chat.verifyDocument()) return
+            chat.confirmClear = false
+            openingScope = JSON.stringify(chat.permissions())
+            visible = true
+        }
+        function back() {
+            if (clearScope) {
+                clearScope = ""
+                return
+            }
+            if (!chat.verifyDocument()) return
+            // Never carry a one-question permission across a silent page
+            // change while the user could not see the notebook.
+            if ((chat.attachView || chat.needsSelection || (access.expanded && !access.persistent))
+                    && openingScope !== JSON.stringify(chat.permissions())) {
+                chat.disarmView()
+                chat.actionNote = "Page or access changed. Check attachments before sending."
+            }
+            visible = false
+        }
+        function interrupt() {
+            ++chat.draftRevision
+            clearScope = ""
+            ink.interrupt()
+        }
+        onVisibleChanged: {
+            interrupt()
+            if (!visible) openingScope = ""
+        }
+        onWidthChanged: if (visible) interrupt()
+        onHeightChanged: if (visible) interrupt()
+
+        MouseArea {
+            anchors.fill: parent
+            acceptedButtons: Qt.AllButtons
+            preventStealing: true
+            onWheel: function(wheel) { wheel.accepted = true }
+        }
+        MultiPointTouchArea { anchors.fill: parent; mouseEnabled: false }
+        TapHandler {
+            acceptedDevices: PointerDevice.Stylus
+            gesturePolicy: TapHandler.ReleaseWithinBounds
+            grabPermissions: PointerHandler.TakeOverForbidden
+        }
+
+        // Align the 2:1 page with the long edge in either orientation. Never
+        // stretch, rotate or resample the actual 1440×720 draft coordinates.
+        Item {
+            id: inkPage
+            anchors.centerIn: parent
+            rotation: chat.height > chat.width ? 90 : 0
+            width: Math.max(chat.width, chat.height)
+            height: Math.min(chat.width, chat.height)
+            readonly property int unit: Math.max(10, Math.floor(Math.min(width / 34, height / 24)))
+            readonly property int gap: Math.round(unit / 2)
+            readonly property int key: Math.round(unit * 2.35)
+            readonly property int keyWidth: Math.round(unit * 5.8)
+            Item {
+                width: largeSlot.width
+                height: inkPage.key
+                x: largeSlot.x
+                y: largeSlot.y - height - inkPage.gap
+                Column {
+                    anchors.verticalCenter: parent.verticalCenter
+                    width: parent.width - 3 * (inkPage.keyWidth + inkPage.gap)
+                    Text {
+                        width: parent.width
+                        font.pixelSize: inkPage.unit
+                        fontSizeMode: Text.HorizontalFit
+                        font.weight: Font.DemiBold
+                        text: inkSheet.clearScope ? "Clear all draft ink?" : ink.full ? "Pad full · Undo a stroke" : "Ink draft"
+                    }
+                    Text {
+                        width: parent.width
+                        color: "#444444"
+                        font.pixelSize: Math.round(inkPage.unit * 0.76)
+                        fontSizeMode: Text.HorizontalFit
+                        text: inkSheet.clearScope ? "This can’t be undone." : "Done returns without sending."
+                    }
+                }
+                // Fixed slots don't move while Qt polishes the new geometry.
+                // Cancel occupies the old Clear target: a double tap is safe.
+                component SheetKey: InkAction {
+                    required property int slot
+                    width: inkPage.keyWidth
+                    height: inkPage.key
+                    anchors.right: parent.right
+                    anchors.rightMargin: slot * (width + inkPage.gap)
+                }
+                SheetKey {
+                    objectName: "undoFullInk"
+                    slot: 2
+                    visible: !inkSheet.clearScope
+                    text: "Undo"
+                    available: chat.hasInk
+                    onActivated: if (chat.verifyDocument()) ink.undo()
+                }
+                SheetKey {
+                    objectName: "clearFullInk"
+                    slot: 1
+                    visible: !inkSheet.clearScope
+                    text: "Clear"
+                    available: chat.hasInk
+                    onActivated: if (chat.verifyDocument()) inkSheet.clearScope = chat.inputScope()
+                }
+                SheetKey {
+                    objectName: "doneInk"
+                    slot: 0
+                    visible: !inkSheet.clearScope
+                    text: "Done"
+                    selected: true
+                    available: true
+                    onActivated: inkSheet.back()
+                }
+                SheetKey {
+                    objectName: "cancelClearInk"
+                    slot: 1
+                    visible: !!inkSheet.clearScope
+                    text: "Cancel"
+                    available: true
+                    selected: true
+                    onActivated: inkSheet.back()
+                }
+                SheetKey {
+                    objectName: "confirmClearInk"
+                    slot: 0
+                    visible: !!inkSheet.clearScope
+                    text: "Clear ink"
+                    available: chat.hasInk
+                    onActivated: {
+                        if (chat.verifyDocument() && inkSheet.clearScope === chat.inputScope()) ink.clear()
+                        inkSheet.clearScope = ""
+                    }
+                }
+            }
+            Item {
+                id: largeSlot
+                enabled: !inkSheet.clearScope
+                width: Math.max(0, 2 * Math.floor(Math.min(inkPage.width / 2 - inkPage.gap,
+                                                         inkPage.height - inkPage.key - 3 * inkPage.gap)))
+                height: width / 2
+                x: Math.round((inkPage.width - width) / 2)
+                y: Math.round((inkPage.height - height + inkPage.key + inkPage.gap) / 2)
             }
         }
     }

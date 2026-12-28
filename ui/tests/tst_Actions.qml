@@ -100,6 +100,7 @@ Item {
         }
         function tap(name) {
             const item = control(name)
+            if (item.sourceSheet && !chat.sheet) tap(item.sourceSheet + "Button")
             verify(item.visible && item.enabled, name)
             waitForRendering(chat, 30)
             const p = item.mapToItem(host, 0, 0)
@@ -349,7 +350,7 @@ Item {
             const ink = control("inkSurface")
             mousePress(ink, 45, 30)
             keyClick(Qt.Key_Return, Qt.ControlModifier)
-            verify(!control("quickActions").enabled && !control("circle").enabled && !chat.canSend)
+            verify(!control("toolsButton").enabled && !control("quickActions").enabled && !control("circle").enabled && !chat.canSend)
             mouseRelease(ink, 90, 30)
             const sketch = ink.snapshot()
             chat.draft = "Existing text"
@@ -374,7 +375,7 @@ Item {
             mouseClick(pad, 15, 15)
             tryVerify(() => !!findChild(chat, "sourcePage0"))
             const source = control("sourcePage0")
-            const buttons = ["attachView", "quickActions", "circle", "send", "typeMode"].map(control)
+            const buttons = ["toolsButton", "sharingButton", "menuButton", "providerButton", "send", "typeMode"].map(control)
             const colors = buttons.map(b => b.color)
             for (let i = 0; i < 3; ++i) {
                 mousePress(pad, 20, 30 + i)
@@ -396,7 +397,7 @@ Item {
         }
 
         function test_heldButton_data() {
-            return ["send", "quickActions", "circle", "attachView", "webButton"].map(tag => ({tag: tag}))
+            return ["send", "toolsButton", "sharingButton", "menuButton", "providerButton"].map(tag => ({tag: tag}))
         }
         function test_heldButton(row) {
             health({webSearch: true})
@@ -503,8 +504,11 @@ Item {
         function test_webOnly() {
             const opts = {documents: false, webSearch: true, streaming: true}
             health(opts)
+            tap("sharingButton")
             verify(!control("documentAccess").visible && control("webButton").visible)
             compare(control("webButton").text, "Web: On")
+            tap("sheetBack")
+            compare(control("webSummary").text, "Web: On")
             verify(control("webDisclosure").text.includes("DuckDuckGo"))
             chat.draft = "Question"
             const xhr = post(opts)
@@ -694,7 +698,9 @@ Item {
                           row.tag === "plain" ? {documents: false} : row.tag === "type" ? {webSearch: "true"} :
                           row.tag === "lost" ? {webSearch: true} : {}
             health(flags)
+            tap("sharingButton")
             compare(control("webButton").visible, row.tag === "lost")
+            tap("sheetBack")
             chat.draft = "Question"
             if (row.tag === "lost" || row.tag === "gained") {
                 chat.send()
@@ -721,12 +727,11 @@ Item {
             chat.mode = "ink"
             chat.errorText = "A long error. ".repeat(16)
             const text = control("webDisclosure")
-            const button = control("webButton")
             const error = control("chatError")
             waitForRendering(chat, 50)
             verify(text.visible && text.contentWidth <= text.width + 1 && text.contentHeight <= text.height + 1,
                    "Disclosure must fit: " + text.contentWidth + "×" + text.contentHeight + " in " + text.width + "×" + text.height)
-            verify(error.mapToItem(chat, 0, 0).y >= button.mapToItem(chat, 0, button.height).y)
+            verify(error.mapToItem(chat, 0, 0).y >= text.mapToItem(chat, 0, text.height).y)
             tap("webButton")
             tap("webBack")
         }

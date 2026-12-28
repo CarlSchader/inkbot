@@ -7,6 +7,7 @@ Rectangle {
     property int pixelSize: Math.round(height * 0.41)
     property bool selected: false
     property bool shaded: false
+    property bool customLabel: false
     property bool inkChat: false
     property bool inkChatBusy: false
     property var inkChatView: null
@@ -28,7 +29,7 @@ Rectangle {
     border.width: inkChat ? 0 : Math.max(1, Math.round(height * 0.021))
 
     Text {
-        visible: !button.inkChat
+        visible: !button.inkChat && !button.customLabel
         anchors.centerIn: parent
         width: parent.width * 0.92
         height: parent.height * 0.88

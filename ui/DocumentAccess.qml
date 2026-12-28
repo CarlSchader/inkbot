@@ -923,7 +923,7 @@ Item {
             hide()
         }
 
-        function show(clear) {
+        function show(clear, settingsOnly = false) {
             if (!available || pending || editing || !ownsDocument())
                 return
             editing = true
@@ -933,7 +933,7 @@ Item {
                 confirmation = !remember || (error && !appendRejected) ? "local" : "new"
                 if (!access.hasDraft && !localOnly && !error && (remember || !access.hasMessages))
                     confirm()
-            } else if (!error) {
+            } else if (!error && !settingsOnly) {
                 browser.current()
             }
         }

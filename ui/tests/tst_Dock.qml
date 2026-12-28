@@ -107,6 +107,8 @@ Item {
             return item
         }
         function tap(name) {
+            const entry = control(name).sourceSheet
+            if (entry && !chat.sheet) tap(entry + "Button")
             waitForRendering(chat, 45)
             const button = inside(name)
             verify(button.enabled, name)
@@ -317,7 +319,7 @@ Item {
             tap("inkMode")
             waitForRendering(chat, 50)
             const pad = control("inkSurface")
-            const button = control("dockToggle")
+            const button = control("menuButton")
             const held = touchEvent(button)
             held.press(0).commit()
             verify(button.pressed)
@@ -333,7 +335,7 @@ Item {
             dragGrip.release(0, grip, grip.width / 2, -80).commit()
             mouseRelease(pad, 40, 25)
             compare(panel.height, original)
-            verify(chat.bottomDocked && chat.hasInk && !chat.layoutSaving && !chat.sent.length && !paper.presses)
+            verify(chat.bottomDocked && !chat.sheet && chat.hasInk && !chat.layoutSaving && !chat.sent.length && !paper.presses)
         }
 
         function test_bottomResizeInvalidatesGrants() {
@@ -471,10 +473,9 @@ Item {
                 for (const mode of ["type", "ink", "read"]) {
                     chat.mode = mode
                     waitForRendering(chat, 50)
-                    for (const name of ["dockToggle", "updates", "newChat", "closeChat", "circle", "attachView",
-                                        "providerStatus", "historyButton", "manageUsage", "usageUrl", "documentAccess",
-                                        "quickActions", "webButton", "send", "chatError"]) inside(name)
-                    for (const name of ["chatTitle", "documentAccessSummary", "webDisclosure"]) {
+                    for (const name of ["providerButton", "historyButton", "menuButton", "closeChat", "sharingButton",
+                                        "toolsButton", "typeMode", "inkMode", "readMode", "send", "chatError"]) inside(name)
+                    for (const name of ["providerStatus", "historyStatusLabel", "webSummary", "documentAccessSummary", "webDisclosure"]) {
                         const item = inside(name)
                         verify(item.contentWidth <= item.width + 1 && item.contentHeight <= item.height + 1, name)
                     }
@@ -485,6 +486,14 @@ Item {
             }
             verify(!chat.layoutSaving)
             panel.heightRatio = 0.01
+            tap("menuButton")
+            for (const name of ["dockToggle", "updates", "newChat", "manageUsage", "usageUrl"]) inside(name)
+            tap("sheetBack")
+            tap("sharingButton")
+            for (const name of ["documentAccess", "webButton", "historySettingsLink"]) inside(name)
+            tap("sheetBack")
+            tap("toolsButton")
+            for (const name of ["circle", "attachView", "quickActions"]) inside(name)
             tap("quickActions")
             inside("quickProofread")
             tap("quickTranslate")

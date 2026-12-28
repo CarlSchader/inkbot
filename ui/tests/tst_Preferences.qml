@@ -72,6 +72,7 @@ Item {
         }
         function tap(name) {
             const button = control(name)
+            if (button.sourceSheet && !chat.sheet) tap(button.sourceSheet + "Button")
             verify(button.enabled && button.visible, name)
             waitForRendering(chat, 35)
             mouseClick(button)
@@ -135,7 +136,7 @@ Item {
             health()
             compare(active(), all)
             const disclosure = control("documentAccessSummary")
-            verify(disclosure.visible && disclosure.text.includes("Library") && disclosure.text.includes("image"))
+            verify(disclosure.visible && disclosure.text.includes("Library on") && disclosure.text.includes("Images on"))
             checkGrant(true, true)
             tap("documentAccess")
             change("savedImages", {images: false})
@@ -153,7 +154,7 @@ Item {
             tap("documentAccess")
             change("savedText", {text: false})
             tap("accessDone")
-            compare(disclosure.text, "Saved text off")
+            verify(disclosure.text.includes("Saved text off") && disclosure.text.includes("Library and images paused"))
             const paused = ask()
             verify(!paused.documents && paused.webSearch)
             chat.opened = false
@@ -355,7 +356,8 @@ Item {
             const label = control("providerStatus")
             const summary = control("documentAccessSummary")
             waitForRendering(chat, 60)
-            verify(label.text.includes("OpenRouter") && label.text.includes("family-") && label.truncated)
+            const modelLabel = control("modelLabel")
+            verify(label.text.includes("OpenRouter") && modelLabel.text.includes("family-") && modelLabel.truncated)
             verify(label.contentWidth <= label.width + 1 && label.height >= label.contentHeight)
             verify(summary.contentWidth <= summary.width + 1 && summary.height + 1 >= summary.contentHeight)
             const before = control("send").mapToItem(host, 0, 0)
@@ -373,7 +375,7 @@ Item {
         function test_heldModel() {
             health()
             waitForRendering(chat, 50)
-            const modelButton = control("modelButton")
+            const modelButton = control("providerButton")
             const finger = touchEvent(modelButton)
             finger.press(0).commit()
             verify(modelButton.pressed)
@@ -381,25 +383,28 @@ Item {
             health({openRouterModel: "other/alias:free"})
             finger.release(0).commit()
             verify(!chat.showModel && !chat.sent.length)
-            tap("modelButton")
+            tap("providerButton")
             compare(control("modelId").text, "other/alias:free")
         }
 
         function test_modelRefresh() {
             health({documents: false})
-            verify(control("modelButton").visible && !control("documentAccess").visible)
-            tap("modelButton")
+            verify(control("providerButton").visible && control("modelLabel").visible)
+            tap("sharingButton")
+            verify(!control("documentAccess").visible)
+            tap("sheetBack")
+            tap("modelLabel")
             compare(control("modelId").text, model)
             keyClick(Qt.Key_Escape)
             verify(chat.opened && chat.composing)
             chat.opened = false
             chat.opened = true
             health({openRouterModel: "openrouter/auto"})
-            verify(control("providerStatus").text.includes("openrouter/auto"))
+            verify(control("modelLabel").text.includes("openrouter/auto"))
             chat.opened = false
             chat.opened = true
             health({session: "b".repeat(32)})
-            verify(chat.changed && !control("modelId").text && !control("modelButton").visible)
+            verify(chat.changed && !control("modelId").text && !control("providerButton").enabled)
         }
 
         function test_modelFallback_data() {
@@ -414,7 +419,7 @@ Item {
         }
         function test_modelFallback(row) {
             health(row.info)
-            verify(!control("modelButton").visible && !control("modelId").text)
+            verify(!control("modelLabel").visible && !control("modelId").text)
         }
     }
 }
