@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"io"
 	"net/http"
+	"slices"
 	"strings"
 )
 
@@ -75,12 +76,86 @@ func hasProviderError(raw json.RawMessage) bool {
 	return len(raw) != 0 && !bytes.Equal(raw, []byte("null"))
 }
 
+// OpenRouter sometimes repeats the finished choice in place of choices:[].
+// This is only a receipt, never another source of text or calls. Inspect its
+// exact shape instead of treating absent/null fields as Go zero values.
+func openRouterTrailer(data []byte, finish string) bool {
+	if !json.Valid(data) {
+		return false
+	}
+	// The envelope can carry provider-specific metadata. Don't limit it to
+	// one vendor's list of keys, but never ignore a competing output or error.
+	header := trailerFields(data)
+	for _, field := range []string{"error", "message", "delta", "content", "text", "refusal", "tool_calls", "function_call", "finish_reason"} {
+		if hasProviderError(header[field]) {
+			return false
+		}
+	}
+	var choices []json.RawMessage
+	if obj := header["object"]; (hasProviderError(obj) && string(obj) != `"chat.completion.chunk"`) ||
+		decodeList(header["choices"], &choices, 1) != nil {
+		return false
+	}
+	if len(choices) == 0 {
+		return true // conventional usage-only chunk
+	}
+	choice := trailerFields(choices[0], "index", "finish_reason", "native_finish_reason", "logprobs", "delta")
+	var reason string
+	if string(choice["index"]) != "0" || json.Unmarshal(choice["finish_reason"], &reason) != nil || reason != finish ||
+		len(header["usage"]) == 0 || header["usage"][0] != '{' {
+		return false
+	}
+	delta := trailerFields(choice["delta"], "role", "content", "refusal", "reasoning", "reasoning_content",
+		"reasoning_details", "tool_calls", "annotations", "images")
+	for name, value := range delta {
+		if !hasProviderError(value) { // null
+			continue
+		}
+		switch name {
+		case "tool_calls", "reasoning_details", "annotations", "images":
+			var empty []json.RawMessage
+			if decodeList(value, &empty, 0) != nil {
+				return false
+			}
+		default:
+			if string(value) != `""` && !(name == "role" && string(value) == `"assistant"`) {
+				return false
+			}
+		}
+	}
+	return delta != nil
+}
+
+// The SSE event is already bounded and valid JSON. Reject duplicate keys (even
+// escaped spellings), competing payloads and non-null errors at each level.
+func trailerFields(data []byte, allowed ...string) map[string]json.RawMessage {
+	d := json.NewDecoder(bytes.NewReader(data))
+	if start, err := d.Token(); err != nil || start != json.Delim('{') {
+		return nil
+	}
+	fields := make(map[string]json.RawMessage)
+	for d.More() {
+		field, err := d.Token()
+		name, ok := field.(string)
+		key := strings.ToLower(name)
+		var value json.RawMessage
+		if err != nil || !ok || fields[key] != nil || len(fields) >= 64 || d.Decode(&value) != nil {
+			return nil
+		}
+		if len(allowed) != 0 && (name != key || (!slices.Contains(allowed, key) && hasProviderError(value))) {
+			return nil
+		}
+		fields[key] = value
+	}
+	return fields
+}
+
 // Some local Chat Completions servers ignore stream:true and send one normal
 // JSON completion. Accept it on this same request, without replaying a prompt
 // or pretending it streamed. An advertised SSE response must actually finish.
-func readCompletionsStream(resp *http.Response, t *modelTurn, custom bool) (string, *problem) {
+func readCompletionsStream(resp *http.Response, t *modelTurn, provider string) (string, *problem) {
 	var r io.Reader = resp.Body
-	if custom && !strings.HasPrefix(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") {
+	if provider == "custom" && !strings.HasPrefix(strings.ToLower(resp.Header.Get("Content-Type")), "text/event-stream") {
 		peek := bufio.NewReader(r)
 		r = peek
 		for i := 1; i <= peek.Size(); i++ {
@@ -98,7 +173,7 @@ func readCompletionsStream(resp *http.Response, t *modelTurn, custom bool) (stri
 	events := newProviderEvents(r)
 	var reply strings.Builder
 	var finish string
-	var refusal bool
+	var refusal, usageTrailer bool
 	var calls completionCalls
 	invalid := streamProblem(errSSE)
 	for {
@@ -110,6 +185,16 @@ func readCompletionsStream(resp *http.Response, t *modelTurn, custom bool) (stri
 		}
 		if events.done() {
 			break
+		}
+		if usageTrailer {
+			return "", invalid // Only [DONE] may follow either OpenRouter trailer.
+		}
+		if finish != "" && provider == "openrouter" {
+			if !openRouterTrailer(events.data, finish) {
+				return "", invalid
+			}
+			usageTrailer = true
+			continue
 		}
 		var chunk completionChunk
 		if json.Unmarshal(events.data, &chunk) != nil || hasProviderError(chunk.Error) ||
