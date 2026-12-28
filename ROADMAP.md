@@ -22,10 +22,13 @@
 
 ## Request decisions
 
-- [#8 — Switch providers on the tablet](https://github.com/CarlSchader/inkbot/issues/8). Switching saved profiles is separate from a new ChatGPT sign-in. Use the [computer wizard](docs/manual.md#use-your-chatgpt-plan) for sign-in. The authorized flow requires a local callback, so a phone scanning a QR code would send the response back to itself. Revisit if OpenAI supports device sign-in for InkBot’s client.
-- [#9 — Choose what to include](https://github.com/CarlSchader/inkbot/issues/9). Raw or unlimited uploads can expose unrelated notes and exceed model limits. We propose a size-limited local preview of the exact text or crop from a saved document, visible area or drawn box. Require **Send once**. Offer whole-document text only when it fits in full; otherwise ask for a smaller selection.
+Keep the issue open and notify the maintainer directly when a choice **Needs human review**. Only the disputed part is on hold.
 
-For future decisions, record the issue, the specific risk, a safer option and what evidence would justify revisiting it. Use synthetic examples, not private notes or sign-in details.
+- [#8 — Switch providers on the tablet](https://github.com/CarlSchader/inkbot/issues/8). **Scoped alternative chosen:** switching saved profiles and masked API setup on the tablet are approved. **Needs human review:** only fresh ChatGPT authorization from a phone or tablet. Use the [computer wizard](docs/manual.md#use-your-chatgpt-plan) for new ChatGPT sign-ins. The authorized flow requires a local callback, so a phone scanning a QR code would send the response back to itself. Revisit if OpenAI supports device sign-in for InkBot’s client.
+- [#9 — Choose what to include](https://github.com/CarlSchader/inkbot/issues/9). **Scoped alternative chosen:** locally preview the exact saved text or crop for a visible area or drawn box, then require **Send once**. Offer whole-document text only when it fits in full; otherwise ask for a smaller selection. **Needs human review:** raw or unlimited uploads can expose unrelated notes and exceed model limits. Revisit broader uploads only with approved limits and a way to review everything shared.
+- [#20 — Usage reports](https://github.com/CarlSchader/inkbot/issues/20). **Deferred — Needs human review** before revisiting in-app reporting. Report problems only through the [GitHub website](https://github.com/CarlSchader/inkbot/issues). Logging adds overhead and can capture notes, credentials or activity. No telemetry, automatic log collection or uploads. Revisit only after a privacy review of a minimal report you can inspect locally and choose to share manually.
+
+Update one entry per issue, using only non-private examples: `[issue link] — need; status and disputed scope; concern and evidence or uncertainty; safer option; maintainer decision needed or revisit criterion; outcome and date when known`.
 
 The ideas below are tentative. No release dates or version numbers are assigned.
 
