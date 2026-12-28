@@ -1,6 +1,6 @@
 maintainer="Carl Schader <19509471+CarlSchader@users.noreply.github.com>"
 pkgname=inkbot
-pkgver=0.8.0
+pkgver=0.9.0
 pkgrel=0
 upstream_author="CarlSchader"
 category="ui"
@@ -9,7 +9,7 @@ url="https://github.com/$upstream_author/$pkgname"
 arch="aarch64 armv7"
 license="MIT"
 depends="xovi qt-resource-rebuilder>=19 qt-resource-rebuilder<20 remarkable-os>=3.24 remarkable-os<3.31 !rm-agent !inkcolumn"
-_commit="5bcbbdf37d8e5ea47387aa5699b3306041df4d62"
+_commit="798746068d7fd9d8313c86b36f073fcfe64048bd"
 readmeurl="https://raw.githubusercontent.com/$upstream_author/$pkgname/$_commit/README.md"
 # Static Zig build tools for the builder host, not the tablet. Pin both host
 # architectures so the same recipe also works with a local ARM64 builder.
@@ -92,7 +92,7 @@ predeinstall() {
 }
 
 sha512sums="
-9e732da2fa5a0d20f995587e91f7901d74bf1bb92cd738a08565873e70ee54182c9087faf924fac4f0d6ba43be34958f76f70881469878b50d5a0730406b40a5  inkbot-5bcbbdf37d8e5ea47387aa5699b3306041df4d62.tar.gz
+bda52eac5eb82e43298c0fe8a9512673fef1cc6f07b9c930d8c2acf5df7f0cf58dabde799abb8ac596a0f718a853361ef8c7ec002a1683abcf2722d4f3469188  inkbot-798746068d7fd9d8313c86b36f073fcfe64048bd.tar.gz
 7883953b20974c487318a134d826bf87e76e9c80f9be1aebf63a0cf362c7e03291842ed3acff61b1892efa85dc72ef37bd60da301f266675c47623e4808a4895  zig-x86_64-linux-0.16.0.tar.xz
 031285b96682ddd3321fd7ad95f7832570dc079ce6f048179fca2f85c9aa116976e2d2b37f6eca4bd1922d020bbaf9f2d80b90e16f28488bbcac641110891a70  zig-aarch64-linux-0.16.0.tar.xz
 "

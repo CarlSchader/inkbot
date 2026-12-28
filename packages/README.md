@@ -1,8 +1,10 @@
 # Packaging InkBot for Vellum
 
-`inkbot/VELBUILD` is a standalone recipe for **0.8.0-r0**. It is not a catalog listing. See the [tablet guide](../docs/manual.md#before-installing-on-a-tablet) for precautions, supported firmware, migration, activation and removal. The APK is for Vellum on reMarkable, **not Android**.
+`inkbot/VELBUILD` is a standalone recipe for **0.9.0-r0**. It is not a catalog listing. See the [tablet guide](../docs/manual.md#before-installing-on-a-tablet) for precautions, supported firmware, migration, activation and removal. The APK is for Vellum on reMarkable, **not Android**.
 
 **Upgrade a Vellum installation through Vellum**, using a newer signed APK. The included `Updates.qml` panel explains why [in-app updates](../docs/setup.md#in-app-updates) are unavailable on managed installs. InkBot does not check GitHub for updates or replace package-managed files. Don't run the standalone installer over a Vellum installation.
+
+**Before your first live question in 0.9.0**, review the [tool settings](../docs/providers.md#web-search-and-document-access). Saved text, Search library, Saved images and Web default **on** when supported. A model can request excerpts from other documents and images of one saved page per question without preview. Turn off **Document access → Saved text** to block all three document tools. Even local models can send search terms based on your chat or notes to DuckDuckGo. Choose **Web: On → Turn off** separately.
 
 **Chat history is on by default**, including in demo, for supported tablet documents. Recent questions, InkPad drawings and replies are saved separately per document and provider profile in `/home/root/.config/inkbot-history/`. Storage is root-only, **not encrypted**. Use **New chat** and confirm to clear the current thread, or **History: On → Turn off & delete…** to stop saving it. See [local chat history](../docs/manual.md#local-chat-history) for limits and what is sent with a new question.
 
@@ -29,7 +31,7 @@ The recipe fetches the **pinned public commit**, not your working tree, and both
 
 Outputs:
 
-- `dist/aarch64/inkbot-0.8.0-r0.apk` and `dist/armv7/inkbot-0.8.0-r0.apk`
+- `dist/aarch64/inkbot-0.9.0-r0.apk` and `dist/armv7/inkbot-0.9.0-r0.apk`
 - `dist/inkbot-dev.rsa.pub` — **public** signing key. Override the basename at build time, e.g. `make vellum VBUILD_KEY_NAME=inkbot-lab`. An isolated test build may use a name such as `inkbot-local-<12 hex digits>.rsa.pub`. The filename must match the APK signature: **do not rename it**.
 
 vbuild creates or reuses the corresponding private key under `~/.config/vbuild/` and updates `abuild.conf`. Keep the private key there; never transfer, publish or commit it. Don't start another vbuild job using the same configuration during a build.
@@ -42,7 +44,7 @@ On your computer, pick the tablet architecture and the **matching public key**. 
 
 ```sh
 arch=aarch64                # or armv7
-apk=inkbot-0.8.0-r0.apk
+apk=inkbot-0.9.0-r0.apk
 pub=inkbot-dev.rsa.pub      # use your actual signer filename here and below
 sha256sum "dist/$arch/$apk" "dist/$pub"
 ssh root@10.11.99.1 'umask 077; mkdir /home/root/inkbot-stage' &&
@@ -53,7 +55,7 @@ In a tablet SSH shell:
 
 ```sh
 cd /home/root/inkbot-stage
-apk=inkbot-0.8.0-r0.apk
+apk=inkbot-0.9.0-r0.apk
 pub=inkbot-dev.rsa.pub
 sha256sum "$apk" "$pub"
 ```
@@ -91,7 +93,7 @@ cd /home/root && rmdir inkbot-stage
 
 Follow the [tablet guide](../docs/manual.md#a-vellum-or-remanager-locally-signed-package) to check the hashtable and explicitly select `start demo`. To connect an eligible ChatGPT plan, follow the [browser sign-in steps](../docs/manual.md#use-your-chatgpt-plan). For OpenAI API billing, OpenRouter or your own server, use [provider profiles](../docs/providers.md). Before uninstalling, run `/home/root/inkbot/inkbot.sh logout` to revoke the ChatGPT grant and revoke any unused API keys with their issuers.
 
-Upgrades and `vellum del inkbot` **keep** local chats, authorization, the Claude key and saved profiles. Use `vellum purge inkbot` **instead** to also remove recognized saved settings and chat history for **all** profiles. Purge cannot revoke remote access. Check for warnings: InkBot leaves an unsafe or unfamiliar history store alone. To erase all chats without removing the app, [stop the bridge and run `history-purge`](../docs/manual.md#stop-roll-back-or-uninstall).
+Upgrades and `vellum del inkbot` **keep** local chats, authorization, the Claude key, saved profiles and your Document access and Web choices. Use `vellum purge inkbot` **instead** to also remove recognized settings and chat history for **all** profiles. Recheck permissions after reinstalling: missing preferences default to **on**. Purge cannot revoke remote access. Check for warnings: InkBot leaves an unsafe or unfamiliar history store alone. To erase all chats without removing the app, [stop the bridge and run `history-purge`](../docs/manual.md#stop-roll-back-or-uninstall).
 
 ## Verify or update the recipe
 
