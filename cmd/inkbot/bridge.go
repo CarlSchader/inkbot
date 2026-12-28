@@ -85,6 +85,7 @@ func (b *bridge) libraryRoot() string {
 type chatRequest struct {
 	Stream    bool             `json:"stream,omitempty"`
 	WebSearch bool             `json:"webSearch,omitempty"`
+	WebEngine string           `json:"webEngine,omitempty"`
 	RequestID string           `json:"requestId,omitempty"`
 	Session   string           `json:"session,omitempty"`
 	Messages  history          `json:"messages"`
@@ -201,9 +202,13 @@ func (b *bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if v := r.Header.Values("X-InkBot-Layout"); len(v) == 1 && v[0] == "1" {
 			health["layout"] = b.layout.current()
 		}
-		if v := r.Header.Values("X-InkBot-Web"); len(v) == 1 && v[0] == "1" {
-			if enabled, available := b.webPreference(); available {
-				health["webSearch"] = enabled
+		// Older panels name a different recipient. Don't offer them Web,
+		// even as false: that would still show a misleading enable switch.
+		if v := r.Header.Values("X-InkBot-Web"); len(v) == 1 && v[0] == "2" {
+			if choice := b.webPreference(); choice != "" {
+				health["webEngine"] = webEngine
+				health["webSearch"] = choice == webOn
+				health["webPending"] = choice == webPending
 			}
 		}
 		if b.views.available() {
@@ -293,11 +298,15 @@ func (b *bridge) chat(w http.ResponseWriter, r *http.Request) {
 	dec.DisallowUnknownFields()
 	var review contextReview
 	fields := map[string]any{
-		"stream": &chat.Stream, "webSearch": &chat.WebSearch, "requestId": &chat.RequestID, "session": &chat.Session,
+		"stream": &chat.Stream, "webSearch": &chat.WebSearch, "webEngine": &chat.WebEngine,
+		"requestId": &chat.RequestID, "session": &chat.Session,
 		"messages": &chat.Messages, "context": &chat.Context, "pageImage": &chat.PageImage, "documents": &chat.Documents,
 		"review": &review,
 	}
 	err = readChatObject(dec, fields)
+	if err == nil && !chat.WebSearch && fields["webEngine"] == nil {
+		err = errChatObject
+	}
 	if err == nil && fields["review"] == nil && !validContextChat(r, &chat, fields, body) {
 		err = errChatObject
 	}
@@ -339,11 +348,9 @@ func (b *bridge) chat(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusGone, "This question was stopped or already submitted.")
 		return
 	}
-	if chat.WebSearch {
-		if enabled, available := b.webPreference(); !available || !enabled {
-			fail(w, http.StatusForbidden, "Web search is off or unavailable. Check Web before sending again.")
-			return
-		}
+	if chat.WebSearch && (chat.WebEngine != webEngine || b.webPreference() != webOn) {
+		fail(w, http.StatusForbidden, "Web search is off or unavailable. Check Web before sending again.")
+		return
 	}
 	var docs *documentTools
 	if req := chat.Documents; req != nil {

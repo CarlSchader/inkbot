@@ -150,53 +150,105 @@ func actionHome(t *testing.T) string {
 	return home
 }
 
-// Start without a saved library. Only the private preference survives a
-// fresh bridge/session and a fresh Qt process. Neither transport uses DNS.
+// No saved library or credentials. A legacy opt-in and a fresh install both
+// require explicit Exa choice without touching history; explicit Off persists.
 func testWebPanel(t *testing.T) {
-	t.Setenv("HOME", actionHome(t))
+	id := fixtureUUID(30)
 	var calls, searches atomic.Int32
 	model := func(r *http.Request) (*http.Response, error) {
 		data, err := io.ReadAll(r.Body)
 		wire := string(data)
 		n := calls.Add(1)
-		if err != nil || historyLeak.Match(data) || strings.Contains(wire, `"name":"read_document"`) ||
-			strings.Contains(wire, `"name":"search_web"`) != (n <= 2) ||
-			strings.Contains(wire, "WEB_REQUEST") != (n <= 3) ||
-			strings.Contains(wire, "CANOPY_RESULT") != (n == 2) || strings.Contains(wire, "forest canopy") != (n == 2) ||
-			strings.Contains(wire, "canopy.example.org") != (n == 2) {
+		if err != nil || r.Header.Get("Authorization") != "" || historyLeak.Match(data) || strings.Contains(wire, `"name":"read_document"`) ||
+			strings.Contains(wire, `"name":"search_web"`) != (n == 3 || n == 4) ||
+			!strings.Contains(wire, "OLD_HISTORY") ||
+			strings.Contains(wire, "WEB_REQUEST") != (n >= 3) ||
+			strings.Contains(wire, "CANOPY_RESULT") != (n == 4) || strings.Contains(wire, "forest canopy") != (n == 4) ||
+			strings.Contains(wire, "canopy.example.org") != (n == 4) || strings.Contains(wire, "2026-01-02") != (n == 4) {
 			t.Errorf("call %d: unexpected tools, missing context or replayed search data", n)
 		}
 		switch n {
 		case 1:
-			return actionCall("search_web", `{"query":"forest canopy"}`), nil
+			if !strings.Contains(wire, "LEGACY_OFF") {
+				t.Error("missing first question after declining legacy web")
+			}
+		case 2:
+			if !strings.Contains(wire, "KEPT_OFF") {
+				t.Error("expected persisted opt-out after restart")
+			}
 		case 3:
+			return actionCall("search_web", `{"query":"forest canopy"}`), nil
+		case 5:
 			if !strings.Contains(wire, "AFTER_TOGGLE") {
 				t.Error("missing follow-up after turning web search off")
 			}
-		case 4:
+		case 6:
 			if !strings.Contains(wire, "NEW_BRIDGE") {
 				t.Error("expected a new session after restart")
 			}
 		}
 		return actionReply("Forest answer"), nil
 	}
-	for _, phase := range []string{"on", "off"} {
+	newWebBridge := func(dir string) *bridge {
 		b := streamBridge(t, "custom", model)
-		b.session = randomHex(16)
 		b.completions.profile.Tools = true
-		b.search = func(_ context.Context, query string) ([]webResult, error) {
-			if searches.Add(1) != 1 || calls.Load() != 1 || query != "forest canopy" {
+		b.search = func(_ context.Context, query, startDate string) ([]webResult, error) {
+			if searches.Add(1) != 1 || calls.Load() != 3 || query != "forest canopy" || startDate != "" {
 				t.Error("unexpected search or extra context in query")
 			}
-			return []webResult{{Title: "Leaves", URL: "https://canopy.example.org/", Snippet: "CANOPY_RESULT"}}, nil
+			return []webResult{{Title: "Leaves", URL: "https://canopy.example.org/", Snippet: "CANOPY_RESULT", PublishedDate: "2026-01-02"}}, nil
 		}
-		chats := runActionsPanel(t, b, phase, "", nil)
-		if phase == "on" && chats != 2 || phase == "off" && chats != 1 {
-			t.Fatalf("unexpected number of prompts with web %s: %d", phase, chats)
-		}
+		return threadBridge(t, dir, b)
 	}
-	if calls.Load() != 4 || searches.Load() != 1 {
-		t.Fatal("expected one authorized search across three questions")
+	seedHome := func() string {
+		dir := threadDir(t)
+		b := newWebBridge(dir)
+		rev := loadThread(t, b, id).Revision
+		threadCall(t, b, id, "append", rev, threadPair("OLD_HISTORY"))
+		b.history.close()
+		return dir
+	}
+
+	dir := seedHome()
+	path, err := settingPath(webSettingsDir, true)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(path, []byte(webLegacyOn+"\n"), 0600); err != nil {
+		t.Fatal(err)
+	}
+	for _, step := range []struct {
+		phase         string
+		chats, length int
+	}{
+		{"decline", 1, 4},
+		{"keptOff", 1, 6},
+		{"on", 2, 6},
+		{"off", 1, 8},
+	} {
+		if step.phase == "on" {
+			dir = seedHome() // fresh install, no persisted Web preference
+		}
+		b := newWebBridge(dir)
+		chats := runActionsPanel(t, b, step.phase, id, nil)
+		if int(chats) != step.chats {
+			t.Fatalf("unexpected number of prompts with web %s: %d", step.phase, chats)
+		}
+		if data, err := readSetting(webSettingsDir); err != nil || string(data) != webSettingOff+"\n" {
+			t.Fatalf("unexpected persisted Web preference after %s: %v", step.phase, err)
+		}
+		saved, err := os.ReadFile(threadPath(b, id))
+		if err != nil || bytes.Contains(saved, []byte("CANOPY_RESULT")) || bytes.Contains(saved, []byte("canopy.example.org")) ||
+			bytes.Contains(saved, []byte("forest canopy")) || bytes.Contains(saved, []byte("2026-01-02")) {
+			t.Fatalf("raw search data entered history in %s", step.phase)
+		}
+		if msgs := loadThread(t, b, id).Messages; len(msgs) != step.length || msgs[0].Text != "OLD_HISTORY" {
+			t.Fatalf("unexpected history length after %s: %d", step.phase, len(msgs))
+		}
+		b.history.close()
+	}
+	if calls.Load() != 6 || searches.Load() != 1 {
+		t.Fatal("expected one authorized search across five questions")
 	}
 }
 
@@ -277,7 +329,7 @@ func testAccessPanel(t *testing.T) {
 // overlay sends anything, even if this file is accidentally run standalone.
 func runActionsPanel(t *testing.T, b *bridge, phase, id string, pages []string) int32 {
 	t.Helper()
-	var chats, layouts atomic.Int32
+	var chats, layouts, checks, webChanges atomic.Int32
 	var model string
 	if b.completions != nil {
 		model = b.completions.profile.Model
@@ -292,9 +344,14 @@ func runActionsPanel(t *testing.T, b *bridge, phase, id string, pages []string) 
 		case "/fixture":
 			w.Header().Set("Cache-Control", "no-store")
 			writeJSON(w, 200, map[string]any{"token": nonce, "phase": phase, "id": id, "pages": pages,
-				"chats": chats.Load(), "model": model, "layouts": layouts.Load(), "layout": readLayout()})
+				"chats": chats.Load(), "model": model, "layouts": layouts.Load(), "layout": readLayout(),
+				"checks": checks.Load(), "webChanges": webChanges.Load()})
 			return
 		case "/health":
+			checks.Add(1)
+			if h := r.Header.Values("X-InkBot-Web"); len(h) != 1 || h[0] != "2" {
+				t.Error("panel did not negotiate named Web preferences")
+			}
 			if phase == "recorder" {
 				// The recorder probes only for cancellation, not broad grants.
 				r.Header.Del("X-InkBot-Access")
@@ -307,8 +364,19 @@ func runActionsPanel(t *testing.T, b *bridge, phase, id string, pages []string) 
 			if phase == "setBottom" || phase == "selectionBottom" {
 				t.Error("layout actions modified a privacy preference")
 			}
+			if r.URL.Path == "/v1/web" {
+				webChanges.Add(1)
+			}
 		case "/v1/chat":
-			chats.Add(1)
+			n := chats.Add(1)
+			h := r.Header.Values("X-InkBot-Web-Status")
+			if phase == "on" && n == 1 {
+				if len(h) != 1 || h[0] != "1" {
+					t.Error("missing Web status negotiation")
+				}
+			} else if len(h) != 0 {
+				t.Error("unrequested Web status negotiation")
+			}
 		}
 		b.ServeHTTP(w, r)
 	})}

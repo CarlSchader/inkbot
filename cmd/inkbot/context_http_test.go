@@ -35,7 +35,7 @@ func reviewBridge(t *testing.T, provider string, transport responsesTransport) *
 		b.completions.profile.Tools = true
 		b.completions.profile.APIKey = "private-test"
 	}
-	b.search = func(context.Context, string) ([]webResult, error) {
+	b.search = func(context.Context, string, string) ([]webResult, error) {
 		t.Fatal("review granted web search")
 		return nil, nil
 	}
@@ -112,6 +112,7 @@ func TestContextReviewedBytesOnly(t *testing.T) {
 					first, last := visibleStream(provider)
 					return testPlanResponse(200, first+last), nil
 				})
+				enableTestWeb(t, b) // even a confirmed standing choice cannot widen a review
 				shown = reviewOnce(t, b, s)
 				if calls != 0 || shown.Unit != "page" || (shown.Image != "") != s.Image || (shown.Text == "") != s.Image {
 					t.Fatal("review called provider or exposed a different scope")
@@ -272,7 +273,10 @@ func TestContextProtocol(t *testing.T) {
 		b.ServeHTTP(w, r)
 		checkResponse(t, w, 403, "")
 	}
-	for _, extra := range []string{`"webSearch":true`, `"webSearch":false`, `"context":null`, `"pageImage":null`, `"documents":{"library":true}`, `"review":null`} {
+	for _, extra := range []string{
+		`"webSearch":true`, `"webSearch":false`, `"webSearch":null`, `"webEngine":"exa"`, `"webEngine":null`,
+		`"webSearch":true,"webEngine":"exa"`, `"context":null`, `"pageImage":null`, `"documents":{"library":true}`, `"review":null`,
+	} {
 		turn := reviewTurn(b, reviewOnce(t, b, s).Ticket, s)
 		checkResponse(t, reviewPost(b, "/v1/chat", "{"+extra+","+turn[1:]), 400, "")
 	}
@@ -282,7 +286,7 @@ func TestContextProtocol(t *testing.T) {
 }
 
 func TestContextRejectChanged(t *testing.T) {
-	for _, kind := range []string{"profile", "generation", "draft", "thread", "stamp", "image", "geometry", "page", "save", "hidden", "access", "off", "expire", "other", "cancel"} {
+	for _, kind := range []string{"profile", "generation", "draft", "thread", "stamp", "image", "geometry", "page", "save", "hidden", "access", "off", "web-off", "web-on", "expire", "other", "cancel"} {
 		t.Run(kind, func(t *testing.T) {
 			root := selectedNotebook(t)
 			provider := "custom"
@@ -326,6 +330,15 @@ func TestContextRejectChanged(t *testing.T) {
 			case "off":
 				changeAccess(t, b, "text", documentAccess{Library: true, Images: true}, 200)
 				checkResponse(t, reviewPost(b, reviewPath, reviewBody(b, s)), 403, "off")
+			case "web-off", "web-on":
+				// A different bridge cannot touch this ticket's epoch. Pending
+				// and explicit Off differ even though neither permits searches.
+				other := &bridge{session: randomHex(16), search: b.search}
+				if kind == "web-on" {
+					enableTestWeb(t, other)
+				} else {
+					webChange(t, other, false, 200)
+				}
 			case "expire":
 				b.reviews.mu.Lock()
 				b.reviews.pending.expires = time.Now().Add(-time.Second)
@@ -357,6 +370,9 @@ func TestContextPreferenceEpoch(t *testing.T) {
 			actionLibrary(t)
 			b := reviewBridge(t, "custom", nil)
 			s := reviewChoice("whole")
+			if setting == "web" {
+				enableTestWeb(t, b)
+			}
 			pending := reviewOnce(t, b, s)
 			// Start a second, valid preview but hold its upload after the
 			// first byte. Both original choices are restored before it ends.

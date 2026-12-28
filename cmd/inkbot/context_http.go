@@ -82,7 +82,7 @@ func validContextChat(r *http.Request, chat *chatRequest, remaining map[string]a
 	if !localContextRequest(r) || len(raw) > maxContextRequest || chat.Session == "" || !validRequestID(chat.RequestID) || len(chat.Messages) != 1 {
 		return false
 	}
-	for _, field := range []string{"context", "documents", "pageImage", "webSearch"} {
+	for _, field := range []string{"context", "documents", "pageImage", "webSearch", "webEngine"} {
 		if remaining[field] == nil {
 			return false
 		}

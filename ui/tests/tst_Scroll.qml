@@ -178,7 +178,8 @@ Item {
             chat.bottomDocked = true
             chat.opened = true
             take("/health").receive({ok: true, provider: "openrouter", demo: false, session: "a".repeat(32),
-                                     history: true, historyThreads: true, documents: true, webSearch: true,
+                                     history: true, historyThreads: true, documents: true,
+                                     webEngine: "exa", webSearch: true, webPending: false,
                                      documentAccess: {text: true, library: true, images: true}})
             const pairs = []
             for (let i = 0; i < 9; ++i)
@@ -353,6 +354,15 @@ Item {
             compare(credits.text, "Sources\n" + sources.join("\n"))
             verify(!credits.truncated && credits.contentWidth <= credits.width + 1)
             compare(findChild(thread, "webStatus").text, "Web query not sent")
+            for (const item of [{status: "limited", label: "Exa rate limit reached"},
+                                {status: "denied", label: "Exa access denied"}]) {
+                thread.messages = [Object.assign({}, reply, {webStatus: item.status})]
+                waitForRendering(chat, 80)
+                const notice = findChild(thread, "webStatus")
+                verify(notice && notice.visible && !notice.truncated && notice.contentWidth <= notice.width + 1)
+                compare(notice.text, item.label)
+                verify(notice.mapToItem(stack.children[0], 0, 0).x + notice.width <= stack.children[0].width)
+            }
         }
         function test_footer_data() {
             return [{tag: "reading"}, {tag: "bottom", bottom: true}, {tag: "following", follow: true},

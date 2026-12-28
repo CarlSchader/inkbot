@@ -70,7 +70,9 @@ Item {
                 skip("Run via TestActionsPanel")
             const book = fixture()
             verify(book.token === token, "Not the expected fixture")
-            if (!book.id) {
+            if (["decline", "keptOff", "on", "off"].includes(book.phase)) {
+                scene.page = 0
+                scene.document = {id: book.id, visibleName: "Notes", pageCount: 1}
                 webPreference(book.phase)
                 return
             }
@@ -198,34 +200,83 @@ Item {
         }
 
         function webPreference(phase) {
-            chat.opened = true
-            tap("sharingButton")
-            const web = control("webButton")
-            verify(!chat.documentsAvailable)
-            if (phase === "off") {
-                compare(web.text, "Web: Off")
+            const loaded = phase === "keptOff" ? 4 : phase === "off" ? 6 : 2
+            tap("chatTab")
+            tryVerify(() => !chat.checking && !chat.busy && chat.messages.length === loaded, 5000, "History did not load")
+            verify(!chat.documentsAvailable && chat.history.available && chat.web.available)
+            if (phase === "keptOff" || phase === "off") {
+                compare(chat.web.choiceState, "off")
+                verify(!chat.web.needsChoice && !chat.web.allowed)
+                tap("sharingButton")
+                compare(control("webButton").text, "Web: Off")
                 tap("sheetBack")
-                chat.draft = "NEW_BRIDGE"
-                submit(2)
+                tap("typeMode")
+                chat.draft = phase === "keptOff" ? "KEPT_OFF" : "NEW_BRIDGE"
+                submit(loaded + 2)
+                verify(!chat.web.editing)
+                compare(fixture().webChanges, 0, "Persisted opt-out must not prompt or rewrite")
+                return
+            }
+            compare(chat.web.choiceState, "pending")
+            verify(chat.web.needsChoice && !chat.web.allowed)
+            tap("sharingButton")
+            compare(control("webButton").text, "Web: Choose")
+            tap("sheetBack")
+            tap("typeMode")
+            verify(control("webDisclosure").text.includes("Web is off until you choose Exa."))
+            chat.draft = phase === "decline" ? "LEGACY_OFF" : "WEB_REQUEST"
+            const checksBefore = fixture().checks
+            tap("send")
+            tryVerify(() => chat.web.editing, 2000, "Pending Web choice did not intercept ordinary Send")
+            compare(fixture().chats, 0, "Intercepted Send must not submit")
+            compare(fixture().checks, checksBefore, "Intercepted Send must not run preflight health")
+            compare(fixture().webChanges, 0)
+            compare(control("webToggle").text, "Use Exa")
+            compare(control("webKeepOff").text, "Keep Web off")
+            if (phase === "decline") {
+                tap("webBack")
+                tryVerify(() => !chat.web.editing, 2000)
+                compare(chat.web.choiceState, "pending")
+                verify(chat.web.needsChoice && !chat.web.allowed && chat.draft === "LEGACY_OFF")
+                compare(fixture().chats, 0)
+                compare(fixture().webChanges, 0)
+                tap("send")
+                tryVerify(() => chat.web.editing, 2000)
+                tap("webKeepOff")
+                tryVerify(() => !chat.web.editing && !chat.web.pending, 3000)
+                compare(chat.web.choiceState, "off")
+                verify(!chat.web.needsChoice && !chat.web.allowed && !chat.busy && chat.draft === "LEGACY_OFF")
+                compare(fixture().chats, 0, "Choosing Keep Web off must not auto-submit")
+                compare(fixture().webChanges, 1)
+                submit(loaded + 2)
                 return
             }
             compare(phase, "on")
-            compare(web.text, "Web: On")
-            tap("sheetBack")
-            chat.draft = "WEB_REQUEST"
-            verify(control("webDisclosure").text.includes("DuckDuckGo"))
-            submit(2)
+            tap("webToggle")
+            tryVerify(() => !chat.web.editing && !chat.web.pending, 3000)
+            compare(chat.web.choiceState, "on")
+            verify(!chat.web.needsChoice && chat.web.allowed && !chat.busy && chat.draft === "WEB_REQUEST")
+            compare(fixture().chats, 0, "Choosing Use Exa must not auto-submit")
+            compare(fixture().webChanges, 1)
+            verify(control("webDisclosure").text.includes("Exa"))
+            submit(loaded + 2)
+            verify(control("sourceLabels").text.includes("2026-01-02"))
             verify(control("sourceLabels").text.includes("canopy.example.org"))
             verify(!findChild(chat, "sourcePage0"), "A web source is not a page button")
             choose("sharing", "webButton")
+            compare(control("webToggle").text, "Turn off")
             tap("webToggle")
+            tryVerify(() => !chat.web.editing && !chat.web.pending, 3000)
+            compare(chat.web.choiceState, "off")
+            verify(!chat.web.allowed && !chat.web.needsChoice)
             tap("sharingButton")
             compare(control("webButton").text, "Web: Off")
             tap("sheetBack")
             compare(fixture().chats, 1, "Changing the preference must not send a prompt")
+            compare(fixture().webChanges, 2)
             tap("typeMode")
             chat.draft = "AFTER_TOGGLE"
-            submit(4)
+            submit(loaded + 4)
         }
 
         function selectionAndCitation() {

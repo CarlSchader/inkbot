@@ -349,42 +349,78 @@ Item {
     }
 
     // Web access is a bridge preference, not a one-question file grant.
-    // A failed or interrupted save stays off here, even on the next health
-    // check. Only a confirmed, deliberate Turn on may release that lock.
+    // Neither absence nor a pre-Exa setting is permission for Exa. A failed
+    // or interrupted save stays off here; only an explicit confirmed Exa
+    // enable may release that lock.
     Item {
         id: webPanel
         anchors.fill: parent
-        visible: editing
+        visible: editing && available
         property bool editing: false
         property string session: ""
+        property string engine: ""
+        property string choiceState: "unavailable"
         property bool allowed: false
         property bool keepOff: false
         property bool unconfirmed: false
         property bool requestedOn: false
+        property bool conflict: false
+        property string expectedChoice: ""
         onSessionChanged: ++access.grantRevision
-        onEditingChanged: ++access.grantRevision
+        onEngineChanged: ++access.grantRevision
+        onChoiceStateChanged: ++access.grantRevision
         onAllowedChanged: ++access.grantRevision
+        onKeepOffChanged: ++access.grantRevision
+        onUnconfirmedChanged: ++access.grantRevision
+        onConflictChanged: ++access.grantRevision
+        onEditingChanged: {
+            ++access.grantRevision
+            if (editing && !available)
+                editing = false
+            if (editing)
+                webDetailsScroll.contentY = 0
+        }
         property var request: null
-        readonly property bool available: !!session
+        readonly property bool available: !!session && engine === "exa" && choiceState !== "unavailable"
         readonly property bool pending: request !== null
-        readonly property string disclosure: "Even local AI may send DuckDuckGo queries based on chat and notes. API calls can cost extra."
-        readonly property string warning: requestedOn ?
-            "Web is off here. Could not confirm turning it on. Try again or save Off." :
-            "Web is off here. Could not confirm saving Off. Retry before restarting InkBot."
+        readonly property bool needsChoice: available && choiceState === "pending" && !unconfirmed
+        readonly property bool mismatch: available && choiceState === "on" && keepOff
+        readonly property bool offRecoveryOnly: unconfirmed ? (requestedOn && (conflict || mismatch)) : mismatch
+        readonly property bool showToggle: pending || !offRecoveryOnly
+        readonly property bool showKeepOff: !pending && (needsChoice || offRecoveryOnly || (unconfirmed && requestedOn))
+        readonly property string disclosure: "Even local AI may send Exa queries based on chat and notes. API calls can cost extra."
+        readonly property string warning:
+            unconfirmed ? (
+                !requestedOn ? "Web is off here. Could not confirm saving Off. Retry before restarting InkBot." :
+                mismatch ? "Web is off here, but saved On for InkBot. Save Off instead, then choose Use Exa to turn it on." :
+                conflict ? "Web is off here because the saved setting changed. Save Off instead, then choose Use Exa to turn it on." :
+                "Web is off here. Could not confirm turning it on. Try again or save Off."
+            ) : mismatch ? "Web is off here, but saved On for InkBot. Save Off first, then choose Use Exa to turn it on." : ""
 
         function identify(info) {
-            if (!info || info.demo || typeof info.webSearch !== "boolean") {
+            if (!info || info.demo || typeof info.session !== "string" || !info.session
+                    || info.webEngine !== "exa"
+                    || typeof info.webSearch !== "boolean"
+                    || typeof info.webPending !== "boolean"
+                    || (info.webSearch && info.webPending)) {
                 hide()
                 session = ""
+                engine = ""
+                choiceState = "unavailable"
                 allowed = false
                 return
             }
+            const nextChoice = info.webPending ? "pending" : info.webSearch ? "on" : "off"
             session = info.session
-            // A bridge can be off in memory after a disk error. A health
-            // response cannot confirm that the preference was saved.
-            if (!info.webSearch)
+            engine = info.webEngine
+            if (unconfirmed && requestedOn && expectedChoice && nextChoice !== expectedChoice)
+                conflict = true
+            choiceState = nextChoice
+            // A bridge can be off in memory after a disk error, or awaiting an
+            // explicit Exa choice. Health cannot confirm a write or widen a panel.
+            if (nextChoice !== "on")
                 keepOff = true
-            allowed = info.webSearch && !keepOff
+            allowed = nextChoice === "on" && !keepOff && !unconfirmed
         }
 
         function detach() {
@@ -403,7 +439,18 @@ Item {
         function save(enable) {
             if (!editing || !available || !access.canChangeSettings || pending)
                 return
+            if (access.checkOwner && !access.checkOwner())
+                return
+            if (enable && (offRecoveryOnly || (choiceState !== "pending" && choiceState !== "off")))
+                return
+            const expected = enable ? (unconfirmed && requestedOn && expectedChoice ? expectedChoice : choiceState) : ""
+            if (enable && expected !== "pending" && expected !== "off")
+                return
+            const owner = session
+            const targetEngine = engine
             requestedOn = enable
+            conflict = false
+            expectedChoice = expected
             allowed = false
             keepOff = true
             unconfirmed = true
@@ -418,21 +465,37 @@ Item {
                     access.staleSession()
                     return
                 }
+                if (enable && xhr.status === 412) {
+                    conflict = true
+                    return
+                }
                 let result = null
                 if (xhr.status === 200) {
                     try { result = JSON.parse(xhr.responseText) } catch (e) { /* keep disabled */ }
                 }
-                if (result && Object.keys(result).length === 1 && result.enabled === enable) {
+                if (owner !== session || targetEngine !== engine)
+                    return
+                const keys = result && typeof result === "object" && !Array.isArray(result) ? Object.keys(result) : []
+                const confirmed = enable
+                    ? (keys.length === 2 && result.enabled === true && result.webEngine === targetEngine)
+                    : (keys.length === 1 && result.enabled === false)
+                if (confirmed) {
+                    choiceState = enable ? "on" : "off"
                     allowed = enable
                     keepOff = !enable
                     unconfirmed = false
+                    conflict = false
+                    expectedChoice = ""
                     editing = false
                 }
             }
             try {
                 xhr.open("POST", "http://127.0.0.1:47831/v1/web")
                 xhr.setRequestHeader("Content-Type", "application/json")
-                xhr.send(JSON.stringify({session: session, enabled: enable}))
+                const payload = enable
+                    ? {session: owner, enabled: true, webEngine: targetEngine, expected: expected}
+                    : {session: owner, enabled: false}
+                xhr.send(JSON.stringify(payload))
             } catch (e) {
                 detach()
             }
@@ -445,15 +508,21 @@ Item {
             onTriggered: webPanel.detach()
         }
         Text {
+            anchors.left: parent.left
+            anchors.right: webBack.left
+            anchors.rightMargin: access.gap
             height: access.buttonHeight
             verticalAlignment: Text.AlignVCenter
             text: "Web search"
+            textFormat: Text.PlainText
+            elide: Text.ElideRight
             font.pixelSize: Math.round(access.em * 1.27)
             font.weight: Font.DemiBold
         }
         KeyButton {
             id: webBack
             objectName: "webBack"
+            pressScope: access.readScope
             anchors.right: parent.right
             width: Math.round(access.em * 4.4)
             height: access.buttonHeight
@@ -461,59 +530,87 @@ Item {
             enabled: !webPanel.pending
             onClicked: webPanel.hide()
         }
-        Column {
+        Text {
+            id: webLead
+            objectName: "webLead"
+            y: webBack.height + access.gap
             width: parent.width
-            y: webBack.height + 2 * access.gap
-            spacing: access.wide ? access.gap : 2 * access.gap
+            text: webPanel.disclosure
+            textFormat: Text.PlainText
+            wrapMode: Text.WordWrap
+            font.pixelSize: access.wide ? Math.round(access.em * 0.94) : access.em
+            font.weight: Font.DemiBold
+        }
+        Flickable {
+            id: webDetailsScroll
+            objectName: "webDetailsScroll"
+            y: webLead.y + webLead.height + access.gap
+            width: parent.width
+            readonly property real reserved: access.gap + access.buttonHeight
+                + (webError.visible ? access.gap + webError.implicitHeight : 0)
+            height: Math.min(webDetails.height, Math.max(0, webPanel.height - y - reserved))
+            contentWidth: width
+            contentHeight: webDetails.height
+            interactive: contentHeight > height
+            boundsBehavior: Flickable.StopAtBounds
+            flickableDirection: Flickable.VerticalFlick
+            clip: true
             Text {
-                width: parent.width
-                text: webPanel.disclosure
+                id: webDetails
+                objectName: "webDetails"
+                width: webDetailsScroll.width
+                text: "Exa replaces DuckDuckGo with no fallback. InkBot contacts Exa only when the AI requests a search, sending your IP address, any date filter and AI-chosen terms, which can include private details. No result page is opened. Web can also change OpenRouter routes and prices.\n\n"
+                      + (webPanel.needsChoice
+                         ? "Choosing saves your preference across supported chats, providers and restarts, then returns to your draft without sending. Does not change document access."
+                         : "Applies to all supported chats and providers on this tablet, including after restart. Does not change document access.")
+                textFormat: Text.PlainText
                 wrapMode: Text.WordWrap
-                font.pixelSize: access.em
-                font.weight: Font.DemiBold
+                font.pixelSize: Math.round(access.em * (access.wide ? 0.9 : 0.95))
             }
-            Text {
-                width: parent.width
-                text: "InkBot contacts DuckDuckGo only when the AI requests a search. The AI chooses the search terms, which can include private details. No result page is opened."
-                wrapMode: Text.WordWrap
-                font.pixelSize: access.em
-            }
-            Text {
-                width: parent.width
-                text: "Applies to all supported chats on this tablet, including after restart. Does not change document access."
-                wrapMode: Text.WordWrap
-                font.pixelSize: access.em
-            }
+        }
+        Item {
+            id: webActions
+            y: webDetailsScroll.y + webDetailsScroll.height + access.gap
+            width: parent.width
+            height: access.buttonHeight
             KeyButton {
                 objectName: "webToggle"
                 pressScope: access.readScope
-                width: parent.width
+                visible: webPanel.showToggle
+                x: 0
+                width: webPanel.showKeepOff ? Math.floor((parent.width - access.gap) / 2) : parent.width
                 height: access.buttonHeight
                 text: webPanel.pending ? "Saving…" :
                       webPanel.unconfirmed ? (webPanel.requestedOn ? "Retry turning on" : "Retry saving Off") :
-                      webPanel.allowed ? "Turn off" : "Turn on"
-                enabled: access.canChangeSettings && webPanel.available
+                      webPanel.allowed ? "Turn off" : "Use Exa"
+                enabled: access.canChangeSettings && webPanel.available && !webPanel.pending
                 selected: true
-                onClicked: webPanel.save(webPanel.unconfirmed ? webPanel.requestedOn : !webPanel.allowed)
-            }
-            Text {
-                objectName: "webError"
-                visible: webPanel.unconfirmed && !webPanel.pending
-                width: parent.width
-                text: webPanel.warning
-                wrapMode: Text.WordWrap
-                font.pixelSize: access.em
-                font.weight: Font.DemiBold
+                onClicked: webPanel.save(webPanel.unconfirmed ? webPanel.requestedOn : webPanel.choiceState !== "on")
             }
             KeyButton {
                 objectName: "webKeepOff"
                 pressScope: access.readScope
-                visible: webPanel.unconfirmed && webPanel.requestedOn && !webPanel.pending
-                width: parent.width
+                visible: webPanel.showKeepOff
+                anchors.right: parent.right
+                width: webPanel.showToggle ? parent.width - Math.floor((parent.width - access.gap) / 2) - access.gap : parent.width
                 height: access.buttonHeight
-                text: "Save Off instead"
+                text: webPanel.needsChoice ? "Keep Web off" : webPanel.unconfirmed ? "Save Off instead" : "Save Off"
+                enabled: access.canChangeSettings && webPanel.available && !webPanel.pending
+                selected: !webPanel.showToggle
                 onClicked: webPanel.save(false)
             }
+        }
+        Text {
+            id: webError
+            objectName: "webError"
+            visible: (webPanel.unconfirmed || webPanel.mismatch) && !webPanel.pending
+            y: webActions.y + webActions.height + access.gap
+            width: parent.width
+            text: webPanel.warning
+            textFormat: Text.PlainText
+            wrapMode: Text.WordWrap
+            font.pixelSize: access.wide ? Math.round(access.em * 0.92) : access.em
+            font.weight: Font.DemiBold
         }
     }
 

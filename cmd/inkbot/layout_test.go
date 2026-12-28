@@ -79,7 +79,7 @@ func TestLayoutPersistence(t *testing.T) {
 		t.Fatal("layout settings not private")
 	}
 	live := streamBridge(t, "custom", func(*http.Request) (*http.Response, error) { t.Fatal("layout contacted provider"); return nil, nil })
-	live.search = func(context.Context, string) ([]webResult, error) {
+	live.search = func(context.Context, string, string) ([]webResult, error) {
 		t.Fatal("layout performed web search")
 		return nil, nil
 	}

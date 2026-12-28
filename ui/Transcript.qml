@@ -680,6 +680,8 @@ Item {
                             visible: !!text
                             width: parent.width
                             text: bubble.webStatus === "unavailable" ? "Web search unavailable" :
+                                  bubble.webStatus === "limited" ? "Exa rate limit reached" :
+                                  bubble.webStatus === "denied" ? "Exa access denied" :
                                   bubble.webStatus === "empty" ? "No web results" : ""
                             textFormat: Text.PlainText
                             wrapMode: Text.WordWrap

@@ -253,6 +253,7 @@ stage; echo corrupt >> "$stage/xovi.tar.gz"; reject action install absent absent
 stage; : > "$lab/fail"; reject action install absent absent stock; clean; rm "$lab/fail"
 [ ! -e "$lab/stopped" ] && [ ! -e "$xovi" ] && [ ! -e "$app" ]
 stage; action install absent absent stock
+[ ! -e "$home/.config/inkbot-web" ] && [ ! -L "$home/.config/inkbot-web" ]
 registered() {
     [ -f "$marker" ] && [ ! -L "$marker" ] && [ "$(stat -c '%a:%h:%s' "$marker")" = 600:1:72 ] &&
         printf '0.14.0 %s\n' "$new" | cmp -s - "$marker"
@@ -349,7 +350,8 @@ record=$(printf '%064d.json' 1)
 printf 'synthetic thread\n' > "$history/$record"
 printf 'interrupted write' > "$history/.pending-$record"
 printf '{"dock":"bottom","side":5100,"bottom":3500}\n' > "$layout/settings.json"
-printf '{"enabled":false}\n' > "$web/settings.json"
+web_record='{"enabled":false}'
+printf '%s\n' "$web_record" > "$web/settings.json"
 printf '{"text":false,"library":true,"images":false}\n' > "$access/settings.json"
 preference_stats() {
     stat -c '%i:%a:%y' "$history/$record" "$history/.pending-$record" "$web/settings.json" "$access/settings.json" "$layout/settings.json"
@@ -359,7 +361,7 @@ preferences_unchanged() {
     preference_stats | cmp -s - "$lab/initial-stats"
     printf 'synthetic thread\n' | cmp -s - "$history/$record"
     printf 'interrupted write' | cmp -s - "$history/.pending-$record"
-    printf '{"enabled":false}\n' | cmp -s - "$web/settings.json"
+    printf '%s\n' "$web_record" | cmp -s - "$web/settings.json"
     printf '{"text":false,"library":true,"images":false}\n' | cmp -s - "$access/settings.json"
     printf '{"dock":"bottom","side":5100,"bottom":3500}\n' | cmp -s - "$layout/settings.json"
 }
@@ -438,5 +440,17 @@ echo 'INKBOT_FLAGS=-chatgpt' > "$app/chatgpt.env"; ln -s "$app/chatgpt.env" "$ap
 for old in $previous; do upgrade armv7 "$old" manual; done
 mv "$home/.inkbot-previous-0.13.0" "$lab/manual-armv7"
 upgrade armv7 0.13.0 registered
+# Installing must never translate an earlier On choice into Exa consent,
+# or clear an existing named choice when returning from a rollback.
+for state in legacy exa; do
+    mv "$home/.inkbot-previous-0.13.0" "$lab/before-$state"
+    case $state in
+        legacy) web_record='{"enabled":true}' ;;
+        exa) web_record='{"enabled":true,"engine":"exa"}' ;;
+    esac
+    printf '%s\n' "$web_record" > "$web/settings.json"
+    preference_stats > "$lab/initial-stats"
+    upgrade armv7 0.13.0 registered
+done
 [ ! -s "$lab/events" ]
 echo 'Standalone tablet probe, consent boundaries, archive checks, recovery, upgrade, health and cleanup passed.'

@@ -14,7 +14,8 @@ const session = 'a'.repeat(32), thread = 'b'.repeat(32), revision = '1'.repeat(3
 const health = {
     ok: true, session, provider: 'openrouter', openRouterModel: 'lab/atlas', demo: false,
     version: '0.12.0', updates: true, layout: { dock: 'side', side: 0, bottom: 0 },
-    history: true, historyThreads: true, documents: true, documentActions: true, webSearch: true,
+    history: true, historyThreads: true, documents: true, documentActions: true,
+    webEngine: 'exa', webSearch: true, webPending: false, // fixture already chose Exa
     documentAccess: { text: true, library: true, images: true },
 };
 const pairs = [
@@ -48,7 +49,7 @@ const server = createServer(async (req, res) => {
         res.end(JSON.stringify(body));
     };
     if (req.method === 'GET' && req.url === `/${nonce}`) return send({ nonce });
-    if (req.method === 'GET' && req.url === '/health') return send(health);
+    if (req.method === 'GET' && req.url === '/health' && req.headers['x-inkbot-web'] === '2') return send(health);
     let raw = '';
     for await (const chunk of req) raw += chunk;
     const data = JSON.parse(raw || '{}');
@@ -63,7 +64,8 @@ const server = createServer(async (req, res) => {
                 return send({ remember: true, thread, revision: '2'.repeat(32) });
             }
         }
-        if (req.url === '/v1/chat' && data.messages?.length === 11 && data.webSearch && data.documents?.sourcePages
+        if (req.url === '/v1/chat' && data.messages?.length === 11 && data.webSearch === true && data.webEngine === 'exa'
+                && req.headers['x-inkbot-web-status'] === '1' && data.documents?.sourcePages
                 && data.documents.library && data.documents.images) {
             const prompt = data.messages.at(-1).text;
             if (prompt === 'Show an unavailable reply') {

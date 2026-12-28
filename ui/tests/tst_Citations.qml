@@ -65,7 +65,7 @@ Rectangle {
         }
 
         function test_mixed() {
-            const message = reply({sources: [label, "Other · page 5", "Another credit", "Web · Page 4 · example.invalid"],
+            const message = reply({sources: [label, "Other · page 5", "Another credit", "Web · 2026-01-02 · Page 4 · example.invalid"],
                                    sourcePages: [3, 0, 6, 0], sourcePageKeys: [page, "", other, ""]})
             thread.messages = [{role: "user", text: "Question", includedSelection: true}, message]
             waitForRendering(thread, 150)
@@ -154,6 +154,18 @@ Rectangle {
             thread.messages = [reply({webStatus: "empty"})]
             compare(target("webStatus").text, "No web results")
             compare(target("webStatus").textFormat, Text.PlainText)
+            for (const item of [{status: "limited", label: "Exa rate limit reached"},
+                                {status: "denied", label: "Exa access denied"}]) {
+                thread.messages = [{role: "assistant", pending: true}]
+                thread.partial = "First words"
+                thread.tailWebStatus = item.status
+                compare(target("webStatus").text, item.label)
+                compare(target("webStatus").textFormat, Text.PlainText)
+                thread.messages = [reply({webStatus: item.status})]
+                thread.tailWebStatus = ""
+                compare(target("webStatus").text, item.label)
+                compare(target("webStatus").textFormat, Text.PlainText)
+            }
             for (const status of [null, false, ["unavailable"], "<img src='file:///never-read'>"]) {
                 thread.messages = [{role: "assistant", text: "OK", webStatus: status}]
                 verify(!findChild(thread, "webStatus"))

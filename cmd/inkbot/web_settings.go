@@ -10,7 +10,6 @@ import (
 	"net/http"
 	"os"
 	"path/filepath"
-	"strings"
 	"sync"
 	"syscall"
 	"unicode/utf8"
@@ -24,10 +23,20 @@ type webSettings struct {
 	off bool
 }
 
+// The empty choice means unavailable. Neither the old default (no file)
+// nor the legacy On switch gave permission to send search terms to Exa.
+type webChoice string
+
 const (
 	webSettingsDir = "inkbot-web"
-	webSettingOn   = `{"enabled":true}`
+	webEngine      = "exa"
+	webLegacyOn    = `{"enabled":true}`
+	webSettingOn   = `{"enabled":true,"engine":"exa"}` + "\n"
 	webSettingOff  = `{"enabled":false}`
+
+	webPending webChoice = "pending"
+	webOff     webChoice = "off"
+	webOn      webChoice = "on"
 )
 
 // Each preference uses an independent, fixed private directory. Neither
@@ -52,38 +61,67 @@ func readSetting(name string) ([]byte, error) {
 	return readPrivateProfile(path)
 }
 
-func (b *bridge) webPreference() (enabled, available bool) {
+func webRecord(data []byte) webChoice {
+	switch string(data) {
+	case webSettingOn:
+		return webOn
+	case webLegacyOn, webLegacyOn + "\n":
+		return webPending
+	case webSettingOff, webSettingOff + "\n":
+		return webOff
+	}
+	return ""
+}
+
+func (s *webSettings) loadLocked() (webChoice, bool) {
+	data, err := readSetting(webSettingsDir)
+	var choice webChoice
+	switch {
+	case errors.Is(err, errProfileMissing):
+		choice = webPending
+	case err == nil:
+		choice = webRecord(data)
+	}
+	if choice == "" || choice == webOff {
+		s.off = true
+	}
+	if s.off {
+		return webOff, choice != ""
+	}
+	return choice, true
+}
+
+func (b *bridge) webPreference() webChoice {
 	if !b.webCapable() {
-		return false, false
+		return ""
 	}
 	b.web.mu.Lock()
 	defer b.web.mu.Unlock()
-	if b.web.off {
-		return false, true
-	}
-	data, err := readSetting(webSettingsDir)
-	// Boot and GET never create or repair files. Only genuine absence defaults on.
-	enabled = errors.Is(err, errProfileMissing) || (err == nil && strings.TrimSuffix(string(data), "\n") == webSettingOn)
-	b.web.off = !enabled
-	return enabled, true
+	choice, _ := b.web.loadLocked()
+	return choice
 }
 
-func (s *webSettings) save(enabled bool) bool {
+func (s *webSettings) save(enabled bool, expected webChoice) *problem {
 	s.mu.Lock()
 	defer s.mu.Unlock()
-	s.off = true
-	value := webSettingOff
+	current, valid := s.loadLocked()
+	// Never turn a stale first-use prompt into permission after another
+	// panel chose Off. Saving Off always narrows and is safe to repeat.
+	if valid && enabled && current != expected {
+		return &problem{http.StatusPreconditionFailed, "Web access changed. Check Web before turning it on."}
+	}
+	value := webSettingOff + "\n"
 	if enabled {
 		value = webSettingOn
 	}
-	if !saveSetting(webSettingsDir, []byte(value+"\n"), func(old []byte) bool {
-		text := strings.TrimSuffix(string(old), "\n")
-		return text == webSettingOn || text == webSettingOff
+	if !valid || !saveSetting(webSettingsDir, []byte(value), func(old []byte) bool {
+		return webRecord(old) != ""
 	}) {
-		return false
+		s.off = true
+		return &problem{http.StatusServiceUnavailable, "Web search is off for this session. Could not save the setting. Check permissions and free space."}
 	}
 	s.off = !enabled
-	return true
+	return nil
 }
 
 func saveSetting(name string, value []byte, recognized func([]byte) bool) bool {
@@ -105,21 +143,51 @@ func saveSetting(name string, value []byte, recognized func([]byte) bool) bool {
 
 func (b *bridge) serveWeb(w http.ResponseWriter, r *http.Request) {
 	var enabled bool
-	b.changeSetting(w, r, map[string]any{"enabled": &enabled}, func() {
+	var engine string
+	var expected webChoice
+	fields := map[string]any{"enabled": &enabled, "webEngine": &engine, "expected": &expected}
+	if !b.readSettingFields(w, r, fields) {
+		return
+	}
+	// Positive requests must name the recipient and the choice shown on
+	// screen. Off accepts only the original, two-field request.
+	if fields["enabled"] != nil || (!enabled && len(fields) != 2) ||
+		(enabled && (engine != webEngine || (expected != webPending && expected != webOff))) {
+		fail(w, http.StatusBadRequest, "Invalid Web setting request.")
+		return
+	}
+	b.withSettingSlot(w, r, func() {
 		if !b.webCapable() {
 			fail(w, http.StatusForbidden, "Web search is unavailable for this provider.")
 			return
 		}
-		if !b.web.save(enabled) {
-			fail(w, http.StatusServiceUnavailable, "Web search is off for this session. Could not save the setting. Check permissions and free space.")
+		if issue := b.web.save(enabled, expected); issue != nil {
+			fail(w, issue.status, issue.message)
 			return
 		}
-		writeJSON(w, http.StatusOK, map[string]bool{"enabled": enabled})
+		if enabled {
+			writeJSON(w, http.StatusOK, map[string]any{"enabled": true, "webEngine": webEngine})
+		} else {
+			writeJSON(w, http.StatusOK, map[string]bool{"enabled": false})
+		}
 	})
 }
 
 // Require a local POST, all named fields and the current bridge session.
 func (b *bridge) readSettingRequest(w http.ResponseWriter, r *http.Request, fields map[string]any) bool {
+	if !b.readSettingFields(w, r, fields) {
+		return false
+	}
+	if len(fields) != 0 {
+		fail(w, http.StatusBadRequest, "Invalid setting request.")
+		return false
+	}
+	return true
+}
+
+// Consumed keys are removed from fields. Callers check the remaining keys
+// against the allowed request shape before reserving a write.
+func (b *bridge) readSettingFields(w http.ResponseWriter, r *http.Request, fields map[string]any) bool {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", "POST")
 		fail(w, http.StatusMethodNotAllowed, "Use POST.")
@@ -142,7 +210,7 @@ func (b *bridge) readSettingRequest(w http.ResponseWriter, r *http.Request, fiel
 	var session string
 	fields["session"] = &session
 	dec := json.NewDecoder(bytes.NewReader(data))
-	if !utf8.Valid(data) || readChatObject(dec, fields) != nil || len(fields) != 0 || session == "" || len(bytes.TrimSpace(data[dec.InputOffset():])) != 0 {
+	if !utf8.Valid(data) || readChatObject(dec, fields) != nil || session == "" || len(bytes.TrimSpace(data[dec.InputOffset():])) != 0 {
 		fail(w, http.StatusBadRequest, "Invalid setting request.")
 		return false
 	}
@@ -154,9 +222,12 @@ func (b *bridge) readSettingRequest(w http.ResponseWriter, r *http.Request, fiel
 }
 
 func (b *bridge) changeSetting(w http.ResponseWriter, r *http.Request, fields map[string]any, apply func()) {
-	if !b.readSettingRequest(w, r, fields) {
-		return
+	if b.readSettingRequest(w, r, fields) {
+		b.withSettingSlot(w, r, apply)
 	}
+}
+
+func (b *bridge) withSettingSlot(w http.ResponseWriter, r *http.Request, apply func()) {
 	// Reserve the same slot as a chat before checking for an update handoff.
 	// A setting must not slip between a question's preflight and tool calls.
 	slot := &activeChat{done: make(chan struct{})}

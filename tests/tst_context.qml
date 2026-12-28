@@ -53,6 +53,12 @@ Item {
             tryVerify(() => chat.messages.length === count && !chat.busy && !chat.checking, 6000)
             verify(!chat.history.error && !chat.errorText && !chat.reviewOnly)
         }
+        function checkWeb(choice) {
+            verify(chat.web.available && !chat.web.editing && !chat.web.pending)
+            compare(chat.web.choiceState, choice)
+            compare(chat.web.needsChoice, choice === "pending")
+            compare(chat.web.allowed, choice === "on")
+        }
         function test_context() {
             const nonce = Qt.application.arguments.find(a => /^context-[0-9a-f]{32}$/.test(a))
             if (!nonce) skip("Use the isolated TestContextPanel fixture")
@@ -61,7 +67,9 @@ Item {
             paper.document = {id: spec.id, visibleName: "PRIVATE TITLE", pageCount: 2, idForPage: i => spec.pages[i]}
             tap("chatTab")
             waitForChat(18)
-            verify(chat.bottomDocked && chat.web.allowed && chat.history.remember)
+            verify(chat.bottomDocked && chat.history.remember)
+            const choice = spec.web === "legacy" ? "pending" : spec.web
+            checkWeb(choice)
             chat.draft = "TEXT_Q"
             tap("inkMode")
             tap("fullInk")
@@ -82,12 +90,15 @@ Item {
             compare(chat.draft, "TEXT_Q")
             compare(JSON.stringify(pad.snapshot()), ink)
             compare(fixture().chats, 0)
-            tap("send") // reviewed draft: reopen, never send with wider grants
+            checkWeb(choice)
+            tap("send") // reviewed draft: reopen, never prompt for Web or send with wider grants
+            verify(!chat.web.editing && control("contextSheet").active)
             tap("contextPreview")
             tap("contextSendOnce")
             waitForChat(20)
             compare(JSON.stringify(chat.messages[18].ink), ink)
             compare(chat.messages[19].text, "TEXT_REPLY")
+            checkWeb(choice)
 
             paper.page = 0
             chat.draft = "BOX_Q"
@@ -117,7 +128,8 @@ Item {
             fixture("/release")
             waitForChat(22)
             compare(chat.messages[21].text, "BOX_REPLY")
-            verify(chat.web.allowed && !chat.attachView && !chat.needsSelection)
+            verify(!chat.attachView && !chat.needsSelection)
+            checkWeb(choice)
             tap("closeChat")
         }
     }

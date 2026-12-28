@@ -55,13 +55,13 @@ func (s contextSource) valid() bool {
 type contextOwner struct {
 	session, profile, root string
 	access                 documentAccess
-	web, webAvailable      bool
+	web                    webChoice
 	chat                   os.FileInfo
 }
 
 func (o contextOwner) matches(now contextOwner) bool {
 	return o.session == now.session && o.profile == now.profile && o.root == now.root && o.access == now.access &&
-		o.web == now.web && o.webAvailable == now.webAvailable && sameContextFile(o.chat, now.chat)
+		o.web == now.web && sameContextFile(o.chat, now.chat)
 }
 
 // Check the effective registration and generation locally, without refreshing
@@ -71,7 +71,7 @@ func (b *bridge) contextOwner(id string) (contextOwner, *problem) {
 	if o.session == "" || o.root == "" || !o.access.Text {
 		return o, &problem{403, "Saved text is off or unavailable. Check Document access."}
 	}
-	o.web, o.webAvailable = b.webPreference() // a change cancels approval, never grants Web
+	o.web = b.webPreference() // a change cancels approval, never grants Web
 	var err error
 	o.profile, err = b.historyScope()
 	if err != nil || o.profile == "" || (b.history != nil && o.profile != b.history.scope) {

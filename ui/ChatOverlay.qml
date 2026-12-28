@@ -235,8 +235,9 @@ Item {
             else if (access.library)
                 notes.push("The AI can request excerpts from other saved files.")
         }
-        if (web.available && web.unconfirmed) notes.push(web.warning)
+        if (web.available && web.warning) notes.push(web.warning)
         else if (composingDraft && web.allowed) notes.push(web.disclosure)
+        else if (composingDraft && web.needsChoice) notes.push("Web is off until you choose Exa.")
         return notes.join(" ")
     }
 
@@ -610,7 +611,7 @@ Item {
             xhr.setRequestHeader("X-InkBot-Context", "1")
             xhr.setRequestHeader("X-InkBot-Access", "1")
             xhr.setRequestHeader("X-InkBot-Layout", "1")
-            xhr.setRequestHeader("X-InkBot-Web", "1")
+            xhr.setRequestHeader("X-InkBot-Web", "2")
             if (preparing)
                 xhr.setRequestHeader("X-InkBot-Cancel", "1")
             else
@@ -717,7 +718,9 @@ Item {
             fail("OpenRouter model changed. Nothing sent. Check the model and retry.")
             return
         }
-        if (preparing && !wasOffline && submission && submission.web !== web.allowed) {
+        if (preparing && !wasOffline && submission
+                && (submission.web !== (web.allowed && web.choiceState === "on" && web.engine === "exa")
+                    || submission.webState !== web.choiceState)) {
             fail("Web access changed. Nothing sent. Review Web before retrying.")
             return
         }
@@ -916,10 +919,12 @@ Item {
     function permissions() {
         // The ordinary stored grants never widen a selected box, even when
         // library and page images are both on. Unidentified files get none.
+        const webOn = web.allowed && web.choiceState === "on" && web.engine === "exa"
         return {target: pageIdentity(), conversation: threadScope(), revision: access.grantRevision, model: openRouterModel,
                 review: reviewSheet.active,
                 exposure: attachView || needsSelection ? pageContext.snapshot().rect : null,
-                web: web.allowed, view: attachView, text: access.useText, selection: needsSelection,
+                web: webOn, webEngine: webOn ? web.engine : "", webState: web.choiceState,
+                view: attachView, text: access.useText, selection: needsSelection,
                 library: !needsSelection && access.library, images: !needsSelection && access.images,
                 crop: access.selectionImages, requireCurrent: access.persistent}
     }
@@ -968,6 +973,13 @@ Item {
             openContextReview()
             return
         }
+        if (web.needsChoice && !web.unconfirmed) {
+            confirmClear = false
+            actionNote = errorText = ""
+            forceActiveFocus()
+            web.editing = true
+            return
+        }
         beginSend()
     }
 
@@ -984,6 +996,10 @@ Item {
         if (!verifyDocument()) return
         if (!consentCurrent()) {
             fail("Page or document access changed. Nothing sent. Review your settings.")
+            return
+        }
+        if (!submission.review && web.needsChoice && !web.unconfirmed) {
+            fail("Choose Web settings before sending.")
             return
         }
         const current = ++attempt
@@ -1030,8 +1046,10 @@ Item {
                 const body = {session: session, messages: history.concat([user])}
                 if (requestId)
                     body.requestId = requestId
-                if (submission.web)
+                if (submission.web) {
                     body.webSearch = true
+                    body.webEngine = submission.webEngine
+                }
                 if (fields && fields.context)
                     body.context = fields.context
                 if (fields && fields.documents) {
@@ -1076,7 +1094,7 @@ Item {
         const pageKey = (body.review && body.review.source.pageId) || (body.documents && body.documents.pageId)
                      || (historyThreads && history.remember && page ? pageContext.pageKey(page) : "")
         const xhr = createRequest()
-        const webTurn = body.webSearch === true
+        const webTurn = body.webSearch === true && body.webEngine === "exa"
         tail = null
         turn = {
             draft: saveDraft(), user: user, conversation: submission.conversation,
@@ -1144,7 +1162,8 @@ Item {
     }
 
     function knownWebStatus(value) {
-        return value === "empty" || value === "unavailable" || value === "unused" || value === "rejected"
+        return value === "empty" || value === "unavailable" || value === "limited"
+               || value === "denied" || value === "unused" || value === "rejected"
     }
 
     function terminalReply(event, fields) {
@@ -2051,7 +2070,8 @@ Item {
                 width: Math.max(0, parent.width - x - sharing.inset)
                 height: sharing.line
                 verticalAlignment: Text.AlignVCenter
-                text: chat.reviewOnly ? "Web: not used" : !chat.web.available ? "Web unavailable" : chat.web.allowed ? "Web: On" : "Web: Off"
+                text: chat.reviewOnly ? "Web: not used" : !chat.web.available ? "Web unavailable" :
+                      chat.web.needsChoice ? "Web: Choose" : chat.web.allowed ? "Web: On" : "Web: Off"
                 font.pixelSize: historyLabel.font.pixelSize
                 fontSizeMode: Text.HorizontalFit
                 minimumPixelSize: Math.round(chat.em * 0.7)
@@ -2265,8 +2285,11 @@ Item {
                     objectName: "webButton"
                     sourceSheet: "sharing"
                     offered: chat.web.available
-                    text: chat.web.allowed ? "Web: On" : "Web: Off"
-                    detail: chat.web.unconfirmed ? "Could not save. Tap to review." : "AI searches via DuckDuckGo"
+                    text: chat.web.needsChoice ? "Web: Choose" : chat.web.allowed ? "Web: On" : "Web: Off"
+                    detail: chat.web.unconfirmed ? "Could not save. Tap to review." :
+                            chat.web.mismatch ? "Off here, saved On. Tap to review." :
+                            chat.web.needsChoice ? "Choose Exa or keep Web off" :
+                            "AI searches via Exa"
                     selected: chat.web.allowed
                     available: chat.actionsAvailable
                     onActivated: { chat.leaveSheet(); chat.web.editing = true }

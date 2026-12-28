@@ -32,10 +32,22 @@ func wizardMarkup(t *testing.T, v wizardView) string {
 func TestWizardPrivacyNotices(t *testing.T) {
 	// Demo activates on the first choice, saved profiles skip new settings,
 	// and dedicated ChatGPT sign-in bypasses the wizard altogether.
-	for _, text := range []string{"on by default", "live chats with tools", "local models", "chat or notes", "DuckDuckGo", "no API key", "may cost extra", "Sharing → Web: On → Turn off", "across providers"} {
-		if !strings.Contains(webSearchNotice, text) {
+	web := strings.Join(strings.Fields(webSearchNotice), " ")
+	if strings.Contains(web, "on by default") || strings.Contains(web, "to DuckDuckGo") {
+		t.Fatal("obsolete Web default or search recipient")
+	}
+	for _, text := range []string{"Exa replaces DuckDuckGo", "no fallback", "Setup does not approve Exa", "Saved Web Off stays off",
+		"Use Exa or Keep Web off", "tap Send again", "old Web On", "live chats with tools", "local models",
+		"send Exa terms from your chat or notes", "IP address", "date filter", "no API key", "model requests may cost more",
+		"OpenRouter routes and prices", "Sharing → Web: On → Turn off", "across providers"} {
+		if !strings.Contains(web, text) {
 			t.Errorf("missing web search disclosure: %q", text)
 		}
+	}
+	signIn := httptest.NewRecorder()
+	renderLogin(signIn, loginView{})
+	if before, _, found := strings.Cut(signIn.Body.String(), `action="/authorize"`); !found || !strings.Contains(before, webSearchNotice) {
+		t.Fatal("explain Web before starting dedicated ChatGPT sign-in")
 	}
 	login := httptest.NewRecorder()
 	renderLogin(login, loginView{Models: []planModel{{Slug: "test"}}})
@@ -129,7 +141,8 @@ func TestWizardUISettings(t *testing.T) {
 			}
 			if !strings.Contains(s, `name="model"`) || strings.Contains(s, `action="/reuse"`) ||
 				strings.Contains(s, `name="tools" value="yes" checked`) != (mode != "live") ||
-				strings.Contains(s, "Allow document tools and web search") != (mode != "live") {
+				strings.Contains(s, "Allow document tools and web search") != (mode != "live") ||
+				strings.Contains(s, "Checking this box does not approve Exa") != (mode != "live") {
 				t.Error("unexpected model or tools settings")
 			}
 			for _, field := range []string{`name="base_url"`, `name="allow_http" value="yes">`, `name="disable_streaming" value="yes">`, "unencrypted HTTP"} {

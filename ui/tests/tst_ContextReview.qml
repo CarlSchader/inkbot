@@ -97,9 +97,10 @@ Item {
         function health(extra = {}) {
             const x = take("/health")
             compare(x["X-InkBot-Context"], "1")
+            compare(x["X-InkBot-Web"], "2")
             x.reply(Object.assign({ok: true, demo: false, session, provider: "custom", documents: true,
-                documentAccess: on, documentActions: true, webSearch: true, documentPreview: true,
-                requestId: "d".repeat(32)}, extra))
+                documentAccess: on, documentActions: true, webEngine: "exa", webSearch: true, webPending: false,
+                documentPreview: true, requestId: "d".repeat(32)}, extra))
         }
         function chooseReview() {
             tap("toolsButton")
@@ -319,7 +320,7 @@ Item {
             tap("send")
             health()
             const x = take("/v1/chat")
-            verify(!x.body.review && x.body.documents.selection && x.body.webSearch)
+            verify(!x.body.review && x.body.documents.selection && x.body.webSearch && x.body.webEngine === "exa")
             compare(x["X-InkBot-Web-Status"], "1")
             compare(x.body.messages, prior.concat([user]))
             x.reply({reply: "ordinary"})
@@ -799,7 +800,7 @@ Item {
             discarded()
             verify(chat.reviewOnly && chat.needsSelection && chat.web.allowed)
             verify(control("webDisclosure").text.includes("No earlier messages"))
-            verify(!control("webDisclosure").text.includes("DuckDuckGo"))
+            verify(!control("webDisclosure").text.includes("Exa") && !control("webDisclosure").text.includes("DuckDuckGo"))
             tap("toolsButton")
             tap("clearSelection")
             verify(chat.reviewOnly && !chat.needsSelection && !chat.permissions().crop)
@@ -831,7 +832,7 @@ Item {
             const paid = take("/v1/chat")
             compare(paid.body.messages.length, 1)
             compare(JSON.stringify(paid.body.messages[0].ink), sketch)
-            verify(paid.body.review && !paid.body.webSearch && !paid.body.documents)
+            verify(paid.body.review && paid.body.webSearch === undefined && paid.body.webEngine === undefined && !paid.body.documents)
             tap("typeMode")
             tap("key_q")
             paid.reply({error: "No response"}, 502)
@@ -891,6 +892,45 @@ Item {
             compare(button.visible, row.tag === "off")
             verify(!chat.contextReady && !button.enabled)
             tap("sheetBack")
+        }
+        function test_reviewNeverPromptsPendingWeb() {
+            const pending = {webEngine: "exa", webSearch: false, webPending: true}
+            health(pending)
+            chat.draft = user.text
+            chat.messages = prior
+            compare(control("webSummary").text, "Web: Choose")
+            verify(control("webDisclosure").text.includes("choose Exa"))
+            verify(chat.web.needsChoice && !chat.web.allowed)
+            // Reviewing saved content never opens the Exa choice sheet and
+            // never sends Web fields, even while ordinary Web is pending.
+            chooseReview()
+            const x = prepare("whole")
+            x.reply(shown)
+            tap("contextSendOnce")
+            health(pending)
+            const paid = take("/v1/chat")
+            compare(paid["X-InkBot-Web-Status"], undefined)
+            compare(paid.body, {session, requestId: "d".repeat(32), messages: [user], review: {ticket, source: x.body.source}})
+            verify(!chat.web.editing && chat.web.needsChoice && !chat.web.allowed)
+            paid.reply({reply: "Reviewed without web."})
+            verify(!chat.reviewOnly && chat.web.needsChoice && !chat.web.allowed)
+            // A locked draft returns to the saved-content review sheet, never
+            // the Exa prompt; changing Web state mid-health still fails closed.
+            chat.draft = user.text
+            chooseReview()
+            prepare("whole").reply(shown)
+            tap("contextCancel")
+            discarded()
+            verify(chat.reviewOnly && chat.web.needsChoice)
+            compare(control("webSummary").text, "Web: not used")
+            tap("send")
+            verify(control("contextSheet").active && !chat.web.editing && !chat.sent.length)
+            prepare("whole").reply(shown)
+            tap("contextSendOnce")
+            health({webEngine: "exa", webSearch: false, webPending: false})
+            discarded()
+            verify(!chat.request && !chat.preparing && !control("contextSheet").active && chat.reviewOnly)
+            verify(control("chatError").text.includes("Web access changed"))
         }
     }
 }

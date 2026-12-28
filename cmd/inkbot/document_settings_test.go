@@ -104,7 +104,10 @@ func TestRunningOpenRouterModel(t *testing.T) {
 
 func TestDocumentAccessPersistence(t *testing.T) {
 	actionLibrary(t)
-	b := &bridge{session: "first", search: func(context.Context, string) ([]webResult, error) { t.Fatal("settings contacted web"); return nil, nil }}
+	b := &bridge{session: "first", search: func(context.Context, string, string) ([]webResult, error) {
+		t.Fatal("settings contacted web")
+		return nil, nil
+	}}
 	all := documentAccess{true, true, true}
 	accessHealth(t, b, nil, "")
 	accessHealth(t, b, &all, "", "1")
@@ -136,7 +139,7 @@ func TestDocumentAccessPersistence(t *testing.T) {
 		}
 		next := &bridge{session: "other", completions: &completionsClient{profile: providerProfile{Provider: "custom", Tools: true}}}
 		accessHealth(t, next, &choice, "", "1")
-		webHealth(t, b, false, "1")
+		webHealth(t, b, webOff, "2")
 	}
 	// A removed setting must not silently lift an observed opt-out.
 	partial := documentAccess{Text: true, Images: true}

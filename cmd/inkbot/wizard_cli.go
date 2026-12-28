@@ -14,11 +14,14 @@ Turning off saving in Chats → Settings deletes all chats for this document
 and provider profile. Ordinary live questions include up to five recent
 exchanges from the active chat, even with saving off.`
 
-const webSearchNotice = `Web search is on by default in live chats with tools, even with local models.
-InkBot can send terms the model picks from your chat or notes to DuckDuckGo.
-Search needs no API key. Tool calls may cost extra. On OpenRouter, enabling
-Web can change the route and price.
-To opt out, tap Sharing → Web: On → Turn off. This is saved across providers.`
+const webSearchNotice = `Exa replaces DuckDuckGo for Web search. There is no fallback.
+Setup does not approve Exa. Saved Web Off stays off. If asked on the tablet,
+choose Use Exa or Keep Web off, then tap Send again. This includes upgrades
+from the old Web On setting. In live chats with tools and Web on, even
+local models can ask InkBot to send Exa terms from your chat or notes.
+Exa sees your IP address and any date filter. Search needs no API key.
+Extra model requests may cost more. Web can change OpenRouter routes and prices.
+To opt out later, tap Sharing → Web: On → Turn off. Your choice applies across providers.`
 
 const documentAccessNotice = `Saved text, Search library and Saved images are on by default in live chats
 with tools. For ordinary questions, models may request excerpts from other

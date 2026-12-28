@@ -189,6 +189,7 @@ body{font:17px/1.5 system-ui,sans-serif;color:#181818;margin:10vh auto;padding:0
 <button type="submit">Use ChatGPT plan</button></form>
 {{else}}<h1>Connect InkBot to ChatGPT</h1>
 <p>Sign in on OpenAI’s site and allow ChatGPT plan usage. InkBot cannot read your ChatGPT conversations. Your tablet will store its own authorization. No API key is needed.</p>
+<p>` + webSearchNotice + `</p>
 <form method="post" action="/authorize">{{if .Accounts}}<label>ChatGPT registration<select name="account">{{range $i,$a := .Accounts}}<option value="{{$a.ClientID}}" {{if eq $a.ClientID $.Selected}}selected{{end}}>Profile {{$i}} {{if $a.Email}}· {{$a.Email}}{{end}} {{if eq $a.ClientID $.Selected}}(active){{end}}</option>{{end}}<option value="">Add another account or workspace</option></select></label><label><input type="checkbox" name="consent" value="yes"> Ask again for plan access if previously declined</label>{{end}}
 <button type="submit">Continue with ChatGPT</button></form>{{end}}
 <p><a href="https://chatgpt.com/settings/usage" rel="noreferrer" target="_blank">Manage usage</a></p>

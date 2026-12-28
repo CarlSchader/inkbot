@@ -23,6 +23,12 @@ import (
 // A nonce gates the fixture before any question can be submitted; the model
 // and saved files are synthetic. No request can leave the test transport.
 func TestContextPanel(t *testing.T) {
+	for _, web := range []string{"pending", "legacy", "on", "off"} {
+		t.Run(web, func(t *testing.T) { testContextPanel(t, web) })
+	}
+}
+
+func testContextPanel(t *testing.T, web string) {
 	root := selectedNotebook(t)
 	id := fixtureUUID(1)
 	name := id + "/" + fixtureUUID(10000) + ".rm"
@@ -36,12 +42,12 @@ func TestContextPanel(t *testing.T) {
 	started, release := make(chan struct{}), make(chan struct{})
 	b := reviewBridge(t, "custom", func(r *http.Request) (*http.Response, error) {
 		data, err := io.ReadAll(r.Body)
-		if err != nil || historyLeak.Match(data) || threadWireLeak.Match(data) {
+		if err != nil || r.Header.Get("Authorization") != "" || historyLeak.Match(data) || threadWireLeak.Match(data) {
 			t.Error("local fields exposed")
 			return nil, errors.New("invalid payload")
 		}
 		wire := string(data)
-		for _, forbidden := range []string{"PRIVATE", "OLD_PAIR", "Book", "Current notebook location", `"tools"`, `"ticket"`, "stamp", "viewport"} {
+		for _, forbidden := range []string{"PRIVATE", "OLD_PAIR", "Book", "Current notebook location", `"tools"`, `"ticket"`, "stamp", "viewport", "webSearch", "webEngine", "search_web"} {
 			if strings.Contains(wire, forbidden) {
 				t.Error("widened review grant or leaked history")
 			}
@@ -71,6 +77,21 @@ func TestContextPanel(t *testing.T) {
 		t.Error("unapproved provider call")
 		return nil, errors.New("extra call")
 	})
+	b.completions.profile.APIKey = "" // the custom fixture must also work without a key
+	switch web {
+	case "legacy":
+		path, err := settingPath(webSettingsDir, true)
+		if err != nil {
+			t.Fatal(err)
+		}
+		if err := os.WriteFile(path, []byte(webLegacyOn+"\n"), 0600); err != nil {
+			t.Fatal(err)
+		}
+	case "on":
+		enableTestWeb(t, b)
+	case "off":
+		webChange(t, b, false, 200)
+	}
 	threadBridge(t, actionHome(t), b)
 	defer b.history.close()
 	revision := loadThread(t, b, id).Revision
@@ -87,7 +108,8 @@ func TestContextPanel(t *testing.T) {
 		switch r.URL.Path {
 		case "/fixture":
 			w.Header().Set("Cache-Control", "no-store")
-			writeJSON(w, 200, map[string]any{"token": nonce, "id": id, "pages": []string{fixtureUUID(10000), fixtureUUID(10001)}, "chats": chats.Load()})
+			writeJSON(w, 200, map[string]any{"token": nonce, "id": id, "pages": []string{fixtureUUID(10000), fixtureUUID(10001)},
+				"chats": chats.Load(), "web": web})
 			return
 		case "/fixture/started":
 			select {
@@ -110,6 +132,9 @@ func TestContextPanel(t *testing.T) {
 		case "/v1/document-discard":
 			discards.Add(1)
 		case "/health", "/v1/history":
+			if h := r.Header.Values("X-InkBot-Web"); r.URL.Path == "/health" && (len(h) != 1 || h[0] != "2") {
+				t.Error("missing named Web preference negotiation")
+			}
 		default:
 			t.Error("unexpected local operation")
 			w.WriteHeader(404)
@@ -139,6 +164,25 @@ func TestContextPanel(t *testing.T) {
 	}
 	if calls.Load() != 2 || chats.Load() != 2 || previews.Load() != 5 || discards.Load() != 2 {
 		t.Fatalf("unexpected counts: provider %d chat %d preview %d discard %d", calls.Load(), chats.Load(), previews.Load(), discards.Load())
+	}
+	data, err := readSetting(webSettingsDir)
+	switch web {
+	case "pending":
+		if !errors.Is(err, errProfileMissing) {
+			t.Fatalf("review created Web settings: %v", err)
+		}
+	case "legacy":
+		if err != nil || string(data) != webLegacyOn+"\n" {
+			t.Fatal("review modified legacy Web settings")
+		}
+	case "on":
+		if err != nil || string(data) != webSettingOn {
+			t.Fatal("review modified Exa Web settings")
+		}
+	case "off":
+		if err != nil || string(data) != webSettingOff+"\n" {
+			t.Fatal("review modified Web opt-out")
+		}
 	}
 	path := threadPath(b, id)
 	saved, err := os.ReadFile(path)

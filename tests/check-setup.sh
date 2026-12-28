@@ -167,18 +167,23 @@ def check(case, args=(), probe=current, answers='yes\n'*6, success=True, require
     assert events.count('master')<=1 and (not events or case=='busy' or events[-1]=='exit'),(case,events)
     assert (b'b9'*24 in out)==(case in ('no-open','opener-failed')), (case,out)
     assert b'malicious' not in out
-    if success or case in ('decline-update','decline-install'):
+    if success or case in ('decline-update','decline-install','manual-decline','decline-activation','resume-cancel'):
         assert b'Saved text, Search library and Saved images are on by default' in out
         assert b'one saved page' in out and b'without a preview' in out and b'other documents' in out
         assert 'Sharing → Document access and turn off Saved text'.encode() in out and b'Choices persist across providers' in out
         assert b'Crop image and Attach view each need separate approval' in out
-        assert b'Web search is on by default in live chats with tools' in out and b'local model' in out
+        engine = b'Exa replaces DuckDuckGo for Web search. There is no fallback. Setup does not approve Exa.'
+        assert engine in out and b'Web search is on by default' not in out and b'to DuckDuckGo' not in out
+        assert b'Saved Web Off stays off' in out and b'old Web On' in out
+        assert b'Use Exa or Keep Web off on the tablet, then tap Send again' in out
+        assert b'local model' in out and b'send Exa terms from your chat or notes' in out
+        assert b'IP address and any date filter' in out and b'Extra model requests may cost more' in out
         web_off = 'Sharing → Web: On → Turn off'.encode()
-        assert b'chat or notes to DuckDuckGo' in out and web_off in out
+        assert web_off in out and b'choice applies across providers' in out
         routing = b'On OpenRouter with Web on, requiring tool support can change the route and price. InkBot does not change your selected model ID.'
         assert routing in out
         if b'Type yes to continue:' in out:
-            assert out.index(b'Document access') < out.index(b'DuckDuckGo') < out.index(routing) < out.index(web_off) < out.index(b'Type yes to continue:')
+            assert out.index(b'Document access') < out.index(engine) < out.index(routing) < out.index(web_off) < out.index(b'Type yes to continue:')
     if success and 'activate' in events:
         assert b'InkBot speech bubble near the upper right' in out and 'Menu → Bottom or Menu → Side'.encode() in out
         assert 'Ink → Expand'.encode() in out and b'Done returns to your draft without sending or writing on the page' in out

@@ -173,7 +173,7 @@ input[type=checkbox]{margin:.24rem .55rem 0 0;flex:none;width:1.18rem;height:1.1
 {{else if eq .Step "catalog"}}
   <h1>Choose an OpenRouter model</h1>
   {{if .Picker}}
-    <p>Review the exact model ID before entering your key. Image input supports handwriting; tools enable document and web requests.</p>
+    <p>Review the exact model ID before entering your key. Image input supports handwriting. Tools work with your tablet’s Document access and Web choices.</p>
     <div id="search" hidden>
       <label for="filter">Filter by provider, name or model ID</label>
       <input id="filter" type="search" role="combobox" aria-autocomplete="list" aria-expanded="true" aria-controls="models" aria-describedby="hint" placeholder="Try a few letters" autocomplete="off" autocapitalize="none" spellcheck="false" maxlength="256">
@@ -322,7 +322,7 @@ input[type=checkbox]{margin:.24rem .55rem 0 0;flex:none;width:1.18rem;height:1.1
     </label>
     {{if ne .Mode "live"}}
       <label class="check"><input type="checkbox" name="tools" value="yes" checked><span>Allow document tools and web search
-        <small>Clear to disable both for this profile if your model doesn’t support tools. Otherwise the tablet’s Document access and Web settings still apply.</small></span>
+        <small>Clear to disable both for this profile. Otherwise the tablet’s Document access and Web settings still apply. Checking this box does not approve Exa.</small></span>
       </label>
     {{end}}
     {{if eq .Mode "custom"}}
