@@ -57,7 +57,9 @@ Item {
     property var submission: null
     onPreparingChanged: if (!preparing) submission = null
     property bool historySupported: false
+    property bool historyThreads: false
     property string conversationKey: ""
+    property bool staleDocument: false
     property bool initialized: false
     readonly property var history: access.history
     readonly property var web: access.web
@@ -79,11 +81,15 @@ Item {
                                       && !history.editing && !web.editing && !showModel
     // Reserve at most two drafts. If a failed turn is already parked, the
     // next submission can still be stopped without overwriting either draft.
-    readonly property bool canEdit: !preparing && !changed && !(request && otherDraft)
+    // New/Continue can replace the editor on acknowledgement. Do not let a
+    // draft typed after that confirmation disappear behind a late response.
+    readonly property bool switchingThread: historyThreads && history.pending
+                                           && (history.action === "new" || history.action === "resume")
+    readonly property bool canEdit: !preparing && !changed && !staleDocument && !switchingThread && !(request && otherDraft)
     readonly property bool hasText: draft.trim().length > 0
     readonly property bool hasInk: ink.pointCount > 0
     readonly property bool tooLong: utf8Length(draft) > 4096
-    readonly property bool actionsAvailable: opened && !busy && !checking && !changed && !chatPanel.resizing
+    readonly property bool actionsAvailable: opened && !busy && !checking && !changed && !staleDocument && !chatPanel.resizing
     readonly property bool selectionReady: !pageContext.selecting && (!needsSelection ||
         (pageContext.hasSelection && documentActions && access.useText && !attachView
          && (access.persistent || (!access.library && !access.images))))
@@ -206,16 +212,25 @@ Item {
         showUsage = false
     }
 
-    function showHistory(clear) {
-        if (busy || checking || changed || !composing || ink.writing || !history.available)
+    function ownsHistory() {
+        return !changed && !staleDocument && history.available && history.session === session && history.document === documentId()
+    }
+
+    function showHistory(startNew) {
+        if (busy || checking || !composing || penDown || !verifyDocument() || !ownsHistory())
             return
         confirmClear = false
-        disarmView()
-        history.show(clear)
+        // Looking at another chat is not a thread change. Keep the draft
+        // and its grants until the user actually confirms a switch.
+        if (!historyThreads)
+            disarmView()
+        else if (pageContext.selecting)
+            pageContext.clearSelection()
+        history.show(startNew)
     }
 
     function newChat() {
-        if (busy || ink.writing || !composing)
+        if (busy || checking || penDown || !composing || !verifyDocument())
             return
         if (history.available && !changed) {
             showHistory(true)
@@ -226,7 +241,7 @@ Item {
         updates.reset()
         history.reset()
         web.identify(null)
-        historySupported = false
+        historySupported = historyThreads = false
         streamingAvailable = false
         documentActions = false
         provider = ""
@@ -239,14 +254,34 @@ Item {
             checkHealth()
     }
 
+    function liveView() {
+        return chat.parent && chat.parent.rmSceneView ? chat.parent.rmSceneView : null
+    }
+
     function documentId() {
-        return pageContext.document ? pageContext.uuid(pageContext.document.id) : ""
+        const view = liveView(), doc = view && view.document
+        return doc ? pageContext.uuid(doc.id) : ""
     }
 
     function currentKey() {
-        // Even two unsaved documents with the same placeholder ID must not
-        // share a draft. A real UUID, by contrast, survives page changes.
-        return documentId() || (pageContext.documentSerial + ":" + pageContext.documentKey)
+        // Do not trust a cached binding here. A scene may replace an ID
+        // in place without notifying QML, even on a similarly titled book.
+        const view = liveView(), doc = view && view.document
+        return (doc && pageContext.uuid(doc.id)) || (pageContext.documentSerial + ":" + (doc && doc.id || ""))
+    }
+
+    function verifyDocument() {
+        if (!initialized || staleDocument)
+            return false
+        const view = liveView()
+        if (currentKey() === conversationKey && view === pageContext.sceneView
+                && (!view || (view.document || null) === pageContext.document))
+            return true
+        // Unbind the stale scene until a deliberate reopen. Do not let the
+        // triggering tap or late response issue a load against either book.
+        staleDocument = true
+        documentChanged(false)
+        return false
     }
 
     Component.onCompleted: {
@@ -254,12 +289,12 @@ Item {
         initialized = true
     }
 
-    function documentChanged() {
+    function documentChanged(reload = true) {
         const key = currentKey()
         if (!initialized)
             return
         ++access.grantRevision // Even a replacement view of the same book ends a held tap.
-        if (key === conversationKey)
+        if (reload && key === conversationKey)
             return
         conversationKey = key
         showModel = false
@@ -270,7 +305,7 @@ Item {
         disarmView()
         if (request) {
             const xhr = request
-            const handle = turn.cancel
+            const handle = xhr.readyState === XMLHttpRequest.DONE ? null : turn.cancel
             ++attempt
             clearTurn()
             xhr.abort()
@@ -283,7 +318,7 @@ Item {
             cancelRequest = null
         }
         clearConversation()
-        if (opened && historySupported && !checking && bridgeState === "ready" && !updates.installing)
+        if (reload && opened && historySupported && !checking && bridgeState === "ready" && !updates.installing)
             history.activate(session, documentId(), true)
     }
 
@@ -429,6 +464,7 @@ Item {
         try {
             xhr.open("GET", "http://127.0.0.1:47831/health")
             xhr.setRequestHeader("X-InkBot-History", "1")
+            xhr.setRequestHeader("X-InkBot-Threads", "1")
             xhr.setRequestHeader("X-InkBot-Actions", "1")
             xhr.setRequestHeader("X-InkBot-Access", "1")
             xhr.setRequestHeader("X-InkBot-Layout", "1")
@@ -457,11 +493,13 @@ Item {
 
     function finishHealth(info, opening = false, layoutToken = placement.revision) {
         cancelHealth()
-        if (changed)
-            return // Only New chat can release a stale conversation.
+        if (changed || !verifyDocument())
+            return // Never use a check from the previous conversation.
         if (!info || info.ok !== true
                 || typeof info.provider !== "string" || !Object.keys(providers).includes(info.provider)
                 || info.demo !== (info.provider === "demo")
+                || (info.historyThreads !== undefined && typeof info.historyThreads !== "boolean")
+                || (info.historyThreads === true && info.history !== true)
                 || (info.requestId !== undefined && (typeof info.requestId !== "string" || !/^[0-9a-f]{32}$/.test(info.requestId)))
                 || typeof info.session !== "string" || !/^[0-9a-f]{32}$/.test(info.session)) {
             bridgeState = "offline"
@@ -480,7 +518,11 @@ Item {
                 fail("Cannot verify the InkBot bridge. Check that it is running, then retry.")
             return
         }
-        if (session && (provider !== info.provider || session !== info.session)) {
+        // Never reinterpret an active revision with another history protocol.
+        // In particular a missing opt-in flag must not turn New into Clear.
+        const threaded = info.historyThreads === true
+        if (session && (provider !== info.provider || session !== info.session
+                || (historyThreads !== threaded && (historyThreads || history.available)))) {
             const recovering = updates.installing
             bridgeChanged()
             // Reading the new bridge's local receipt is safe; never assign
@@ -509,6 +551,7 @@ Item {
         }
         if (!request && !cancelRequest && !updates.installing) {
             historySupported = info.history === true
+            historyThreads = threaded
             if (!historySupported)
                 history.reset()
             else if (!preparing || wasOffline || !history.available || (!history.revision && !history.error)) {
@@ -549,7 +592,7 @@ Item {
         updates.reset()
         history.reset()
         web.identify(null)
-        historySupported = false
+        historySupported = historyThreads = false
         bridgeState = "changed"
         placement.disconnect()
         openRouterModel = ""
@@ -696,14 +739,19 @@ Item {
                 pageContext.document ? pageContext.document.pageCount : 0].join(":")
     }
 
+    function threadScope() {
+        return historyThreads && history.available ?
+            [history.session, history.document, history.revision, history.thread].join(":") : ""
+    }
+
     function inputScope() {
-        return [session, pageIdentity(), access.grantRevision, draftRevision].join(":")
+        return [session, pageIdentity(), threadScope(), access.grantRevision, draftRevision].join(":")
     }
 
     function permissions() {
         // The ordinary stored grants never widen a selected box, even when
         // library and page images are both on. Unidentified files get none.
-        return {target: pageIdentity(), revision: access.grantRevision, model: openRouterModel,
+        return {target: pageIdentity(), conversation: threadScope(), revision: access.grantRevision, model: openRouterModel,
                 exposure: attachView || needsSelection ? pageContext.snapshot().rect : null,
                 web: web.allowed, view: attachView, text: access.useText, selection: needsSelection,
                 library: !needsSelection && access.library, images: !needsSelection && access.images,
@@ -715,7 +763,7 @@ Item {
     }
 
     function send() {
-        if (!canSend)
+        if (!canSend || !verifyDocument())
             return
         confirmClear = false
         errorText = actionNote = ""
@@ -726,6 +774,7 @@ Item {
     }
 
     function prepareMessage(requestId) {
+        if (!verifyDocument()) return
         if (!consentCurrent()) {
             fail("Page or document access changed. Nothing sent. Review your settings.")
             return
@@ -741,7 +790,7 @@ Item {
         timeout.restart()
         try {
             pageContext.prepare(includeView, function(fields, error) {
-                if (current !== attempt || !preparing)
+                if (current !== attempt || !preparing || !verifyDocument())
                     return
                 if (error || (includeView && (!fields || !fields.pageImage))) {
                     fail(error || "Could not attach this view. Try again or deselect Attach view.")
@@ -805,14 +854,20 @@ Item {
             user.includedView = true // UI only; never part of the wire payload.
         if (body.documents && body.documents.selection)
             user.includedSelection = true
+        // Pin the question's submitted page (already rechecked after health),
+        // not whichever page is visible when the answer finishes. With saved
+        // tools off the native page key is still available for local history.
+        const page = (body.context && body.context.page) || 0
+        const pageKey = (body.documents && body.documents.pageId)
+                     || (historyThreads && history.remember && page ? pageContext.pageKey(page) : "")
         const xhr = createRequest()
         tail = null
         turn = {
-            draft: saveDraft(), user: user, usingDocuments: !!body.documents, webSearch: !!body.webSearch,
+            draft: saveDraft(), user: user, conversation: submission.conversation,
+            usingDocuments: !!body.documents, webSearch: !!body.webSearch,
             sourceDocumentKey: body.documents && body.documents.sourcePages ? body.documents.id : null,
-            sourcePage: body.context && body.context.page,
+            sourcePage: page, sourcePageKey: pageKey,
             sourceCount: body.context && body.context.pages,
-            sourcePageKey: body.documents && body.documents.pageId,
             cancel: body.requestId ? {session: body.session, requestId: body.requestId} : null,
             display: messages.slice(2 - history.limit).concat([user, {role: "assistant", pending: true}]),
             streaming: streamingAvailable, cursor: 0, result: null,
@@ -823,7 +878,7 @@ Item {
         preparing = false
         timeout.restart()
         xhr.onreadystatechange = function() {
-            if (xhr !== request || current !== attempt)
+            if (xhr !== request || current !== attempt || !verifyDocument())
                 return
             if (xhr.readyState === XMLHttpRequest.DONE)
                 finishPost(xhr)
@@ -840,7 +895,7 @@ Item {
     }
 
     function previewStream(xhr) {
-        if (xhr && xhr.readyState === XMLHttpRequest.LOADING && xhr.status === 200
+        if (xhr && verifyDocument() && xhr.readyState === XMLHttpRequest.LOADING && xhr.status === 200
                 && !readStream(xhr.responseText, false))
             fail(invalidReply)
     }
@@ -973,7 +1028,7 @@ Item {
     }
 
     function openSource(message, index) {
-        if (penDown || !transcript.canJump || !messages.includes(message) || !Number.isInteger(index) || index < 0
+        if (penDown || !verifyDocument() || !transcript.canJump || !messages.includes(message) || !Number.isInteger(index) || index < 0
                 || !message.sourcePages || index >= message.sourcePages.length || !message.sourcePageKeys
                 || !message.sourcePageKeys[index] || message.sourceDocumentKey !== documentId())
             return
@@ -1000,6 +1055,10 @@ Item {
         }
         if (status === 409) {
             bridgeChanged()
+            return
+        }
+        if (turn.conversation !== threadScope()) {
+            fail("Active chat changed. Reply not added. Review this chat before retrying.")
             return
         }
         if (status === 429 && provider === "chatgpt") {
@@ -1029,15 +1088,21 @@ Item {
             const prefix = transcript.sawPartial ? "" : preview.text.slice(0, preview.shown)
             paintTail(turn.display, preview, prefix)
         }
+        const page = turn.sourcePage, pageKey = turn.sourcePageKey
         clearTurn()
-        history.append(user, reply)
+        if (ownsHistory())
+            history.append(user, reply, page, pageKey)
     }
 
     onOpenedChanged: {
         confirmClear = false
         if (opened) {
+            if (staleDocument) {
+                conversationKey = currentKey()
+                staleDocument = false
+            }
             forceActiveFocus()
-            checkHealth(true)
+            if (verifyDocument()) checkHealth(true)
         } else {
             tail = null
             openRouterModel = ""
@@ -1136,7 +1201,7 @@ Item {
         interval: 100
         repeat: true
         running: !!chat.tail
-        onTriggered: if (chat.tail) chat.paintTail(chat.tail.display, chat.tail.preview)
+        onTriggered: if (chat.tail && chat.verifyDocument()) chat.paintTail(chat.tail.display, chat.tail.preview)
     }
     Timer {
         id: healthTimeout
@@ -1155,7 +1220,7 @@ Item {
     }
     PageContext {
         id: pageContext
-        sceneView: chat.parent && chat.parent.rmSceneView ? chat.parent.rmSceneView : null
+        sceneView: chat.staleDocument ? null : chat.liveView()
         // Only the desktop preview and tests opt into native Qt captures.
         allowQtGrab: !!chat.parent && chat.parent.rmAllowQtGrab === true
         panel: chatPanel
@@ -1163,8 +1228,9 @@ Item {
         active: chat.opened
         readonly property string observedPageKey: pageKey(info.page)
         onObservedPageKeyChanged: if (chat.initialized) access.resetGrants()
-        onDocumentKeyChanged: chat.documentChanged()
-        onDocumentSerialChanged: chat.documentChanged()
+        onDocumentKeyChanged: if (!chat.staleDocument) chat.documentChanged()
+        onDocumentSerialChanged: if (!chat.staleDocument) chat.documentChanged()
+        onTickChanged: if (active) chat.verifyDocument()
         onViewportTextChanged: ++chat.draftRevision
         onViewPreviewChanged: ++chat.draftRevision
         // Even a close or resize during the first stroke must not silently
@@ -1406,6 +1472,7 @@ Item {
             visible: editing || choosing || history.editing || web.editing
             canChangeSettings: chat.actionsAvailable && !chat.penDown
             readScope: () => chat.inputScope()
+            checkOwner: () => chat.verifyDocument()
             em: chatPanel.menuEm
             wide: chatPanel.split
             assistant: chat.assistant
@@ -1421,18 +1488,39 @@ Item {
             }
             hasDocument: !!pageContext.documentId
             hasMessages: chat.messages.length > 0
+            hasDraft: !!chat.draft.length || chat.hasInk || !!chat.otherDraft || chat.attachView || chat.needsSelection
+            historyThreads: chat.historyThreads
+            pageNumber: pageContext.info.page || 0
+            pageId: pageContext.observedPageKey
+            pageTitle: pageContext.titleText
             makeRequest: () => chat.createRequest()
             onStaleSession: chat.bridgeChanged()
             onHistoryLoaded: function(rows) {
+                if (!chat.ownsHistory()) return
+                if (chat.historyThreads && hasDraft) {
+                    // Another visit may have changed the active chat. Don't
+                    // discard a draft or carry image consent to new context.
+                    chat.disarmView()
+                    chat.reviewDraft = true
+                }
                 chat.messages = rows
-                if (rows.length && !chat.draft && !chat.hasInk && !ink.writing)
+                if (rows.length && !hasDraft && !ink.writing)
                     chat.mode = "read"
             }
+            onHistoryResumed: function(rows) {
+                if (!chat.historyThreads || !chat.ownsHistory()) return
+                chat.clearConversation()
+                chat.messages = rows
+                chat.mode = "read"
+            }
             onHistoryErased: function(clearDraft) {
-                if (clearDraft)
+                if (!chat.ownsHistory()) return
+                if (clearDraft) {
                     chat.clearConversation()
-                else
+                } else {
+                    if (chat.historyThreads) chat.disarmView()
                     chat.messages = []
+                }
             }
         }
 
@@ -1602,7 +1690,7 @@ Item {
                 anchors.rightMargin: chat.gap
                 width: Math.round(chat.em * 5)
                 height: chat.buttonHeight
-                available: !chat.busy
+                available: !chat.busy && !chat.checking && !chat.staleDocument
                 selected: chat.confirmClear
                 text: chat.confirmClear ? "Clear?" : "New chat"
                 onActivated: {
@@ -1989,7 +2077,8 @@ Item {
                 elide: Text.ElideRight
                 visible: text.length > 0
                 textFormat: Text.PlainText
-                text: chat.changed ? chat.errorText :
+                text: chat.staleDocument ? "Document changed. Close and reopen InkBot." :
+                      chat.changed ? chat.errorText :
                       chat.tooLong ? "Shorten your message to 4,096 UTF-8 bytes." :
                       chat.preparing ? (chat.checking ? "Checking InkBot…" : "Preparing message…") :
                       chat.history.pending ? (chat.history.action === "load" ? "Loading local history…" : "Saving local history…") :

@@ -15,6 +15,7 @@ Item {
             anchors.fill: parent
             property var document
             property int page: 0
+            readonly property rect pageBorderRect: Qt.rect(0, 0, width, height)
             function viewToScene(p) { return p }
         }
     }
@@ -49,6 +50,8 @@ Item {
         readonly property string session: "a".repeat(32)
         readonly property string revision: "1".repeat(32)
         readonly property string newer: "2".repeat(32)
+        readonly property string threadId: "c".repeat(32)
+        readonly property var threads: ({historyThreads: true, documents: false})
         readonly property var pair: [{role: "user", text: "Question"}, {role: "assistant", text: "**Answer**"}]
 
         function book(id) { notebook.document = {id: id, visibleName: "Same title", pageCount: 3} }
@@ -90,6 +93,7 @@ Item {
         function health(extra = {}) {
             const xhr = take("/health")
             compare(xhr["X-InkBot-History"], "1")
+            compare(xhr["X-InkBot-Threads"], "1")
             xhr.reply(200, Object.assign({ok: true, provider: "custom", demo: false, documents: true,
                                          history: true, session: session}, extra))
         }
@@ -111,6 +115,318 @@ Item {
             chat.send()
             health(extra)
             return take("/v1/chat")
+        }
+
+        function threaded(operation, fields = {}, id = alpha) {
+            const extra = {threads: true}
+            if (operation !== "load") extra.thread = saved.thread
+            return history(operation, Object.assign(extra, fields), id)
+        }
+        function loadThread(rows = [], id = alpha, remember = true) {
+            threaded("load", {}, id).reply(200, {remember: remember, revision: revision,
+                                               thread: rows.length ? threadId : "", messages: rows})
+            verify(chat.historyThreads && saved.available && !saved.error && !saved.pending)
+        }
+
+        function test_submitPage() {
+            const third = "44444444-aaaa-4444-8444-444444444444"
+            const fifth = "55555555-5555-4555-8555-555555555555"
+            notebook.document = {id: alpha, visibleName: "Same title", pageCount: 5,
+                                 idForPage: i => i === 2 ? "{" + third.toUpperCase() + "}" : i === 4 ? fifth : null}
+            notebook.page = 2
+            health(threads)
+            loadThread()
+            const post = send("Question", threads)
+            verify(!JSON.parse(post.body).documents && !post.body.includes(third))
+            compare(JSON.parse(post.body).context.page, 3)
+            notebook.page = 4
+            post.reply(200, {reply: pair[1].text})
+            const first = threaded("append", {page: 3, pageId: third, messages: pair})
+            first.reply(200, {remember: true, revision: newer, thread: threadId})
+            const next = send("Question", threads)
+            verify(!next.body.includes(threadId) && !next.body.includes(third) && !next.body.includes(fifth))
+            compare(JSON.parse(next.body).messages, pair.concat([pair[0]]))
+            chat.opened = false
+            notebook.page = 0
+            next.reply(200, {reply: pair[1].text})
+            const second = threaded("append", {page: 5, pageId: fifth, messages: pair})
+            second.reply(200, {remember: true, revision: revision, thread: threadId})
+            compare(chat.messages, pair.concat(pair))
+        }
+
+        function test_retryPage_data() { return [{tag: "number"}, {tag: "unknown"}] }
+        function test_retryPage(row) {
+            notebook.page = row.tag === "number" ? 1 : -1
+            health(threads)
+            loadThread(pair)
+            const fields = {messages: pair}
+            if (row.tag === "number") fields.page = 2
+            send("Question", threads).reply(200, {reply: pair[1].text})
+            const first = threaded("append", fields)
+            first.reply(507, {error: "PRIVATE"})
+            notebook.page = 2
+            tap("historyButton")
+            tap("historyRetry")
+            const retry = threaded("append", fields)
+            compare(retry.body, first.body, "A storage retry keeps the original page, not the visible page")
+            retry.reply(200, {remember: true, revision: newer, thread: threadId})
+            verify(!saved.error && !saved.pending && chat.messages.length === 4)
+        }
+
+        function test_threadWindow() {
+            health(threads)
+            const rows = []
+            for (let i = 0; i < 20; ++i) {
+                rows.push({role: "user", text: "Q" + i, page: 99, thread: threadId, includedSelection: true})
+                rows.push({role: "assistant", text: "A" + i, title: "PRIVATE", sources: ["PRIVATE"], sourcePages: [3]})
+            }
+            loadThread(rows)
+            compare(chat.messages.length, 40)
+            const post = send("Question", threads)
+            const sent = JSON.parse(post.body).messages
+            compare(sent.length, 11)
+            compare(sent[0], {role: "user", text: "Q15"})
+            verify(!post.body.includes(threadId) && !post.body.includes("PRIVATE") && !post.body.includes("includedSelection"))
+            post.reply(200, {reply: pair[1].text})
+            threaded("append", {page: 1, messages: pair}).reply(200, {remember: true, revision: newer, thread: threadId})
+            compare(chat.messages.length, 40)
+            compare(chat.messages[0].text, "Q1")
+        }
+
+        function test_newThread_data() { return [{tag: "side"}, {tag: "bottom"}, {tag: "interrupted"}] }
+        function test_newThread(row) {
+            const options = Object.assign({}, threads, {layout: {dock: row.tag === "bottom" ? "bottom" : "side", side: 0, bottom: 0}})
+            health(options)
+            loadThread(pair)
+            chat.draft = "Draft"
+            const pad = control("inkSurface")
+            pad.addPoint(Qt.point(40, 20), true)
+            const ink = pad.snapshot()
+            chat.attachView = true
+            tap("newChat")
+            keyClick(Qt.Key_Return, Qt.ControlModifier)
+            tap("historyCancel")
+            verify(chat.attachView && chat.hasInk && chat.messages.length === 2)
+            compare(chat.draft, "Draft")
+            compare(pad.snapshot(), ink)
+            tap("newChat")
+            tap("historyConfirm")
+            const fresh = threaded("new")
+            verify(!chat.canEdit && chat.draft && chat.hasInk && chat.messages.length === 2)
+            if (row.tag === "interrupted") {
+                chat.opened = false
+                chat.opened = true
+                health(options)
+                verify(fresh.aborted)
+            }
+            fresh.reply(200, {remember: true, revision: newer, thread: ""})
+            if (row.tag === "interrupted") {
+                verify(chat.draft && chat.hasInk && chat.messages.length === 2 && saved.error)
+                return
+            }
+            verify(!chat.messages.length && !chat.draft && !chat.hasInk && !chat.attachView && !saved.thread)
+            const post = send("Fresh", options)
+            compare(JSON.parse(post.body).messages, [{role: "user", text: "Fresh"}])
+            post.reply(502, {error: "Failed"}) // No failed question is recorded.
+            compare(chat.draft, "Fresh")
+        }
+
+        function test_switchDuringThreadReply() {
+            health(threads)
+            loadThread(pair)
+            const first = send("Old question", threads)
+            book(beta)
+            verify(first.aborted && !chat.messages.length)
+            loadThread([], beta)
+            first.reply(200, {reply: "Stale"})
+            const next = send("Question", threads)
+            verify(!next.body.includes("Stale") && !next.body.includes(threadId))
+            next.reply(200, {reply: pair[1].text})
+            threaded("append", {page: 1, messages: pair}, beta).reply(200, {remember: true, revision: newer, thread: "d".repeat(32)})
+        }
+
+        // An in-place key change on a JS document has no notify signal. The
+        // model, active transcript and storage must all honor the live key.
+        function test_silentOwnerChange_data() {
+            return ["submit", "health", "reply", "hidden", "delta", "poll", "tail", "idle"].map(tag => ({tag: tag}))
+        }
+        function test_silentOwnerChange(row) {
+            const stream = ["delta", "poll", "tail"].includes(row.tag)
+            const flags = Object.assign({}, threads, {streaming: stream})
+            health(flags)
+            loadThread(pair)
+            chat.draft = "Old question"
+            let post = null
+            if (row.tag === "health") chat.send()
+            else if (row.tag !== "submit" && row.tag !== "idle") post = send(chat.draft, flags)
+            if (row.tag === "hidden") chat.opened = false
+            if (row.tag === "poll") {
+                post.status = 200
+                post.readyState = XMLHttpRequest.LOADING
+                post.responseText = '{"delta":"Visible"}\n'
+                post.onreadystatechange()
+                compare(chat.partial, "Visible")
+            }
+            if (row.tag === "tail") {
+                const delta = "A burst of words. "
+                post.reply(200, (JSON.stringify({delta: delta}) + "\n").repeat(12) +
+                           JSON.stringify({reply: delta.repeat(12).trim()}) + "\n")
+                take("/v1/history").reply(200, {remember: true, thread: threadId, revision: newer})
+                verify(!!chat.tail)
+            }
+            notebook.document.id = beta
+            compare(chat.documentId(), beta)
+            switch (row.tag) {
+            case "submit": chat.send(); break
+            case "health": health(flags); break
+            case "reply": case "hidden": post.reply(200, {reply: "Stale"}); break
+            case "poll": post.responseText += '{"delta":"Stale"}\n'; break
+            case "delta":
+                post.status = 200
+                post.readyState = XMLHttpRequest.LOADING
+                post.responseText = '{"delta":"Stale"}\n'
+                post.onreadystatechange()
+                break
+            }
+            tryVerify(() => chat.staleDocument, 1200)
+            verify(!chat.busy && !chat.tail && !chat.partial && !chat.messages.length && !chat.draft && !saved.available)
+            verify(!chat.sent.length, "Do not submit or load a different book on the old action")
+            chat.opened = false
+            chat.opened = true
+            health(threads)
+            loadThread([], beta)
+            const next = send("Fresh", threads)
+            compare(JSON.parse(next.body).messages, [{role: "user", text: "Fresh"}])
+            next.reply(502, {error: "Done"})
+        }
+
+        function test_sameNormalizedOwner() {
+            health(threads)
+            loadThread(pair)
+            notebook.document.id = "{" + alpha + "}"
+            const next = send("Fresh", threads)
+            compare(JSON.parse(next.body).messages, pair.concat([{role: "user", text: "Fresh"}]))
+            next.reply(502, {error: "Done"})
+        }
+
+        function test_replacedOwner() {
+            health(threads)
+            loadThread(pair)
+            const old = send("Pending", threads)
+            // Model an independently completed refresh of this same document.
+            saved.activate(session, alpha, true)
+            threaded("load").reply(200, {remember: true, revision: newer, thread: "", messages: []})
+            old.reply(200, {reply: "Stale reply"})
+            verify(!chat.messages.length && !chat.sent.length && !saved.thread)
+            compare(chat.draft, "Pending")
+            verify(!!chat.errorText)
+        }
+
+        function test_browseKeepsSelection() {
+            health({historyThreads: true, documentActions: true, layout: {dock: "bottom", side: 0, bottom: 0}})
+            loadThread(pair)
+            tap("circle")
+            mouseDrag(control("selectionSurface"), 120, 100, 110, 80)
+            tap("documentAccess")
+            tap("selectionImages")
+            tap("accessDone")
+            tap("historyButton")
+            const pending = take("/v1/history")
+            tap("historyBack")
+            verify(pending.aborted && chat.needsSelection && control("selectionImages").selected)
+            saved.activate(session, alpha, true)
+            loadThread(pair) // No-op refresh, same thread and revision.
+            tap("newChat") // No text, but the pending selection counts as a draft.
+            tap("historyCancel")
+            verify(control("selectionBox").visible && control("selectionImages").selected)
+            tap("newChat")
+            tap("historyConfirm")
+            threaded("new").reply(200, {remember: true, revision: newer, thread: ""})
+            verify(!chat.needsSelection && !control("selectionImages").selected && !chat.messages.length)
+        }
+
+        function test_refreshWithDraft() {
+            health(threads)
+            loadThread(pair)
+            chat.draft = "Review me"
+            chat.opened = false
+            chat.opened = true
+            health(threads)
+            threaded("load").reply(200, {remember: true, revision: newer, thread: "", messages: []})
+            verify(!chat.messages.length && chat.reviewDraft && !saved.thread && !chat.sent.length)
+            compare(chat.draft, "Review me")
+        }
+
+        function test_continueRequiresConfirmation() {
+            health(threads)
+            loadThread(pair)
+            const post = send("First draft", threads)
+            chat.draft = "Second draft"
+            post.reply(502, {error: "Try again"})
+            compare(chat.otherDraft.text, "First draft")
+            chat.attachView = true
+            tap("historyButton")
+            const selected = "d".repeat(32), ref = "e".repeat(32)
+            take("/v1/history").reply(200, {items: [{document: ref, title: "Same title", current: true,
+                thread: selected, revision: revision, preview: "Local title", updated: 1, page: 2, active: false}],
+                more: false, partial: false})
+            tryVerify(() => !!control("historyList").itemAtIndex(0))
+            mouseClick(control("historyList").itemAtIndex(0))
+            const rows = [{role: "user", text: "Another question"}, {role: "assistant", text: "Answer"}]
+            take("/v1/history").reply(200, {document: ref, current: true, thread: selected, revision: revision, messages: rows})
+            tap("historyContinue")
+            keyClick(Qt.Key_Return, Qt.ControlModifier)
+            tap("historyCancel")
+            verify(chat.attachView && !chat.sent.length && !chat.canSend)
+            compare(chat.draft, "Second draft")
+            compare(chat.otherDraft.text, "First draft")
+            compare(chat.messages, pair)
+            tap("historyContinue")
+            tap("historyConfirm")
+            const resume = threaded("resume", {thread: selected})
+            verify(!chat.canEdit && !!chat.otherDraft)
+            resume.reply(200, {remember: true, thread: selected, revision: newer, messages: rows})
+            verify(!chat.otherDraft && !chat.attachView && !chat.draft && !chat.sent.length)
+            compare(chat.messages, rows)
+            const next = send("Follow-up", threads)
+            compare(JSON.parse(next.body).messages, rows.concat([{role: "user", text: "Follow-up"}]))
+            verify(!next.body.includes(selected) && !next.body.includes(ref) && !next.body.includes("Local title"))
+            next.reply(502, {error: "Done"})
+        }
+
+        function test_threadOff() {
+            health(threads)
+            loadThread(pair)
+            chat.draft = "Unsent"
+            tap("historyButton")
+            take("/v1/history").reply(200, {items: [], more: false, partial: false})
+            tap("historySettings")
+            tap("historyToggle")
+            tap("historyConfirm")
+            const off = threaded("disable")
+            verify(!chat.messages.length && !chat.canSend)
+            off.reply(200, {remember: false, revision: newer, thread: ""})
+            compare(chat.draft, "Unsent")
+            const post = send("Local", threads)
+            compare(JSON.parse(post.body).messages, [{role: "user", text: "Local"}])
+            post.reply(200, {reply: "Unsaved"})
+            verify(!saved.remember && !chat.sent.length)
+            tap("newChat")
+            tap("historyConfirm")
+            verify(!chat.sent.length && !chat.messages.length && !saved.remember)
+        }
+
+        function test_noProtocolFallback() {
+            health(threads)
+            loadThread(pair)
+            chat.draft = "Keep"
+            chat.send()
+            health() // The same session must not reinterpret an active thread as a v1 chat.
+            verify(chat.changed && !chat.canSend && !chat.sent.length)
+            compare(chat.draft, "Keep")
+            compare(chat.messages, pair)
+            tap("newChat")
+            verify(!chat.sent.length, "A stale thread must never issue a legacy clear")
         }
 
         function test_payloadAndWindow() {
