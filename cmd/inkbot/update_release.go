@@ -19,7 +19,7 @@ import (
 )
 
 const (
-	appVersion             = "0.7.1"
+	appVersion             = "0.8.0"
 	maxReleaseBytes  int64 = 32 << 20
 	maxReleaseJSON         = 1 << 20
 	maxReleaseNotes        = 600

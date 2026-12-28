@@ -6,7 +6,9 @@ For the standalone installer, see [Quick install](../README.md#quick-install-fro
 - [Providers](#choose-a-provider) · [Local chat history](#local-chat-history) · [Saved documents](#ask-about-saved-documents) · [Controls and privacy](#using-the-panel-and-what-leaves-the-tablet)
 - [In-app updates](setup.md#in-app-updates) · [Stop or uninstall](#stop-roll-back-or-uninstall) · [Troubleshooting and development](#troubleshooting-and-development)
 
-This is an **experimental, unofficial** extension, not an app from reMarkable, OpenAI or Anthropic. It uses [XOVI and qt-resource-rebuilder](https://github.com/asivery/rm-xovi-extensions) to add a Qt Quick panel to the existing document view. A small Go service on the tablet sends chat requests to the selected provider. Eligible standalone installs also [check GitHub for updates](setup.md#in-app-updates). No companion computer is needed unless you run your own model there. An earlier offline demo ran on a physical Paper Pro with OS 3.28.0.172. That is not a hardware test of 0.7.1. Try the demo first.
+This is an **experimental, unofficial** extension, not an app from reMarkable, OpenAI or Anthropic. It uses [XOVI and qt-resource-rebuilder](https://github.com/asivery/rm-xovi-extensions) to add a Qt Quick panel to the existing document view. A small Go service on the tablet sends chat requests to the selected provider. Eligible standalone installs also [check GitHub for updates](setup.md#in-app-updates). No companion computer is needed unless you run your own model there. An earlier offline demo ran on a physical Paper Pro with OS 3.28.0.172. That is not a hardware test of 0.8.0. Try the demo first.
+
+**New in 0.8.0:** A completed OpenRouter reply could disappear if the final usage report repeated the finish signal. InkBot now accepts that report and still waits for the stream to end before committing a reply or running a tool. Other providers and document permissions are unchanged.
 
 **Since 0.7.0:** Supported tablets save recent chat text, pen prompts and replies locally by default, including in demo. Saved chats are **not encrypted by InkBot**. Use [History](#local-chat-history) to stop saving and delete a chat. When you send a live question, up to five recent exchanges go with it.
 
@@ -180,6 +182,8 @@ Without a recognized document ID or a supported bridge, history can be unavailab
 **Storage:** `/home/root/.config/inkbot-history/` is outside the app and the notebook library. Files are root-only (`0600` in a `0700` directory), **not encrypted**. Anyone with root access can read them. InkBot does not sync them. Removing a document, signing out, upgrading or uninstalling normally does not delete them. The store allows up to 512 records (including off settings) and 64 MiB across all profiles. It won't discard a different chat to make room. [Erase all local history](#stop-roll-back-or-uninstall) before removing InkBot if needed.
 
 ## Ask about saved documents
+
+**Release a control before changing pages, documents or permissions.** A held tap can take effect after the switch. Lift your pen and fingers, then check **Document access** again before sending.
 
 With a live, tool-enabled provider and a local library, tap **Document access** before sending. These settings govern saved-document tools, not local chat history, your typed prompt, the ink pad or the separate [Attach view experiment](#optional-paper-pro-page-images).
 

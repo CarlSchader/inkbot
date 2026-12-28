@@ -403,7 +403,7 @@ case "$1" in
         [ ! -L "$app/ui" ] || die 'unexpected UI symlink'
         if exists "$marker"; then
             if ! regular "$marker" || [ "$(stat -c '%u:%h:%a:%s' "$marker")" != 0:1:600:71 ] ||
-                ! IFS= read -r registration < "$marker" || ! printf '%s\n' "$registration" | grep -Eq '^0\.7\.1 [0-9a-f]{64}$'; then
+                ! IFS= read -r registration < "$marker" || ! printf '%s\n' "$registration" | grep -Eq '^0\.8\.0 [0-9a-f]{64}$'; then
                 die 'unexpected update marker; inspect it before uninstalling'
             fi
         fi

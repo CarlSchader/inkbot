@@ -12,7 +12,7 @@ Type or handwrite a question about a notebook, PDF or EPUB. Read the AI’s repl
 
 ## Quick install from macOS or Linux
 
-Already using standalone 0.6.0 or 0.7.0? [Update from the panel][updates] if eligible.
+Already using standalone 0.6.0, 0.7.0 or 0.7.1? [Update from the panel][updates] if eligible.
 For a new install, an upgrade from 0.4.0 or 0.5.0, or an unregistered official build, use the steps below. No Vellum or build tools needed. Setup offers XOVI if missing.
 
 1. **Back up first.** Enabling Developer Mode on a Paper Pro, Move or Pure **factory-resets it and erases local data**.
@@ -24,7 +24,7 @@ For a new install, an upgrade from 0.4.0 or 0.5.0, or an unregistered official b
 
    ```sh
    curl -qfsSL --proto '=https' --proto-redir '=https' \
-     https://github.com/CarlSchader/inkbot/releases/download/v0.7.1/inkbot-setup \
+     https://github.com/CarlSchader/inkbot/releases/download/v0.8.0/inkbot-setup \
      -o inkbot-setup && bash inkbot-setup
    ```
 

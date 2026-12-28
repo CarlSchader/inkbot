@@ -1,25 +1,30 @@
 # InkBot roadmap
 
-## 0.7.0 — A workspace for each document
+## Recent stable releases
 
-InkBot now reopens [local chats](docs/manual.md#local-chat-history) by document and profile, renders Markdown and math in replies, and lets you drag the sidebar to resize it.
+| Version | What changed |
+| --- | --- |
+| [0.8.0](https://github.com/CarlSchader/inkbot/releases/tag/v0.8.0) | Fix for OpenRouter replies that disappeared when the stream ended with a repeated finish signal and usage data. |
+| [0.7.1](https://github.com/CarlSchader/inkbot/releases/tag/v0.7.1) | Steadier pen controls and better display of fast replies. |
+| [0.7.0](https://github.com/CarlSchader/inkbot/releases/tag/v0.7.0) | [Local chats](docs/manual.md#local-chat-history) by document and profile, Markdown and math, and a resizable sidebar. |
+| [0.6.0](https://github.com/CarlSchader/inkbot/releases/tag/v0.6.0) | User-controlled updates for eligible standalone installations. |
 
-**Next: test on a physical reMarkable Paper Pro.** Validation of 0.6.0 is still pending: check live ink, streaming and **Stop**. Then test the upgrade to 0.7.0, chat restoration, formatted replies, resizing and rollback.
+**Still to test on a physical Paper Pro:** live ink, streaming and **Stop**, upgrading from 0.6.0 or 0.7.x, restoring chats, rendering replies, resizing and rollback.
 
-The milestones below are tentative, not release commitments. Priorities and version targets may change.
+## In review: Circle and ask
 
-## 0.8.0 — Circle and ask
+[PR #4](https://github.com/CarlSchader/inkbot/pull/4) is a separate development track, **not part of stable 0.8.0**. Its preview version is not a published release. The plans below are tentative.
 
 - Circle a passage, equation or diagram with the pen and ask about that selection.
 - Tap a source citation to jump to the cited page.
 - Offer quick actions to summarize, translate, explain or proofread.
 
-## 0.9.0 — Writing and study
+## Writing and study
 
 - Insert a reply into a notebook only after preview and explicit confirmation.
 - Add a study mode with quizzes and flashcards.
 
-## 1.0.0 — Reliability and compatibility
+## Reliability and compatibility
 
 Improve everyday reliability, test across tablet models and firmware versions, and polish onboarding and distribution.
 

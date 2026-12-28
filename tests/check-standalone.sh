@@ -160,6 +160,7 @@ for arch in arm64 armv7; do echo new > "$bundle/inkbot-$arch"; echo pdf > "$bund
 digest() { (cd "$bundle" && hashes inkbot-arm64 inkbot-pdf-arm64 inkbot.sh inkbot.service LICENSE inkbot.qmd ui/*.qml); }
 new=$(digest)
 tar -czf "$lab/app.tar.gz" -C "$lab" inkbot-bundle
+echo old071 > "$bundle/inkbot-arm64"; old071=$(digest)
 echo old07 > "$bundle/inkbot-arm64"; old07=$(digest)
 echo old06 > "$bundle/inkbot-arm64"; old06=$(digest)
 rm "$bundle/ui/Updates.qml"
@@ -168,7 +169,7 @@ echo old05 > "$bundle/inkbot-arm64"; old05=$(digest)
 mock installer/tablet.sh | sed -e "s/@APP_SHA256@/$(sha < "$lab/app.tar.gz")/" \
     -e "s/@ARM64_SHA256@/$new/" -e "s/@ARMV7_SHA256@/$new/" \
     -e "s/old04=.*/old04=$old04/" -e "s/old05=.*/old05=$old05/" \
-    -e "s/old06=.*/old06=$old06/" -e "s/old07=.*/old07=$old07/" \
+    -e "s/old06=.*/old06=$old06/" -e "s/old07=.*/old07=$old07/" -e "s/old071=.*/old071=$old071/" \
     -e "s/release=.*/release=$(sha < "$lab/xovi.tar.gz")/" -e "s/runtime=[0-9a-f]*/runtime=$runtime/" \
     -e "s/709b65cd[0-9a-f]*/$(echo runtime | sha)/" > "$lab/tablet.sh"
 
@@ -204,16 +205,16 @@ stage; : > "$lab/fail"; reject action install absent absent stock; clean; rm "$l
 stage; action install absent absent stock
 registered() {
     [ -f "$marker" ] && [ ! -L "$marker" ] && [ "$(stat -c '%a:%h' "$marker")" = 600:1 ] &&
-        printf '0.7.1 %s\n' "$new" | cmp -s - "$marker"
+        printf '0.8.0 %s\n' "$new" | cmp -s - "$marker"
 }
 registered
-[ "$(remote probe)" = 'arm64 0.7.1 ready stock' ]
+[ "$(remote probe)" = 'arm64 0.8.0 ready stock' ]
 : > "$lab/updating"; reject remote probe; reject action setup; rm "$lab/updating"
 chmod 644 "$marker"; reject remote probe; chmod 600 "$marker"
 ln "$marker" "$lab/second"; reject remote probe; rm "$lab/second"
 mv "$marker" "$lab/good-marker"
 ln -s "$lab/good-marker" "$marker"; reject remote probe; rm "$marker"
-printf '0.7.1 %s\n' "$old05" > "$marker"; reject remote probe; rm "$marker"
+printf '0.8.0 %s\n' "$old05" > "$marker"; reject remote probe; rm "$marker"
 # Only an exact unmarked manual payload can be enrolled. Never silently
 # upgrade on login, or accept modified bytes/modes as an official release.
 [ "$(remote probe)" = 'arm64 manual ready stock' ]
@@ -244,7 +245,7 @@ echo '{"demo":true,"ok":true,"provider":"demo","session":"abc123"}' > "$lab/resp
 : > "$lab/no-runtime"; reject action activate; rm "$lab/no-runtime"; [ ! -e "$lab/drop" ]
 : > "$lab/crash"; reject action activate; rm "$lab/crash"; [ ! -e "$lab/drop" ]
 action activate
-[ "$(remote probe)" = 'arm64 0.7.1 ready active' ]
+[ "$(remote probe)" = 'arm64 0.8.0 ready active' ]
 reject action activate
 [ "$(action resume)" = demo ]
 [ "$(action setup)" = demo ]
@@ -268,7 +269,7 @@ stage; : > "$lab/rollback"; reject action install 0.4.0 ready active; rm "$lab/r
 [ "$(remote probe)" = 'arm64 0.4.0 ready stock' ]
 [ -f "$lab/running" ] && [ ! -e "$backup" ]; clean
 stage; action install 0.4.0 ready stock
-[ "$(remote probe)" = 'arm64 0.7.1 ready stock' ]
+[ "$(remote probe)" = 'arm64 0.8.0 ready stock' ]
 registered
 [ "$(cat "$backup/inkbot")" = old04 ] && [ ! -e "$backup/.inkbot-install" ]
 [ "$(readlink "$app/mode.env")" = "$app/demo.env" ]
@@ -282,17 +283,21 @@ stage; action install 0.5.0 ready stock; clean
 registered
 [ "$(cat "$backup/inkbot")" = old04 ] && [ "$(cat "$backup05/inkbot")" = old05 ]
 [ "$(readlink "$app/mode.env")" = "$app/chatgpt.env" ]
-[ "$(remote probe)" = 'arm64 0.7.1 ready stock' ]
+[ "$(remote probe)" = 'arm64 0.8.0 ready stock' ]
 printf '%s\n' rebuild stock-recovery rebuild stock-recovery setup 'setup --cli' activate activate stock activate resume setup stock bridge-stop bridge-start bridge-stop resume bridge-stop | diff -u - "$lab/events"
-# The two prior updater releases have the same layout. Require the pinned
+# The prior updater releases have the same layout. Require the pinned
 # digest and matching registration, then preserve both on rollback or backup.
 history=$home/.config/inkbot-history
 mkdir -p "$history"; echo fixture > "$history/thread"
-for old in 0.6.0 0.7.0; do
-    case $old in 0.6.0) binary=old06; pin=$old06 ;; 0.7.0) binary=old07; pin=$old07 ;; esac
+for old in 0.6.0 0.7.0 0.7.1; do
+    case $old in
+        0.6.0) binary=old06; pin=$old06 ;;
+        0.7.0) binary=old07; pin=$old07 ;;
+        0.7.1) binary=old071; pin=$old071 ;;
+    esac
     saved=$home/.inkbot-previous-$old
     echo "$binary" > "$app/inkbot"; reject remote probe
-    printf '0.7.1 %s\n' "$pin" > "$marker"; reject remote probe
+    printf '0.8.0 %s\n' "$pin" > "$marker"; reject remote probe
     printf '%s %s\n' "$old" "$pin" > "$marker"
     [ "$(remote probe)" = "arm64 $old ready stock" ]
     mkdir "$saved"; reject remote probe; rmdir "$saved"
@@ -303,7 +308,7 @@ for old in 0.6.0 0.7.0; do
     stage; action install "$old" ready stock; clean; registered
     printf '%s %s\n' "$old" "$pin" | cmp -s - "$saved/.inkbot-install"
     [ "$(readlink "$app/mode.env")" = "$app/chatgpt.env" ]
-    [ "$(remote probe)" = 'arm64 0.7.1 ready stock' ]
+    [ "$(remote probe)" = 'arm64 0.8.0 ready stock' ]
     grep -Fxq fixture "$history/thread"
 done
 [ "$(cat "$backup/inkbot")" = old04 ] && [ "$(cat "$backup05/inkbot")" = old05 ]
@@ -312,14 +317,15 @@ done
 [ ! -e "$lab/running" ]
 mv "$home/.inkbot-previous-0.6.0" "$lab/archived06"
 mv "$home/.inkbot-previous-0.7.0" "$lab/archived07"
+mv "$home/.inkbot-previous-0.7.1" "$lab/archived071"
 mv "$app" "$lab/archived"; rm "$qrr/inkbot.qmd" "$lab/system/inkbot.service"
 echo armv7l > "$lab/arch"; echo 'reMarkable 2.0' > "$lab/model"; : > "$lab/events"
 stage; action install absent ready stock; clean
 registered
-[ "$(remote probe)" = 'armv7 0.7.1 ready stock' ]
+[ "$(remote probe)" = 'armv7 0.8.0 ready stock' ]
 # An unmarked copy is upgradeable only if its actual bytes match.
-for old in 0.6.0 0.7.0; do
-    case $old in 0.6.0) binary=old06 ;; 0.7.0) binary=old07 ;; esac
+for old in 0.6.0 0.7.0 0.7.1; do
+    case $old in 0.6.0) binary=old06 ;; 0.7.0) binary=old07 ;; 0.7.1) binary=old071 ;; esac
     saved=$home/.inkbot-previous-$old
     rm "$marker"; echo unofficial > "$app/inkbot"; reject remote probe
     echo "$binary" > "$app/inkbot"
