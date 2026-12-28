@@ -112,7 +112,8 @@ Item {
     // A locked draft can always return to Leave review while idle, even if
     // it no longer qualifies for Preview. This does not grant a send.
     readonly property bool contextAccessible: actionsAvailable && !pageContext.selecting && (reviewOnly || contextEligible)
-    readonly property string contextHint: !contextAvailable || !access.persistent ? "Review unavailable for this chat" :
+    readonly property string contextHint: reviewOnly && bridgeState === "offline" ? "Reopen InkBot to review again" :
+        !contextAvailable || !access.persistent ? "Review unavailable for this chat" :
         !access.useText ? "Check Saved text in Sharing" :
         attachView ? "Remove the attached view first" :
         !selectionReady ? "Redraw or clear the selection in Tools" :
@@ -643,6 +644,9 @@ Item {
                 || (info.historyThreads === true && info.history !== true)
                 || (info.requestId !== undefined && (typeof info.requestId !== "string" || !/^[0-9a-f]{32}$/.test(info.requestId)))
                 || typeof info.session !== "string" || !/^[0-9a-f]{32}$/.test(info.session)) {
+            // resetAccess dismisses the review, discarding the ticket and
+            // clearing preparing. Remember which check failed before teardown.
+            const reviewedSubmit = preparing && submission && submission.review
             bridgeState = "offline"
             placement.disconnect()
             openRouterModel = ""
@@ -655,7 +659,9 @@ Item {
                 updates.unreachable()
             else
                 updates.reset()
-            if (preparing)
+            if (reviewedSubmit)
+                errorText = "Nothing sent. Reopen InkBot to review again."
+            else if (preparing)
                 fail("Cannot verify the InkBot bridge. Check that it is running, then retry.")
             return
         }
@@ -2278,8 +2284,8 @@ Item {
                     visible: chat.sheet === "sharing"
                     width: parent.width
                     topPadding: chat.gap
-                    text: (chat.reviewOnly ? "These settings apply to normal chat, not this review.\n" :
-                           "Questions include title, page and position when available.\n") + pageContext.label
+                    text: (chat.reviewOnly ? "This review omits location data and earlier messages.\n" :
+                           "Normal chat includes title, page and position when available.\n") + pageContext.label
                     textFormat: Text.PlainText
                     font.pixelSize: Math.round(options.em * 0.82)
                     wrapMode: Text.Wrap
@@ -2340,7 +2346,7 @@ Item {
                   chat.documentsAvailable && access.persistent && !access.hasDocument ?
                       "Saved tools are paused. Open a saved document to use them." :
                   chat.documentsAvailable ? "Choose Tools for Circle or Quick actions, or Sharing to review access." :
-                      "Title, page and position are included when available. Find Quick actions in Tools."
+                      "Normal chat includes title, page and position when available. Find Quick actions in Tools."
         }
         // Some tablet renderers can leave offscreen replies visible through
         // the gaps around the composer. Mask only the lane below the transcript.
@@ -2392,6 +2398,7 @@ Item {
                       chat.actionNote ? chat.actionNote :
                       chat.errorText ? chat.errorText + (chat.attachView ? "\nRetry captures the current view once." : "") +
                           (chat.showUsage && chat.errorText === "ChatGPT usage limit reached." ? " See Menu › Manage usage." : "") :
+                      chat.reviewOnly && chat.bridgeState === "offline" ? chat.contextHint + "." :
                       chat.reviewOnly && chat.needsSelection && !pageContext.selecting ?
                           (pageContext.hasSelection ? "Box ready. Tap Review to inspect it before sending." :
                            "Draw again or clear the selection in Tools to review another area.") :

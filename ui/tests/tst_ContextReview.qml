@@ -525,6 +525,69 @@ Item {
             tap("contextOrdinary")
             verify(!chat.reviewOnly && chat.canSend && !chat.sent.length)
         }
+        function test_reviewHealth_data() {
+            return ["unavailable", "malformed", "timeout"].map(tag => ({tag}))
+        }
+        function test_reviewHealth(row) {
+            const model = {provider: "openrouter", openRouterModel: "example/reader"}
+            const profile = row.tag === "unavailable" ? {} : model
+            if (row.tag === "timeout") { host.width = 576; host.height = 720 }
+            health(Object.assign({layout: {dock: row.tag === "timeout" ? "bottom" : "side", side: 1, bottom: 1}}, profile))
+            chat.draft = user.text
+            chat.messages = prior
+            tap("inkMode")
+            const pad = control("inkSurface")
+            mouseDrag(pad, pad.width / 4, pad.height / 4, 35, 20)
+            verify(chat.hasInk)
+            const draft = chat.contextQuestion()
+            chooseReview()
+            prepare("whole").reply(shown)
+            tap("contextSendOnce")
+            const check = take("/health")
+            verify(chat.preparing && chat.checking)
+            if (row.tag === "unavailable") check.reply({}, 503)
+            else if (row.tag === "malformed") {
+                check.status = 200
+                check.responseText = "{"
+                check.readyState = XMLHttpRequest.DONE
+                check.onreadystatechange()
+            } else {
+                const timer = chat.data.find(item => item instanceof Timer && item.interval === 4000 && item.running)
+                verify(!!timer)
+                timer.triggered()
+                verify(check.aborted)
+            }
+            discarded()
+            verify(chat.reviewOnly && !chat.busy && !chat.checking && !chat.sent.length && !chat.openRouterModel)
+            compare(chat.contextQuestion(), draft)
+            compare(chat.messages, prior)
+            const notice = control("chatError")
+            waitForRendering(chat, 60)
+            verify(notice.visible && !notice.truncated && notice.text.includes("Nothing sent") && notice.text.includes("Reopen InkBot"), notice.text)
+            tap("send")
+            verify(!control("contextPreview").enabled && control("contextHint").text.includes("Reopen InkBot"))
+            tap("contextCancel")
+            verify(chat.reviewOnly && !chat.sent.length)
+            tap("closeChat")
+            tap("chatTab")
+            if (row.tag === "timeout") {
+                check.reply(Object.assign({ok: true, demo: false, session, requestId: "e".repeat(32)}, model))
+                verify(chat.checking && !chat.openRouterModel)
+            }
+            health(profile)
+            verify(chat.reviewOnly && chat.contextReady && !chat.sent.length)
+            compare(chat.openRouterModel, profile.openRouterModel || "")
+            compare(chat.contextQuestion(), draft)
+            tap("send")
+            const next = prepare("whole"), fresh = "f".repeat(64)
+            next.reply(Object.assign({}, shown, {ticket: fresh}))
+            tap("contextSendOnce")
+            health(profile)
+            const paid = take("/v1/chat")
+            compare(paid.body, {session, requestId: "d".repeat(32), messages: [draft], review: {ticket: fresh, source: next.body.source}})
+            paid.reply({reply: "Done."})
+            verify(!chat.reviewOnly && !chat.request && !chat.sent.length)
+        }
         function test_timeout_data() { return ["loading", "ready", "checking"].map(tag => ({tag})) }
         function test_timeout(row) {
             begin()

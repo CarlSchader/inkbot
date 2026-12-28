@@ -256,7 +256,8 @@ Item {
             }
             Text {
                 width: parent.width
-                text: "Questions go to " + access.assistant + ". The title, page and position are included when available."
+                text: "Questions go to " + access.assistant + ". Normal chat includes title, page and position when available. "
+                      + "If available, “Review saved content” skips these details."
                 textFormat: Text.PlainText
                 font.pixelSize: Math.round(access.em * 0.9)
                 wrapMode: Text.WordWrap
@@ -1501,7 +1502,8 @@ Item {
                     visible: !memory.confirmation && !memory.pending
                     text: "History is separate for each document and provider profile. Each chat keeps up to 20 questions with sketches and replies. "
                           + (access.historyThreads ? "Saved chats include dates and source pages. " : "")
-                          + "No drafts or page images are saved.\n\nYour next question includes up to five recent exchanges, even with saving off."
+                          + "No drafts or page images are saved.\n\nNormal chat includes up to five recent exchanges, even with saving off. "
+                          + "If available, “Review saved content” sends no earlier messages."
                     wrapMode: Text.WordWrap
                     font.pixelSize: Math.round(access.em * 0.91)
                 }
