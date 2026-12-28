@@ -42,7 +42,7 @@ By default `start` allows up to 20 minutes per firmware mirror. If you already h
 
 **Hold the release if any required smoke test fails or cannot run.** First verify the exact candidate archive’s SHA-256 against the approved digest. In the [base run](#run), skip `make package` and pass that archive to `start` instead of `dist/inkbot.tar.gz`. Use rootless Podman with the pinned Paper Pro 3.27.1.0 firmware, the offline demo and synthetic data only. No accounts, paid requests or personal notebooks.
 
-Build the test-only observer from the exact candidate source, run its full gesture check, then run `stock` and both stock checks below against the unmodified bundled binary. Always [tear down](#evidence-and-cleanup), even on failure. Remove the private test copies of firmware, logs, screenshots, observer and other evidence. A pass does not establish compatibility with other models or measure physical tablet performance.
+Build the test-only observer from the exact candidate source. Require its full gesture check, including **Expand → Done** without submitting and **Undo** of just the extra stroke. Then run `stock` and both stock checks below against the unmodified bundled binary. Always [tear down](#evidence-and-cleanup), even on failure. Remove the private test copies of firmware, logs, screenshots, observer and other evidence. A pass does not establish compatibility with other models or measure physical tablet performance.
 
 ## Run
 
@@ -96,7 +96,9 @@ The driver checks that a preview or **Cancel** makes no chat request, that new p
 
 [The boot script](boot.sh) skips onboarding on a fresh filesystem, builds a hashtable with the firmware's `xochitl`, runs the bundle's manual `install` step and launches `xochitl` with XOVI. The runner starts the bridge directly, not via systemd. The [screen driver](smoke.mjs) sends simulated finger and pen gestures and checks the framebuffer rather than invoking QML methods.
 
-The base smoke test expects an empty **My files** screen. It creates a notebook, types a prompt, draws a dot and a stroke, and checks for visible ink in both the pad and the sent message. It looks for ink bleeding onto the page, checks page and viewport metadata after turning a page and zooming, and tests writing with the panel open and closed. **View unavailable** is expected: the tablet loader must not attempt a native Qt page grab. The stock check sends another prompt through the bundled `-demo` and requires the test endpoint to return 404. For a repeat from **My files**, use a new workspace.
+The base smoke test expects an empty **My files** screen. It creates a notebook, types a prompt and draws a dot and a stroke in **Ink**. It taps **Expand**, draws a third mark on the turned pad and taps **Done**. The third mark must appear in the inline draft. **Undo** must remove only that mark. None of these actions may submit a question. The test then taps **Send** and checks the original two strokes and the visible handwriting preview.
+
+It checks for ink bleeding onto the page behind both pad sizes, checks page and viewport metadata after turning a page and zooming, and tests writing with the panel open and closed. **View unavailable** is expected: the tablet loader must not attempt a native Qt page grab. The stock check sends another prompt through the bundled `-demo` and requires the test endpoint to return 404. For a repeat from **My files**, use a new workspace.
 
 The full scenario uses a [test-only bridge](../../cmd/inkbot/rmemu_test.go) around InkBot's normal offline demo handler. Its loopback-only `GET /test/observations` endpoint keeps the last eight attempts in memory. Successful records include synthetic message text, reply, stroke and point counts, document title, page, viewport and attached-image statistics. They do not retain the strokes or PNG. Failed attempts record only the HTTP status. The endpoint is absent from the shipped executable. **Never run this test bridge on a real tablet.**
 
@@ -112,4 +114,4 @@ tests/rmemu/run.sh stop "$work"
 
 `stop` removes the disposable container, volumes and private Podman state, including the firmware and setup logs. It leaves `$work/evidence/` and the observer executable for you to remove with the rest of your private workspace when finished. Do not prune your normal Podman store.
 
-This check does **not** verify service or package management on a tablet, a real Marker, docking, palm rejection, physical e-ink refresh, other models or firmware builds, cloud sync or live Claude requests.
+This check does **not** verify service or package management on a tablet, a real Marker, palm rejection, physical e-ink refresh, other models or firmware builds, cloud sync or live Claude requests.

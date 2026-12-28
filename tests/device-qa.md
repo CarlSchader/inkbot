@@ -4,8 +4,8 @@
 
 | Model | Desktop portrait size | InkBot firmware coverage |
 | --- | --- | --- |
-| reMarkable 1 | 1404×1872 | Experimental upstream target; not yet verified |
-| reMarkable 2 | 1404×1872 | Experimental upstream target; not yet verified |
+| reMarkable 1 | 1404×1872 | OS 3.27.1.0 stock notebook and pen only; InkBot unverified |
+| reMarkable 2 | 1404×1872 | InkBot 0.12.0 offline demo and long-chat checks passed on emulated OS 3.27.1.0 |
 | Paper Pro | 1620×2160 | Verified in the 3.27.1.0 portrait emulator |
 | Paper Pro Move | 954×1696 | Desktop only; no verified stock UI emulator |
 | Paper Pure | 1404×1872 | Desktop only; proposed isolated emulator |
@@ -25,9 +25,15 @@ tests/visual/run.sh "$src" "$ui_sha256" "$out"
 
 Inspect the 12 detail sheets and six overviews in `review/` alongside `review/measurements.json`. Check all 36 Read, Type and Ink frames in `frames/` for clipped labels, overlapping controls, chat text between keys and obscured page areas. Keep the output private and out of Git.
 
+## ARMv7 emulator results
+
+The experimental [rM1](https://github.com/katadelos/eink-emulator/blob/a991abe4/docs/remarkable-1.md) and [rM2](https://github.com/katadelos/eink-emulator/blob/a991abe4/docs/remarkable-2.md) boards have different display controllers. An ARMv7 build or a pass on one board does not verify the other. These were separate full-system QEMU runs on OS 3.27.1.0 with synthetic notebooks, not physical tablet tests.
+
+- **reMarkable 2:** With InkBot 0.11.0, long chats jumped to the end after a drag, replies showed through Side keyboard gaps and notebook strokes went missing above Bottom. With 0.12.0, older replies stayed in view after release in both docks and a reverse swipe returned to the latest reply. The keyboard gaps stayed clear and the pen strokes persisted after closing the panel. A first-sample offset occurred with the panel both open and closed; this is not a pen calibration test.
+- **reMarkable 1:** The stock notebook and pen worked. During XOVI’s `rebuild_hashtable`, QEMU reported a watchdog event and the guest reset before InkBot was installed or run. The event does not distinguish watchdog expiry from a software reset. The [0.12.0 release](https://github.com/CarlSchader/inkbot/releases/tag/v0.12.0) flags InkBot as unverified on this model. This is not evidence of a hardware fault.
+
 ## Other firmware targets
 
-- **reMarkable 1 and 2:** The experimental [rM1](https://github.com/katadelos/eink-emulator/blob/a991abe4/docs/remarkable-1.md) and [rM2](https://github.com/katadelos/eink-emulator/blob/a991abe4/docs/remarkable-2.md) QEMU boards have different display controllers. An ARMv7 cross-build or a pass on one board does not verify the other. Each needs its own notebook, overlay, typing and pen checks.
 - **Paper Pure:** [ppemu](https://github.com/renxida/paper-pure/blob/d650c714/emu/README.md) reports stock Tatsu notebooks and simulated pen input. Do not run its launcher on the host: it requests extra privileges, unconfined security profiles, writable host cgroups and a network bridge. A proposed test would put the tablet userspace, simulated display and input relay inside a disposable, [hardware-virtualized guest](https://www.qemu.org/docs/master/system/security.html). Limit resources, expose no network, host mounts or ports, and exchange only bounded gestures and frames over a private serial channel. The shim’s pen ranges are synthetic.
 - **Paper Pro Move:** [rMlib](https://github.com/cyprienruffino/rMlib-Paper-Pro/blob/caa23638/README.md) and [AppLoad](https://github.com/asivery/rm-appload/blob/df974a6d/README.MD) simulate apps, not the stock notebook UI. A Chiappa target needs its own [display transport](https://github.com/gitman-101111/chiappa/blob/521df046/docs/eink.md) and [touch and pen model](https://github.com/gitman-101111/chiappa/blob/521df046/kernel/README.md). These community hardware notes are starting points, not an emulator result. Verify the active viewport and pen and finger coordinates against stock UI landmarks before testing InkBot. Resizing a Paper Pro session is not sufficient.
 
