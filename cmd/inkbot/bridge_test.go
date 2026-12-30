@@ -2,6 +2,8 @@ package main
 
 import (
 	"encoding/json"
+	"errors"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -165,5 +167,53 @@ func TestNoConcurrentBilling(t *testing.T) {
 	checkResponse(t, post(b, textChat), 200, "ok")
 	if calls.Load() != 2 {
 		t.Fatalf("got %d calls, want 2", calls.Load())
+	}
+}
+
+type healthRoundTripper func(*http.Request) (*http.Response, error)
+
+func (f healthRoundTripper) RoundTrip(r *http.Request) (*http.Response, error) {
+	return f(r)
+}
+
+func TestCheckBridgeHealth(t *testing.T) {
+	demo := &bridge{demo: true, session: randomHex(16)}
+	okTransport := healthRoundTripper(func(r *http.Request) (*http.Response, error) {
+		w := httptest.NewRecorder()
+		demo.ServeHTTP(w, r)
+		return w.Result(), nil
+	})
+	if !checkBridgeHealth("http://"+listenAddr+"/health", okTransport) {
+		t.Fatalf("expected healthy bridge to pass checkBridgeHealth")
+	}
+
+	for _, tc := range []struct {
+		name string
+		fn   func(*http.Request) (*http.Response, error)
+	}{
+		{"ok-false", func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"ok":false}`))}, nil
+		}},
+		{"invalid-json", func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`not json`))}, nil
+		}},
+		{"trailing-garbage", func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: 200, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"ok":true} junk`))}, nil
+		}},
+		{"status-503", func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: 503, Header: http.Header{}, Body: io.NopCloser(strings.NewReader(`{"ok":true}`))}, nil
+		}},
+		{"redirect-refused", func(*http.Request) (*http.Response, error) {
+			return &http.Response{StatusCode: 302, Header: http.Header{"Location": {"http://127.0.0.1:47831/other"}}, Body: io.NopCloser(strings.NewReader(`{"ok":true}`))}, nil
+		}},
+		{"network-error", func(*http.Request) (*http.Response, error) {
+			return nil, errors.New("connection refused")
+		}},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			if checkBridgeHealth("http://"+listenAddr+"/health", healthRoundTripper(tc.fn)) {
+				t.Fatalf("expected checkBridgeHealth to fail for %s", tc.name)
+			}
+		})
 	}
 }

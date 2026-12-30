@@ -95,6 +95,7 @@ type documentTools struct {
 	shared                     map[documentSource]bool
 	lastQuery                  string
 	nextPage                   map[string]int
+	semantic                   *semanticStore
 }
 
 type documentSource struct {

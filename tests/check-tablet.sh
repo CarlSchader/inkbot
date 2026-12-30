@@ -29,7 +29,9 @@ setting=$web/settings.json
 preference=$access/settings.json
 choices='{"text":false,"library":true,"images":false}'
 thread=$history/$(printf '%064d' 1).json
-mkdir -p "$bundle" "$work/system" "$home/xovi/exthome/qt-resource-rebuilder" "$profile" "$providers" "$home/.vellum/share"
+mkdir -p "$bundle" "$work/system" "$work/etc-systemd/multi-user.target.wants" \
+    "$home/xovi/exthome/qt-resource-rebuilder" "$home/xovi/extensions.d" \
+    "$profile" "$providers" "$home/.vellum/share"
 cp LICENSE tablet/inkbot.qmd tablet/inkbot.service "$bundle/"
 ln -s "$PWD/ui" "$bundle/ui"
 grep -Fxq 'Environment=HOME=/home/root' "$bundle/inkbot.service"
@@ -47,12 +49,50 @@ fi
 id() { printf '0\n'; }
 uname() { printf 'aarch64\n'; }
 stat() { command stat -c "0:${2#%u:}" "$3"; }
-check_xovi() { [ ! -f "$work/incompatible" ] || die 'incompatible'; version=3.29.0.120; }
+read_os_version() {
+    if [ -f "$work/os-version" ]; then cat "$work/os-version"; else printf '3.29.0.120\n'; fi
+}
+read_etc_version() {
+    if [ -f "$work/etc-version" ]; then cat "$work/etc-version"; else printf '20260101000000\n'; fi
+}
+check_xovi() { [ ! -f "$work/incompatible" ] || die 'incompatible'; version=$(read_os_version); }
 systemctl() {
     case "$*" in
         'is-active rm-agent.service'|'is-active inkcolumn.service'|'cat inkbot.service') return 1 ;;
         'show inkbot-update.service --property=LoadState --value')
             if [ -e "$work/updating" ]; then echo loaded; else echo not-found; fi ;;
+        'is-active --quiet inkbot.service')
+            [ -L "$work/system/inkbot.service" ] && [ ! -f "$work/inkbot-inactive" ] ;;
+        'is-active --quiet xochitl.service')
+            [ ! -f "$work/xochitl-inactive" ] ;;
+        'show xochitl.service --property=MainPID --value')
+            if [ -f "$work/xochitl-pid-flip" ]; then
+                count=0
+                if [ -f "$work/xochitl-pid-calls" ]; then count=$(cat "$work/xochitl-pid-calls"); fi
+                count=$((count + 1))
+                printf '%s\n' "$count" > "$work/xochitl-pid-calls"
+                if [ "$count" -ge 2 ]; then
+                    printf '999999\n'
+                else
+                    printf '%s\n' "$$"
+                fi
+            else
+                printf '%s\n' "$$"
+            fi ;;
+        'show xochitl.service --property=NRestarts --value')
+            if [ -f "$work/xochitl-restarts" ]; then cat "$work/xochitl-restarts"; else printf '0\n'; fi ;;
+        'restart xochitl.service')
+            printf 'restart-xochitl\n' >> "$work/log"
+            rm -f "$work/xochitl-inactive" ;;
+        'enable inkbot-autostart.service')
+            printf 'enable-autostart\n' >> "$work/log"
+            [ ! -f "$work/fail-enable-autostart" ] || return 1
+            ln -sfn "$work/etc-systemd/inkbot-autostart.service" "$work/etc-systemd/multi-user.target.wants/inkbot-autostart.service" ;;
+        'disable inkbot-autostart.service')
+            printf 'disable-autostart\n' >> "$work/log"
+            rm -f "$work/etc-systemd/multi-user.target.wants/inkbot-autostart.service" ;;
+        'is-enabled inkbot-autostart.service')
+            [ -L "$work/etc-systemd/multi-user.target.wants/inkbot-autostart.service" ] ;;
         daemon-reload) ;;
         'stop inkbot.service'|'restart inkbot.service')
             printf '%s\n' "$1" >> "$work/log"
@@ -61,8 +101,10 @@ systemctl() {
     esac
 }
 MOCK
-    sed -e '1d' -e '/^check_xovi() {/,/^}/d' -e "s|/home/root|$home|g" \
-        -e "s|/run/systemd/system|$work/system|g" tablet/inkbot.sh
+    sed -e '1d' -e '/^read_os_version() {/,/^}/d' -e '/^read_etc_version() {/,/^}/d' \
+        -e '/^check_xovi() {/,/^}/d' -e "s|/home/root|$home|g" \
+        -e "s|/run/systemd/system|$work/system|g" \
+        -e "s|/etc/systemd/system|$work/etc-systemd|g" tablet/inkbot.sh
 } > "$bundle/inkbot.sh"
 cat > "$bundle/inkbot-arm64" <<'MOCK'
 #!/bin/sh
@@ -87,6 +129,10 @@ if [ "$1" = -provider ]; then
     exit 0
 fi
 [ "$#" = 1 ] || exit 1
+if [ "$1" = health-check ]; then
+    [ ! -f "$work/health-fail" ]
+    exit $?
+fi
 printf '%s\n' "$1" >> "$work/log"
 case "$1" in
     chatgpt-login) printf 'browser prompt\n'; [ ! -f "$work/cancel" ] || exit 2; : > "$work/consent" ;;
@@ -96,7 +142,9 @@ case "$1" in
     history-purge)
         [ "$0" = "$HOME/.vellum/share/inkbot/inkbot" ] || exit 1
         [ ! -L "$work/system/inkbot.service" ] && [ ! -f "$work/history-refuse" ] || exit 1
-        rm "$HOME/.config/inkbot-history/$(printf '%064d' 1).json" ;;
+        rm -f "$HOME/.config/inkbot-history/$(printf '%064d' 1).json"
+        rm -f "$HOME/.config/inkbot-semantic/settings.json" "$HOME/.config/inkbot-semantic/index.json"
+        rmdir "$HOME/.config/inkbot-semantic" 2>/dev/null || : ;;
     *) exit 1 ;;
 esac
 MOCK
@@ -497,6 +545,205 @@ calls history-purge
 "$managed" vellum-cleanup purge
 calls restart stop history-purge
 absent "$thread"
+
+# Opt-in autostart with triple dead-man's switch & semantic storage lifecycle.
+as_unit=$work/etc-systemd/inkbot-autostart.service
+as_wants=$work/etc-systemd/multi-user.target.wants/inkbot-autostart.service
+as_dir=$home/.config/inkbot-autostart
+as_state=$as_dir/state
+sem_dir=$home/.config/inkbot-semantic
+printf 'synthetic-qrr-so\n' > "$home/xovi/extensions.d/qt-resource-rebuilder.so"
+printf 'synthetic-hashtab-v1\n' > "$home/xovi/exthome/qt-resource-rebuilder/hashtab"
+cat > "$home/xovi/start" <<'MOCK'
+#!/bin/sh
+set -eu
+# Switch 2 invariant: pending_boot=1 MUST already be persisted before touching xochitl!
+grep -Fxq 'pending_boot=1' "$work/home/.config/inkbot-autostart/state"
+printf 'xovi-start\n' >> "$work/log"
+[ ! -f "$work/fail-xovi-start" ]
+MOCK
+cat > "$home/xovi/stock" <<'MOCK'
+#!/bin/sh
+set -eu
+printf 'xovi-stock\n' >> "$work/log"
+MOCK
+chmod 700 "$home/xovi/start" "$home/xovi/stock"
+
+# Fresh manual install: autostart MUST be OFF by default.
+mv "$package" "$work/saved-package"
+"$bundle/inkbot.sh" install >/dev/null
+absent "$as_unit"; absent "$as_wants"; absent "$as_state"
+[ "$("$helper" autostart status)" = 'autostart: disabled' ]
+reject "$helper" autostart enable  # no active mode yet
+reject "$helper" autostart invalid
+reject "$helper" autostart status extra
+
+"$helper" start demo >/dev/null
+calls restart
+# Refuses to overwrite a foreign unit file.
+printf 'foreign unit\n' > "$as_unit"
+reject "$helper" autostart enable
+reject "$helper" autostart disable
+grep -Fxq 'foreign unit' "$as_unit"
+rm "$as_unit"
+
+# Enable autostart: creates 0644 Type=simple unit + 0600 state in 0700 dir, enables unit.
+"$helper" autostart enable >/dev/null
+calls enable-autostart
+[ -f "$as_unit" ] && [ "$(stat -c %a "$as_unit")" = 644 ]
+grep -Fxq 'Type=simple' "$as_unit"
+grep -Fxq 'RuntimeMaxSec=90' "$as_unit"
+[ -L "$as_wants" ]
+[ "$(stat -c %a "$as_dir")" = 700 ]
+[ "$(stat -c %a "$as_state")" = 600 ]
+"$helper" autostart status > "$work/as-status"
+grep -Fxq 'autostart: enabled' "$work/as-status"
+grep -Fxq 'mode: demo' "$work/as-status"
+grep -Fxq 'pinned_os: 3.29.0.120' "$work/as-status"
+grep -Fxq 'pending_boot: 0' "$work/as-status"
+
+# Disable autostart: disables & removes unit cleanly.
+"$helper" autostart disable >/dev/null
+calls disable-autostart
+absent "$as_unit"; absent "$as_wants"
+[ "$("$helper" autostart status)" = 'autostart: disabled' ]
+
+# Re-enable and verify clean boot settle (Switch 2 sets pending_boot=1 before
+# xovi/start, then Switch 3 resets pending_boot=0 after healthy settle).
+"$helper" autostart enable >/dev/null
+calls enable-autostart
+rm "$unit"  # simulate reboot: /run/systemd/system unit cleared
+INKBOT_AUTOSTART_SETTLE_SEC=1 "$helper" autostart run
+calls restart xovi-start
+[ -f "$as_unit" ] && [ -L "$as_wants" ]
+grep -Fxq 'enabled=1' "$as_state"
+grep -Fxq 'pending_boot=0' "$as_state"
+"$helper" autostart status | grep -Fxq 'autostart: enabled'
+
+# Switch 1a: OS version update (IMG_VERSION) immediately auto-disarms without touching xochitl.
+printf '3.30.0.1\n' > "$work/os-version"
+INKBOT_AUTOSTART_SETTLE_SEC=0 "$helper" autostart run 2> "$work/as-err"
+calls disable-autostart
+absent "$as_unit"; absent "$as_wants"
+"$helper" autostart status > "$work/as-status"
+grep -Fxq 'autostart: disarmed' "$work/as-status"
+grep -Fxq 'disarmed_reason: os_version_changed' "$work/as-status"
+rm "$work/os-version"
+
+# Switch 1b: XOVI hashtable change immediately auto-disarms without touching xochitl.
+"$helper" autostart enable >/dev/null
+calls enable-autostart
+printf 'modified-hashtab-v2\n' > "$home/xovi/exthome/qt-resource-rebuilder/hashtab"
+INKBOT_AUTOSTART_SETTLE_SEC=0 "$helper" autostart run 2> "$work/as-err"
+calls disable-autostart
+absent "$as_unit"; absent "$as_wants"
+"$helper" autostart status | grep -Fxq 'disarmed_reason: hashtab_changed'
+
+# Switch 1c: Installed InkBot file modification immediately auto-disarms without touching xochitl.
+"$helper" autostart enable >/dev/null
+calls enable-autostart
+cp "$app/ui/KeyButton.qml" "$work/orig-keybutton.qml"
+printf '// tampered\n' >> "$app/ui/KeyButton.qml"
+INKBOT_AUTOSTART_SETTLE_SEC=0 "$helper" autostart run 2> "$work/as-err"
+calls disable-autostart
+absent "$as_unit"; absent "$as_wants"
+"$helper" autostart status | grep -Fxq 'disarmed_reason: manifest_changed'
+mv "$work/orig-keybutton.qml" "$app/ui/KeyButton.qml"
+chmod 600 "$app/ui/KeyButton.qml"
+
+# Switch 1d: Missing/deleted $app/inkbot executable on boot must auto-disarm cleanly (exit 0, no xochitl touch).
+"$helper" autostart enable >/dev/null
+calls enable-autostart
+mv "$app/inkbot" "$work/saved-inkbot-bin"
+INKBOT_AUTOSTART_SETTLE_SEC=0 "$helper" autostart run 2> "$work/as-err"
+calls disable-autostart
+absent "$as_unit"; absent "$as_wants"
+"$helper" autostart status | grep -Fxq 'disarmed_reason: manifest_changed'
+mv "$work/saved-inkbot-bin" "$app/inkbot"
+chmod 700 "$app/inkbot"
+
+# Switch 2: Boot-crash circuit breaker (previous boot died with pending_boot=1,
+# so next reboot increments to 2 >= 2 and immediately auto-disarms without touching xochitl!).
+"$helper" autostart enable >/dev/null
+calls enable-autostart
+sed 's/^pending_boot=0$/pending_boot=1/' "$as_state" > "$as_state.new"
+chmod 600 "$as_state.new"; mv "$as_state.new" "$as_state"
+INKBOT_AUTOSTART_SETTLE_SEC=0 "$helper" autostart run 2> "$work/as-err"
+calls disable-autostart
+absent "$as_unit"; absent "$as_wants"
+"$helper" autostart status > "$work/as-status"
+grep -Fxq 'autostart: disarmed' "$work/as-status"
+grep -Fxq 'disarmed_reason: boot_crash_loop' "$work/as-status"
+
+# Switch 2b: If a persistent XOVI drop-in remained after a crash, disarm also calls xovi/stock.
+"$helper" autostart enable >/dev/null
+calls enable-autostart
+mkdir -p "$work/etc-systemd/xochitl.service.d"
+printf '[Service]\n' > "$work/etc-systemd/xochitl.service.d/00-xovi.conf"
+sed 's/^pending_boot=0$/pending_boot=1/' "$as_state" > "$as_state.new"
+chmod 600 "$as_state.new"; mv "$as_state.new" "$as_state"
+INKBOT_AUTOSTART_SETTLE_SEC=0 "$helper" autostart run 2> "$work/as-err"
+calls xovi-stock disable-autostart
+rm -rf "$work/etc-systemd/xochitl.service.d"
+absent "$as_unit"; absent "$as_wants"
+"$helper" autostart status | grep -Fxq 'disarmed_reason: boot_crash_loop'
+
+# Switch 3a: Failed /health triggers auto-rollback (stop bridge + xovi/stock) and auto-disarms!
+"$helper" autostart enable >/dev/null
+calls enable-autostart
+: > "$work/health-fail"
+INKBOT_AUTOSTART_SETTLE_SEC=0 "$helper" autostart run 2> "$work/as-err"
+rm "$work/health-fail"
+calls restart xovi-start stop xovi-stock disable-autostart
+absent "$as_unit"; absent "$as_wants"; absent "$unit"
+"$helper" autostart status > "$work/as-status"
+grep -Fxq 'autostart: disarmed' "$work/as-status"
+grep -Fxq 'disarmed_reason: health_check_failed' "$work/as-status"
+
+# Switch 3b: xochitl PID crash/change mid-settle triggers auto-rollback and auto-disarms!
+"$helper" start demo >/dev/null
+"$helper" autostart enable >/dev/null
+calls restart enable-autostart
+: > "$work/xochitl-pid-flip"
+rm -f "$work/xochitl-pid-calls"
+INKBOT_AUTOSTART_SETTLE_SEC=1 "$helper" autostart run 2> "$work/as-err"
+rm -f "$work/xochitl-pid-flip" "$work/xochitl-pid-calls"
+calls restart xovi-start stop xovi-stock disable-autostart
+absent "$as_unit"; absent "$as_wants"; absent "$unit"
+"$helper" autostart status > "$work/as-status"
+grep -Fxq 'autostart: disarmed' "$work/as-status"
+grep -Fxq 'disarmed_reason: health_settle_failed' "$work/as-status"
+
+# Uninstall disables & removes autostart unit + state, while keeping inkbot-semantic.
+"$helper" start demo >/dev/null
+"$helper" autostart enable >/dev/null
+calls restart enable-autostart
+mkdir -m700 "$sem_dir"
+printf '{"enabled":false,"customSlug":"","model":""}\n' > "$sem_dir/settings.json"
+"$helper" uninstall > "$work/removed"
+calls stop disable-autostart
+absent "$as_unit"; absent "$as_wants"; absent "$as_state"; absent "$as_dir"
+[ -f "$sem_dir/settings.json" ]
+grep -Fq 'inkbot-{history,drafts,study,semantic}' "$work/removed"
+
+# Vellum cleanup purge removes autostart unit/state AND validates/purges inkbot-semantic.
+mv "$work/saved-package" "$package"
+"$managed" vellum-link
+"$helper" start demo >/dev/null
+"$helper" autostart enable >/dev/null
+calls restart enable-autostart
+chmod 755 "$sem_dir"
+"$managed" vellum-cleanup purge 2> "$work/warning"
+calls stop disable-autostart
+grep -Fq 'Could not safely clear all chats' "$work/warning"
+[ -f "$sem_dir/settings.json" ]
+absent "$as_unit"; absent "$as_wants"; absent "$as_state"
+chmod 700 "$sem_dir"
+"$managed" vellum-link
+"$managed" vellum-cleanup purge
+calls history-purge
+absent "$sem_dir/settings.json"; absent "$sem_dir"
+
 echo 'Tablet mode and lifecycle checks passed'
 
 if [ -n "${INKBOT_TEST_CLI:-}" ]; then

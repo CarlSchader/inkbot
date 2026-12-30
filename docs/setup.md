@@ -60,6 +60,24 @@ Use the setup script **matching the installed app version**. After an in-app upg
 
 `--login` starts the selected bridge without updating the app or restarting the notebook UI. `--resume` asks before restarting the previous mode; it doesn't download, sign in, or choose another provider. It can finish a pending UI activation. Both require a matching installation. An explicit `inkbot.sh stop` clears the mode selection; use `--login` to choose again.
 
+### Optional startup after reboot
+
+By default, InkBot is **tethered and off at boot**: restarting the tablet returns you to stock `xochitl` until you explicitly run `--resume` or `inkbot.sh start`. If you want InkBot to resume automatically after a reboot, you can opt in on the tablet over SSH **after** starting and verifying your chosen mode:
+
+```sh
+/home/root/inkbot/inkbot.sh autostart enable   # opt in (creates /etc/systemd/system/inkbot-autostart.service)
+/home/root/inkbot/inkbot.sh autostart status   # inspect enabled/disabled/disarmed state and reason
+/home/root/inkbot/inkbot.sh autostart disable  # disable and remove the opt-in autostart unit
+```
+
+Autostart uses a separate guarded `Type=simple` unit (`/etc/systemd/system/inkbot-autostart.service`, capped at `RuntimeMaxSec=90` so it never blocks `multi-user.target`) without modifying `inkbot.service` or `inkbot.qmd`, and protects every boot with a **triple dead-man's switch**:
+
+1. **Firmware, hashtable and manifest integrity pin:** `autostart enable` pins the exact reMarkable OS version (`IMG_VERSION` and `/etc/version`), XOVI `hashtab` SHA-256 and installed InkBot binary/QMD/QML manifest SHA-256 in private `0600` state (`/home/root/.config/inkbot-autostart/state`). On boot, **any** mismatch (an OS update, a rebuilt/missing XOVI hashtable, or an InkBot upgrade or file change) immediately disables and removes `inkbot-autostart.service`, records `disarmed_reason` and leaves stock `xochitl` running untouched.
+2. **Boot-crash circuit breaker:** Before touching `xochitl`, `autostart run` atomically increments and syncs `pending_boot` on disk. If a previous autostart boot hung, panicked or lost power before settling, the very next reboot sees `pending_boot >= 2` and immediately auto-disarms so **one hard reboot always restores stock `xochitl`**.
+3. **Health settle and auto-rollback:** After starting `inkbot.service` and `/home/root/xovi/start`, `autostart run` verifies that `xochitl` stays active with the same PID and that `127.0.0.1:47831/health` returns `200` across a 20-second settle window (`INKBOT_AUTOSTART_SETTLE_SEC`, default `20`), and resets `pending_boot=0` only after settling. On **any** failure, it stops the bridge, runs `/home/root/xovi/stock`, restores stock `xochitl` and auto-disarms `inkbot-autostart.service`.
+
+Both `/home/root/inkbot/inkbot.sh uninstall` and `vellum del inkbot` / `vellum purge inkbot` cleanly disable and remove the autostart unit. After an InkBot or OS update, verify InkBot manually first, then run `autostart enable` again if you still want boot-time startup.
+
 Use `--cli` without `--login` for terminal setup on a first install. Wait for each prompt, enter keys only with echo disabled, and use `q` at the provider menu to quit. A **new** ChatGPT authorization still requires the browser on this computer. Don't pipe answers or run a session recorder.
 
 ## In-app updates

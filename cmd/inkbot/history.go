@@ -152,7 +152,8 @@ func runHistoryPurge() bool {
 	}
 	return purgeHistory(filepath.Join(config, historyDirName)) == nil &&
 		purgeDrafts(filepath.Join(config, draftsDirName)) == nil &&
-		purgeStudy(filepath.Join(config, studyDirName)) == nil
+		purgeStudy(filepath.Join(config, studyDirName)) == nil &&
+		purgeSemantic(filepath.Join(config, semanticDirName)) == nil
 }
 
 type historyMessages []message

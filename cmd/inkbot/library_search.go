@@ -814,10 +814,11 @@ func (s *bm25Scorer) rank() []bm25Candidate {
 // Local 100%-offline library search HTTP endpoint (POST /v1/library-search).
 
 type librarySearchRequest struct {
-	session string
-	query   string
-	limit   int
-	extra   map[string]json.RawMessage
+	session  string
+	query    string
+	limit    int
+	semantic *bool
+	extra    map[string]json.RawMessage
 }
 
 func (q *librarySearchRequest) take(key string, dst any) bool {
@@ -857,6 +858,13 @@ func decodeLibrarySearchRequest(raw []byte) (librarySearchRequest, bool) {
 			return q, false
 		}
 	}
+	if q.extra["semantic"] != nil {
+		var sem bool
+		if !q.take("semantic", &sem) {
+			return q, false
+		}
+		q.semantic = &sem
+	}
 	return q, len(q.extra) == 0
 }
 
@@ -870,13 +878,19 @@ type librarySearchHit struct {
 }
 
 type librarySearchResponse struct {
-	Query        string             `json:"query"`
-	TotalMatches int                `json:"totalMatches"`
-	Truncated    bool               `json:"truncated"`
-	Results      []librarySearchHit `json:"results"`
+	Query          string             `json:"query"`
+	TotalMatches   int                `json:"totalMatches"`
+	Truncated      bool               `json:"truncated"`
+	Mode           string             `json:"mode"`
+	FallbackNotice string             `json:"fallbackNotice,omitempty"`
+	Results        []librarySearchHit `json:"results"`
 }
 
 func runLocalLibrarySearch(ctx context.Context, root, rawQuery string, limit int) (librarySearchResponse, *problem) {
+	return runLibrarySearch(ctx, root, rawQuery, limit, nil, nil)
+}
+
+func runLibrarySearch(ctx context.Context, root, rawQuery string, limit int, semStore *semanticStore, wantSemantic *bool) (librarySearchResponse, *problem) {
 	parsed := parseSearchQuery(rawQuery)
 	if parsed.empty() {
 		return librarySearchResponse{}, &problem{http.StatusBadRequest, "Enter a search query of at most 128 characters."}
@@ -1021,28 +1035,61 @@ func runLocalLibrarySearch(ctx context.Context, root, rawQuery string, limit int
 	}
 
 	ranked := scorer.rank()
-	results := make([]librarySearchHit, 0, min(limit, len(ranked)))
-	for i := 0; i < len(ranked) && i < limit; i++ {
-		c := ranked[i]
-		results = append(results, librarySearchHit{
-			DocID:   c.entry.id,
-			Title:   pathTail(c.entry.path, maxSourceRunes),
-			Page:    c.page,
-			Unit:    c.unit,
-			Snippet: c.snippet,
-			Score:   math.Round(c.score*100) / 100,
-		})
+	mode := "keyword"
+	fallbackNotice := ""
+	totalMatches := scorer.totalMatches
+	var results []librarySearchHit
+
+	if semStore != nil {
+		semMatches, semMode, notice := semStore.queryMatches(ctx, dir, parsed.raw, wantSemantic)
+		if semMode == "hybrid" {
+			mode = "hybrid"
+			fused := fuseBM25AndSemantic(ranked, semMatches)
+			totalMatches = len(fused)
+			results = make([]librarySearchHit, 0, min(limit, len(fused)))
+			for i := 0; i < len(fused) && i < limit; i++ {
+				c := fused[i]
+				results = append(results, librarySearchHit{
+					DocID:   c.entry.id,
+					Title:   pathTail(c.entry.path, maxSourceRunes),
+					Page:    c.page,
+					Unit:    c.unit,
+					Snippet: c.snippet,
+					Score:   math.Round(c.rrfScore*10000) / 10000,
+				})
+			}
+		} else {
+			fallbackNotice = notice
+		}
+	}
+
+	if mode == "keyword" {
+		results = make([]librarySearchHit, 0, min(limit, len(ranked)))
+		for i := 0; i < len(ranked) && i < limit; i++ {
+			c := ranked[i]
+			results = append(results, librarySearchHit{
+				DocID:   c.entry.id,
+				Title:   pathTail(c.entry.path, maxSourceRunes),
+				Page:    c.page,
+				Unit:    c.unit,
+				Snippet: c.snippet,
+				Score:   math.Round(c.score*100) / 100,
+			})
+		}
 	}
 	return librarySearchResponse{
-		Query:        parsed.raw,
-		TotalMatches: scorer.totalMatches,
-		Truncated:    truncated,
-		Results:      results,
+		Query:          parsed.raw,
+		TotalMatches:   totalMatches,
+		Truncated:      truncated,
+		Mode:           mode,
+		FallbackNotice: fallbackNotice,
+		Results:        results,
 	}, nil
 }
 
-// Local-only offline library search endpoint. Zero LLM calls, zero network,
-// zero billing; completely independent of AI Sharing -> Document access toggles.
+// Local-only library search endpoint. Uses 100% offline BM25 by default, and
+// optionally fuses with opt-in local custom-server semantic search via RRF
+// with graceful offline fallback. Zero LLM calls; independent of AI Document access.
 func (b *bridge) serveLibrarySearch(w http.ResponseWriter, r *http.Request) {
 	if r.Method != http.MethodPost {
 		w.Header().Set("Allow", "POST")
@@ -1080,7 +1127,11 @@ func (b *bridge) serveLibrarySearch(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusForbidden, "Local library search is unavailable.")
 		return
 	}
-	out, issue := runLocalLibrarySearch(r.Context(), root, q.query, q.limit)
+	var semStore *semanticStore
+	if !b.demo {
+		semStore = b.semantic
+	}
+	out, issue := runLibrarySearch(r.Context(), root, q.query, q.limit, semStore, q.semantic)
 	if issue != nil {
 		fail(w, issue.status, issue.message)
 		return

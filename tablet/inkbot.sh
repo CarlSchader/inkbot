@@ -9,11 +9,14 @@ config=/home/root/.config/inkbot.env
 qrr=/home/root/xovi/exthome/qt-resource-rebuilder
 patch=$qrr/inkbot.qmd
 unit=/run/systemd/system/inkbot.service
+autostart_unit=/etc/systemd/system/inkbot-autostart.service
+xovi_start=/home/root/xovi/start
+xovi_stock=/home/root/xovi/stock
 src=$(CDPATH='' cd "$(dirname "$0")" && pwd -P)
 ui_files='ChatOverlay DocumentAccess InkPad KeyButton PageContext RmShot TextKeyboard Transcript Updates'
 
 die() { echo "inkbot: $*" >&2; exit 1; }
-usage() { die 'usage: inkbot.sh install | setup [--cli] | resume | login | status | logout | configure openai|openrouter|custom | start demo|live|chatgpt|openai|openrouter|custom | stop | uninstall | stage armv7|arm64 NEW_DIR | preflight [--layout-only]'; }
+usage() { die 'usage: inkbot.sh install | setup [--cli] | resume | login | status | logout | configure openai|openrouter|custom | start demo|live|chatgpt|openai|openrouter|custom | stop | autostart enable|disable|status|run | uninstall | stage armv7|arm64 NEW_DIR | preflight [--layout-only]'; }
 exists() { [ -e "$1" ] || [ -L "$1" ]; }
 regular() { [ ! -L "$1" ] && [ -f "$1" ]; }
 # Keep trailing newlines significant when comparing literal link targets.
@@ -22,13 +25,24 @@ require_free() { if exists "$1"; then die "refusing to overwrite $1; remove the 
 # The tablet's BusyBox lacks head -c and od -A/-t, but ships hexdump.
 hex() { hexdump -v -e '1/1 "%02x"' "$@"; }
 
+read_os_version() {
+    awk -F= '$1 == "IMG_VERSION" {gsub(/"/, "", $2); print $2; exit}' /etc/os-release 2>/dev/null || :
+}
+
+read_etc_version() {
+    if [ -r /etc/version ] && [ ! -L /etc/version ]; then
+        IFS= read -r etc_ver < /etc/version || :
+        printf '%s\n' "$etc_ver"
+    fi
+}
+
 check_xovi() {
     [ -x /usr/bin/xochitl ] && [ -r /sys/devices/soc0/machine ] || die 'expected a reMarkable tablet'
     case "$(cat /sys/devices/soc0/machine)" in
         *'reMarkable 1.0'*|*'reMarkable 2.0'*|*Ferrari*|*Chiappa*|*Tatsu*) ;;
         *) die 'unrecognized tablet model' ;;
     esac
-    version=$(awk -F= '$1 == "IMG_VERSION" {gsub(/"/, "", $2); print $2; exit}' /etc/os-release)
+    version=$(read_os_version)
     printf '%s\n' "$version" | grep -Eq '^3\.(2[4-9]|30)\.[0-9]+\.[0-9]+$' ||
         die "unsupported IMG_VERSION: $version (expected 3.24–3.30)"
     [ -f /home/root/xovi/extensions.d/qt-resource-rebuilder.so ] && [ -s "$qrr/hashtab" ] ||
@@ -166,6 +180,10 @@ fi
 case "$1" in
     setup|resume|login|status|logout|configure|start)
         regular "$base/inkbot" && [ -x "$base/inkbot" ] || die 'missing or unexpected InkBot executable' ;;
+    autostart)
+        if [ "${2-}" = enable ]; then
+            regular "$base/inkbot" && [ -x "$base/inkbot" ] || die 'missing or unexpected InkBot executable'
+        fi ;;
 esac
 
 # Reject a competing manual lifecycle action while a confirmed in-app
@@ -177,6 +195,11 @@ if [ "$base" = "$app" ] && exists "$marker"; then
         setup|resume|start|stop|login|logout|configure|uninstall)
             [ "$(systemctl show inkbot-update.service --property=LoadState --value)" = not-found ] ||
                 die 'an InkBot update is in progress; wait for it to finish' ;;
+        autostart)
+            if [ "${2-}" != status ]; then
+                [ "$(systemctl show inkbot-update.service --property=LoadState --value)" = not-found ] ||
+                    die 'an InkBot update is in progress; wait for it to finish'
+            fi ;;
     esac
 fi
 
@@ -240,19 +263,19 @@ private_parents() {
 }
 
 # The Go helper validates every record before deleting any local history,
-# queued drafts or study decks. Invoke only on explicit Vellum purge, after
-# stopping the package's own bridge.
+# queued drafts, study decks or local semantic search store. Invoke only on
+# explicit Vellum purge, after stopping the package's own bridge.
 purge_history() {
     if [ -L "$HOME/.config" ]; then return 1; fi
     found=0
-    for name in inkbot-history inkbot-drafts inkbot-study; do
+    for name in inkbot-history inkbot-drafts inkbot-study inkbot-semantic; do
         if exists "$HOME/.config/$name"; then
             found=1
         fi
     done
     if [ "$found" -eq 0 ]; then return 0; fi
     private_parents "$HOME" "$HOME/.config" "$HOME/.vellum" "$HOME/.vellum/share" "$base" || return 1
-    for name in inkbot-history inkbot-drafts inkbot-study; do
+    for name in inkbot-history inkbot-drafts inkbot-study inkbot-semantic; do
         dir=$HOME/.config/$name
         if exists "$dir"; then
             [ ! -L "$dir" ] && [ -d "$dir" ] && [ "$(stat -c '%u:%a' "$dir")" = 0:700 ] || return 1
@@ -341,6 +364,416 @@ purge_profiles() {
     fi
 }
 
+autostart_dir=$HOME/.config/inkbot-autostart
+autostart_state=$autostart_dir/state
+
+autostart_unit_body() {
+    cat <<'EOF'
+[Unit]
+Description=InkBot opt-in startup after reboot (guarded)
+After=local-fs.target xochitl.service
+Wants=xochitl.service
+
+[Service]
+Type=simple
+Environment=HOME=/home/root
+ExecStart=/home/root/inkbot/inkbot.sh autostart run
+RuntimeMaxSec=90
+
+[Install]
+WantedBy=multi-user.target
+EOF
+}
+
+owned_autostart_unit() {
+    regular "$autostart_unit" || return 1
+    case "$(stat -c '%u:%a:%h' "$autostart_unit")" in 0:600:1|0:644:1) ;; *) return 1 ;; esac
+    autostart_unit_body | cmp -s - "$autostart_unit"
+}
+
+autostart_manifest_hash() {
+    for rel in inkbot inkbot-pdf inkbot.sh inkbot.service inkbot.qmd; do
+        regular "$base/$rel" || return 1
+        case "$(stat -c '%u:%a:%h' "$base/$rel")" in 0:[4567][0145][0145]:1) ;; *) return 1 ;; esac
+    done
+    for name in $ui_files; do
+        regular "$base/ui/$name.qml" || return 1
+        case "$(stat -c '%u:%a:%h' "$base/ui/$name.qml")" in 0:[4567][0145][0145]:1) ;; *) return 1 ;; esac
+    done
+    (
+        cd "$base" || exit 1
+        sha256sum inkbot inkbot-pdf inkbot.sh inkbot.service inkbot.qmd \
+            ui/ChatOverlay.qml ui/DocumentAccess.qml ui/InkPad.qml \
+            ui/KeyButton.qml ui/PageContext.qml ui/RmShot.qml \
+            ui/TextKeyboard.qml ui/Transcript.qml ui/Updates.qml
+    ) | sha256sum | awk '{print $1}'
+}
+
+autostart_hashtab_hash() {
+    regular /home/root/xovi/extensions.d/qt-resource-rebuilder.so || return 1
+    regular "$qrr/hashtab" && [ -s "$qrr/hashtab" ] || return 1
+    sha256sum "$qrr/hashtab" | awk '{print $1}'
+}
+
+autostart_health_check() {
+    regular "$base/inkbot" && [ -x "$base/inkbot" ] && "$base/inkbot" health-check >/dev/null 2>&1
+}
+
+# Strictly parse key=value lines without sourcing untrusted shell syntax.
+read_autostart_state() {
+    as_enabled=''
+    as_mode=''
+    as_os_version=''
+    as_etc_version=''
+    as_manifest=''
+    as_hashtab=''
+    as_pending_boot=''
+    as_reason=''
+    private_parents "$HOME" "$HOME/.config" || return 1
+    [ ! -L "$autostart_dir" ] && [ -d "$autostart_dir" ] && [ "$(stat -c '%u:%a' "$autostart_dir")" = 0:700 ] || return 1
+    regular "$autostart_state" && [ "$(stat -c '%u:%a:%h' "$autostart_state")" = 0:600:1 ] || return 1
+    as_size=$(stat -c '%u:%s' "$autostart_state")
+    case "$as_size" in 0:[0-9]*) as_size=${as_size#0:} ;; *) return 1 ;; esac
+    [ "$as_size" -le 2048 ] || return 1
+    as_lines=0
+    as_ver=''
+    as_seen_etc=0
+    as_seen_reason=0
+    while IFS='=' read -r k v; do
+        as_lines=$((as_lines + 1))
+        case "$k" in
+            version) [ -z "$as_ver" ] || return 1; as_ver=$v ;;
+            enabled) [ -z "$as_enabled" ] || return 1; as_enabled=$v ;;
+            mode) [ -z "$as_mode" ] || return 1; as_mode=$v ;;
+            os_version) [ -z "$as_os_version" ] || return 1; as_os_version=$v ;;
+            etc_version) [ "$as_seen_etc" -eq 0 ] || return 1; as_seen_etc=1; as_etc_version=$v ;;
+            manifest_sha256) [ -z "$as_manifest" ] || return 1; as_manifest=$v ;;
+            hashtab_sha256) [ -z "$as_hashtab" ] || return 1; as_hashtab=$v ;;
+            pending_boot) [ -z "$as_pending_boot" ] || return 1; as_pending_boot=$v ;;
+            disarmed_reason) [ "$as_seen_reason" -eq 0 ] || return 1; as_seen_reason=1; as_reason=$v ;;
+            *) return 1 ;;
+        esac
+    done < "$autostart_state"
+    [ "$as_lines" -eq 9 ] && [ "$as_ver" = 1 ] && [ "$as_seen_etc" -eq 1 ] && [ "$as_seen_reason" -eq 1 ] || return 1
+    case "$as_enabled" in 0|1) ;; *) return 1 ;; esac
+    case "$as_mode" in demo|live|chatgpt|openai|openrouter|custom) ;; *) return 1 ;; esac
+    printf '%s\n' "$as_os_version" | LC_ALL=C grep -Eq '^3\.(2[4-9]|30)\.[0-9]+\.[0-9]+$' || return 1
+    printf '%s\n' "$as_etc_version" | LC_ALL=C grep -Eq '^[A-Za-z0-9._-]{0,64}$' || return 1
+    printf '%s\n' "$as_manifest" | LC_ALL=C grep -Eq '^[0-9a-f]{64}$' || return 1
+    printf '%s\n' "$as_hashtab" | LC_ALL=C grep -Eq '^[0-9a-f]{64}$' || return 1
+    printf '%s\n' "$as_pending_boot" | LC_ALL=C grep -Eq '^[0-9]{1,4}$' || return 1
+    printf '%s\n' "$as_reason" | LC_ALL=C grep -Eq '^[a-z0-9_]{0,64}$' || return 1
+    return 0
+}
+
+write_autostart_state() {
+    if ! exists "$HOME/.config"; then
+        mkdir -m 700 "$HOME/.config" || return 1
+    fi
+    private_parents "$HOME" "$HOME/.config" || return 1
+    if ! exists "$autostart_dir"; then
+        mkdir -m 700 "$autostart_dir" || return 1
+    fi
+    [ ! -L "$autostart_dir" ] && [ -d "$autostart_dir" ] && [ "$(stat -c '%u:%a' "$autostart_dir")" = 0:700 ] || return 1
+    if exists "$autostart_state"; then
+        regular "$autostart_state" && [ "$(stat -c '%u:%a:%h' "$autostart_state")" = 0:600:1 ] || return 1
+    fi
+    as_tmp=$(mktemp "$autostart_dir/.state.XXXXXX") || return 1
+    if ! printf 'version=1\nenabled=%s\nmode=%s\nos_version=%s\netc_version=%s\nmanifest_sha256=%s\nhashtab_sha256=%s\npending_boot=%s\ndisarmed_reason=%s\n' \
+            "$1" "$2" "$3" "$4" "$5" "$6" "$7" "$8" > "$as_tmp" ||
+        ! chmod 600 "$as_tmp"; then
+        rm -f "$as_tmp"
+        return 1
+    fi
+    sync
+    if ! mv -f "$as_tmp" "$autostart_state"; then
+        rm -f "$as_tmp"
+        return 1
+    fi
+    sync
+}
+
+cleanup_autostart_unit() {
+    wants_link=$(dirname "$autostart_unit")/multi-user.target.wants/inkbot-autostart.service
+    if exists "$autostart_unit"; then
+        owned_autostart_unit || return 1
+        systemctl disable inkbot-autostart.service >/dev/null 2>&1 || :
+        rm -f "$autostart_unit"
+        systemctl daemon-reload >/dev/null 2>&1 || :
+    elif exists "$wants_link"; then
+        systemctl disable inkbot-autostart.service >/dev/null 2>&1 || :
+        systemctl daemon-reload >/dev/null 2>&1 || :
+    fi
+}
+
+purge_autostart_state() {
+    private_parents "$HOME" "$HOME/.config" || return 0
+    if [ ! -L "$autostart_dir" ] && [ -d "$autostart_dir" ] && [ "$(stat -c '%u:%a' "$autostart_dir")" = 0:700 ]; then
+        if exists "$autostart_state"; then
+            if read_autostart_state >/dev/null 2>&1; then
+                rm "$autostart_state"
+            fi
+        fi
+        rmdir "$autostart_dir" 2>/dev/null || :
+    fi
+}
+
+autostart_ensure_stock_if_xovi_dropin() {
+    dropin=$(dirname "$autostart_unit")/xochitl.service.d/00-xovi.conf
+    if exists "$dropin" && [ ! -L "$xovi_stock" ] && [ -x "$xovi_stock" ]; then
+        "$xovi_stock" >/dev/null 2>&1 || :
+    fi
+}
+
+disarm_autostart() {
+    disarm_reason=$1
+    cleanup_autostart_unit || :
+    if [ -n "${as_mode-}" ] && [ -n "${as_os_version-}" ] && [ -n "${as_manifest-}" ] && [ -n "${as_hashtab-}" ]; then
+        write_autostart_state 0 "$as_mode" "$as_os_version" "${as_etc_version-}" "$as_manifest" "$as_hashtab" "${as_pending_boot:-0}" "$disarm_reason" >/dev/null 2>&1 || :
+    fi
+    echo "inkbot: autostart disarmed ($disarm_reason); stock xochitl kept active" >&2
+}
+
+autostart_rollback() {
+    rollback_reason=$1
+    stop_bridge >/dev/null 2>&1 || :
+    if [ ! -L "$xovi_stock" ] && [ -x "$xovi_stock" ]; then
+        "$xovi_stock" >/dev/null 2>&1 || :
+    fi
+    if ! systemctl is-active --quiet xochitl.service 2>/dev/null; then
+        systemctl restart xochitl.service >/dev/null 2>&1 || :
+    fi
+    disarm_autostart "$rollback_reason"
+}
+
+autostart_check_mode_ready() {
+    case "$1" in
+        demo) valid_flags "$base/demo.env" demo ;;
+        chatgpt) "$base/inkbot" chatgpt-status >/dev/null 2>&1 && valid_flags "$chatgpt_env" chatgpt ;;
+        openai|openrouter|custom) "$base/inkbot" -provider "$1" -check-profile >/dev/null 2>&1 && valid_flags "$base/$1.env" "$1" ;;
+        live) "$base/inkbot" claude-status >/dev/null 2>&1 ;;
+        *) return 1 ;;
+    esac
+}
+
+autostart_enable() {
+    for old in $legacy_apps; do
+        for path in "/home/root/$old" "/home/root/.vellum/share/$old" \
+                    "$qrr/$old.qmd" "/run/systemd/system/$old.service"; do
+            if exists "$path"; then die "found $path; uninstall $old first"; fi
+        done
+    done
+    check_start
+    check_launch
+    pinned_mode=$(selected_mode) || die 'no active InkBot mode; run inkbot.sh setup or start first'
+    autostart_check_mode_ready "$pinned_mode" || die "saved $pinned_mode mode is not ready; run inkbot.sh start $pinned_mode first"
+    owned_link "$patch" "$pin" || die 'missing QMD link; run inkbot.sh start first'
+    [ ! -L "$xovi_start" ] && [ -x "$xovi_start" ] && [ ! -L "$xovi_stock" ] && [ -x "$xovi_stock" ] ||
+        die 'missing /home/root/xovi/start or /home/root/xovi/stock'
+    if exists "$autostart_unit" && ! owned_autostart_unit; then
+        die "refusing to overwrite unrecognized $autostart_unit"
+    fi
+    os_ver=$version
+    etc_ver=$(read_etc_version)
+    printf '%s\n' "$etc_ver" | LC_ALL=C grep -Eq '^[A-Za-z0-9._-]{0,64}$' || die 'unexpected /etc/version format'
+    manifest_hash=$(autostart_manifest_hash) || die 'could not verify installed InkBot files'
+    hashtab_hash=$(autostart_hashtab_hash) || die 'could not verify XOVI hashtable'
+    printf '%s\n' "$manifest_hash" | LC_ALL=C grep -Eq '^[0-9a-f]{64}$' || die 'invalid manifest digest'
+    printf '%s\n' "$hashtab_hash" | LC_ALL=C grep -Eq '^[0-9a-f]{64}$' || die 'invalid hashtable digest'
+    write_autostart_state 1 "$pinned_mode" "$os_ver" "$etc_ver" "$manifest_hash" "$hashtab_hash" 0 '' ||
+        die 'could not save autostart state; check permissions and free space'
+    unit_dir=$(dirname "$autostart_unit")
+    [ ! -L "$unit_dir" ] && [ -d "$unit_dir" ] || die "missing systemd directory $unit_dir"
+    unit_tmp=$(mktemp "$unit_dir/.inkbot-autostart.XXXXXX") || die 'could not create autostart unit temp file'
+    if ! autostart_unit_body > "$unit_tmp" || ! chmod 644 "$unit_tmp"; then
+        rm -f "$unit_tmp"
+        die 'could not write autostart unit'
+    fi
+    sync
+    if ! mv -f "$unit_tmp" "$autostart_unit"; then
+        rm -f "$unit_tmp"
+        die 'could not install autostart unit'
+    fi
+    sync
+    if ! systemctl daemon-reload || ! systemctl enable inkbot-autostart.service >/dev/null 2>&1; then
+        rm -f "$autostart_unit"
+        systemctl daemon-reload >/dev/null 2>&1 || :
+        write_autostart_state 0 "$pinned_mode" "$os_ver" "$etc_ver" "$manifest_hash" "$hashtab_hash" 0 enable_failed >/dev/null 2>&1 || :
+        die 'could not enable inkbot-autostart.service'
+    fi
+    echo "Enabled opt-in InkBot autostart (mode=$pinned_mode, OS $os_ver). Auto-disarms on OS update, file change, crash loop, or failed health settle."
+}
+
+autostart_disable() {
+    if exists "$autostart_unit" && ! owned_autostart_unit; then
+        die "refusing to remove unrecognized $autostart_unit"
+    fi
+    cleanup_autostart_unit || die "could not remove $autostart_unit"
+    if read_autostart_state >/dev/null 2>&1; then
+        write_autostart_state 0 "$as_mode" "$as_os_version" "$as_etc_version" "$as_manifest" "$as_hashtab" 0 disabled_by_user ||
+            die 'could not update autostart state'
+    fi
+    echo 'Disabled InkBot autostart.'
+}
+
+autostart_status() {
+    unit_ok=0
+    if owned_autostart_unit && systemctl is-enabled inkbot-autostart.service >/dev/null 2>&1; then
+        unit_ok=1
+    fi
+    if read_autostart_state >/dev/null 2>&1; then
+        if [ "$as_enabled" = 1 ] && [ "$unit_ok" = 1 ]; then
+            printf 'autostart: enabled\nmode: %s\npinned_os: %s\npending_boot: %s\nunit: %s\n' \
+                "$as_mode" "$as_os_version" "$as_pending_boot" "$autostart_unit"
+        elif [ -n "$as_reason" ] && [ "$as_reason" != disabled_by_user ]; then
+            printf 'autostart: disarmed\ndisarmed_reason: %s\npinned_os: %s\npending_boot: %s\n' \
+                "$as_reason" "$as_os_version" "$as_pending_boot"
+        else
+            printf 'autostart: disabled\n'
+        fi
+    else
+        printf 'autostart: disabled\n'
+    fi
+}
+
+autostart_pid_stable() {
+    cur_pid=$(systemctl show xochitl.service --property=MainPID --value 2>/dev/null || :)
+    case "$cur_pid" in ''|0|*[!0-9]*) return 1 ;; esac
+    kill -0 "$cur_pid" 2>/dev/null || return 1
+    if [ -n "${1-}" ] && [ "$cur_pid" != "$1" ]; then return 1; fi
+    return 0
+}
+
+autostart_run() {
+    if ! read_autostart_state >/dev/null 2>&1; then
+        cleanup_autostart_unit || :
+        echo 'inkbot: autostart disarmed (invalid_state); stock xochitl kept active' >&2
+        exit 0
+    fi
+    if [ "$as_enabled" != 1 ]; then
+        cleanup_autostart_unit || :
+        exit 0
+    fi
+    # Dead-man's switch 2: boot-crash circuit breaker. Increment BEFORE
+    # touching xochitl so one hard reboot always restores stock xochitl.
+    new_pending=$((as_pending_boot + 1))
+    if [ "$new_pending" -ge 2 ]; then
+        as_pending_boot=$new_pending
+        autostart_ensure_stock_if_xovi_dropin
+        disarm_autostart boot_crash_loop
+        exit 0
+    fi
+    # Dead-man's switch 1: firmware, XOVI hashtable, and InkBot manifest pin.
+    cur_os=$(read_os_version)
+    cur_etc=$(read_etc_version)
+    if [ "$cur_os" != "$as_os_version" ] || [ "$cur_etc" != "$as_etc_version" ]; then
+        autostart_ensure_stock_if_xovi_dropin
+        disarm_autostart os_version_changed
+        exit 0
+    fi
+    if ! (check_start) >/dev/null 2>&1; then
+        autostart_ensure_stock_if_xovi_dropin
+        disarm_autostart xovi_check_failed
+        exit 0
+    fi
+    cur_hashtab=$(autostart_hashtab_hash 2>/dev/null || :)
+    if [ "$cur_hashtab" != "$as_hashtab" ]; then
+        autostart_ensure_stock_if_xovi_dropin
+        disarm_autostart hashtab_changed
+        exit 0
+    fi
+    cur_manifest=$(autostart_manifest_hash 2>/dev/null || :)
+    if ! owned_link "$patch" "$pin" || [ "$cur_manifest" != "$as_manifest" ]; then
+        autostart_ensure_stock_if_xovi_dropin
+        disarm_autostart manifest_changed
+        exit 0
+    fi
+    cur_mode=$(selected_mode 2>/dev/null || :)
+    if [ "$cur_mode" != "$as_mode" ] || ! autostart_check_mode_ready "$as_mode"; then
+        disarm_autostart mode_changed
+        exit 0
+    fi
+    if [ -L "$xovi_start" ] || [ ! -x "$xovi_start" ] || [ -L "$xovi_stock" ] || [ ! -x "$xovi_stock" ]; then
+        disarm_autostart xovi_scripts_missing
+        exit 0
+    fi
+    # Persist pending_boot counter atomically + synced BEFORE touching xochitl.
+    as_pending_boot=$new_pending
+    if ! write_autostart_state 1 "$as_mode" "$as_os_version" "$as_etc_version" "$as_manifest" "$as_hashtab" "$as_pending_boot" ''; then
+        disarm_autostart state_write_failed
+        exit 0
+    fi
+    # Dead-man's switch 3: start bridge + XOVI, verify xochitl PID & /health
+    # across the settle window, and auto-rollback + auto-disarm on ANY failure.
+    if ! "$base/inkbot.sh" start "$as_mode" >/dev/null 2>&1; then
+        stop_bridge >/dev/null 2>&1 || :
+        disarm_autostart bridge_start_failed
+        exit 0
+    fi
+    if ! "$xovi_start" >/dev/null 2>&1; then
+        autostart_rollback xovi_start_failed
+        exit 0
+    fi
+    settle=${INKBOT_AUTOSTART_SETTLE_SEC:-20}
+    case "$settle" in ''|*[!0-9]*) settle=20 ;; esac
+    if [ "$settle" -gt 120 ]; then settle=120; fi
+    grace=5
+    if [ "$settle" -lt "$grace" ]; then grace=$settle; fi
+    waited=0
+    ready=0
+    initial_pid=''
+    while :; do
+        if systemctl is-active --quiet inkbot.service 2>/dev/null &&
+            systemctl is-active --quiet xochitl.service 2>/dev/null &&
+            autostart_pid_stable '' &&
+            autostart_health_check; then
+            initial_pid=$cur_pid
+            ready=1
+            break
+        fi
+        if [ "$waited" -ge "$grace" ]; then
+            break
+        fi
+        sleep 1
+        waited=$((waited + 1))
+    done
+    if [ "$ready" != 1 ]; then
+        autostart_rollback health_check_failed
+        exit 0
+    fi
+    initial_restarts=$(systemctl show xochitl.service --property=NRestarts --value 2>/dev/null || printf '0')
+    if [ "$settle" -eq 0 ]; then
+        if ! systemctl is-active --quiet inkbot.service 2>/dev/null ||
+            ! systemctl is-active --quiet xochitl.service 2>/dev/null ||
+            ! autostart_pid_stable "$initial_pid" ||
+            [ "$(systemctl show xochitl.service --property=NRestarts --value 2>/dev/null || printf '0')" != "$initial_restarts" ] ||
+            ! autostart_health_check; then
+            autostart_rollback health_settle_failed
+            exit 0
+        fi
+    else
+        settled=0
+        while [ "$settled" -lt "$settle" ]; do
+            sleep 1
+            settled=$((settled + 1))
+            if ! systemctl is-active --quiet inkbot.service 2>/dev/null ||
+                ! systemctl is-active --quiet xochitl.service 2>/dev/null ||
+                ! autostart_pid_stable "$initial_pid" ||
+                [ "$(systemctl show xochitl.service --property=NRestarts --value 2>/dev/null || printf '0')" != "$initial_restarts" ] ||
+                ! autostart_health_check; then
+                autostart_rollback health_settle_failed
+                exit 0
+            fi
+        done
+    fi
+    as_pending_boot=0
+    if ! write_autostart_state 1 "$as_mode" "$as_os_version" "$as_etc_version" "$as_manifest" "$as_hashtab" 0 ''; then
+        autostart_rollback state_reset_failed
+        exit 0
+    fi
+    exit 0
+}
+
 case "$1" in
     vellum-link)
         [ "$#" -eq 1 ] || usage
@@ -355,11 +788,13 @@ case "$1" in
         if owned_link "$patch" "$pin"; then rm "$patch"; fi
         if generated_patch; then rm "$pin"; fi
         if owned_link "$app" "$package"; then
+            cleanup_autostart_unit || :
             if [ "${2-}" = purge ]; then
                 if [ ! -L "$HOME/.config" ] && regular "$config"; then rm "$config"; fi
                 purge_profiles inkbot-chatgpt config.json
                 purge_profiles inkbot-providers openai.json openrouter.json custom.json
                 purge_custom_profiles
+                purge_autostart_state
                 if ! exists "$unit"; then
                     purge_profiles inkbot-web settings.json
                     purge_profiles inkbot-access settings.json
@@ -367,7 +802,7 @@ case "$1" in
                     purge_profiles inkbot-launcher settings.json
                 fi
                 if ! purge_history; then
-                    echo 'InkBot: Could not safely clear all chats, drafts or study decks. Check /home/root/.config/inkbot-{history,drafts,study} before removing anything.' >&2
+                    echo 'InkBot: Could not safely clear all chats, drafts, study decks or semantic search data. Check /home/root/.config/inkbot-{history,drafts,study,semantic} before removing anything.' >&2
                 fi
             elif [ ! -L "$HOME/.config" ] && [ ! -L "$HOME/.config/inkbot-history" ] && [ -d "$HOME/.config/inkbot-history" ]; then
                 echo 'InkBot: Kept saved chats in /home/root/.config/inkbot-history.'
@@ -480,6 +915,16 @@ case "$1" in
         [ "$#" -eq 1 ] || usage
         stop_bridge
         ;;
+    autostart)
+        [ "$#" -eq 2 ] || usage
+        case "$2" in
+            enable) autostart_enable ;;
+            disable) autostart_disable ;;
+            status) autostart_status ;;
+            run) autostart_run ;;
+            *) usage ;;
+        esac
+        ;;
     uninstall)
         [ "$#" -eq 1 ] || usage
         [ "$base" = "$app" ] || die 'managed by Vellum; use vellum del inkbot'
@@ -494,11 +939,13 @@ case "$1" in
             fi
         fi
         stop_bridge
+        cleanup_autostart_unit || :
+        purge_autostart_state
         if owned_link "$patch" "$pin"; then rm "$patch"; fi
         for name in $ui_files; do rm -f "$app/ui/$name.qml"; done
         rm -f "$app/inkbot" "$app/inkbot-pdf" "$service" "$pin" "$app/inkbot.sh" "$app/demo.env" "$app/LICENSE" "$marker"
         rmdir "$app/ui" "$app"
-        echo 'Removed InkBot. Kept saved chats, queued drafts and study decks in /home/root/.config/inkbot-{history,drafts,study}, Document access and Web settings, panel layout, provider profiles, custom presets, Claude key and ChatGPT authorization.'
+        echo 'Removed InkBot. Kept saved chats, queued drafts, study decks and local semantic search data in /home/root/.config/inkbot-{history,drafts,study,semantic}, Document access and Web settings, panel layout, provider profiles, custom presets, Claude key and ChatGPT authorization.'
         ;;
     *) usage ;;
 esac

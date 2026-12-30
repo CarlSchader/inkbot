@@ -30,6 +30,11 @@ func main() {
 				log.Fatal("Could not safely remove local InkBot history. Check its directory and permissions.")
 			}
 			return
+		case "health-check":
+			if !runHealthCheck() {
+				os.Exit(1)
+			}
+			return
 		case "update-job":
 			if runUpdateJob() != nil {
 				log.Fatal("InkBot update did not complete.")
@@ -72,6 +77,7 @@ func main() {
 	handler.history = localHistory(handler)
 	handler.drafts = localDrafts(handler)
 	handler.study = localStudy(handler)
+	handler.semantic = localSemantic()
 	handler.search = searchExa
 	active, closeActive := connectionHandler(handler)
 	server := http.Server{
@@ -97,6 +103,7 @@ func (b *bridge) close() {
 	b.history.close()
 	b.drafts.close()
 	b.study.close()
+	b.semantic.close()
 	b.updates.close()
 	b.views.close()
 }

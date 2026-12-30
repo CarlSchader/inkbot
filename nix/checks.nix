@@ -27,6 +27,7 @@ let
       ../tests/tst_history.qml
       ../tests/tst_context.qml
       (pkgs.lib.fileset.maybeMissing ../tests/tst_library_search.qml)
+      (pkgs.lib.fileset.maybeMissing ../tests/tst_semantic_search.qml)
       (pkgs.lib.fileset.maybeMissing ../tests/tst_study.qml)
       ../tests/tst_update.qml
       (pkgs.lib.fileset.fileFilter (file: file.hasExt "qml") ../ui/tests)

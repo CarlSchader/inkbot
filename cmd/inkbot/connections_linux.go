@@ -54,7 +54,7 @@ func (c *connectionSwitch) check(ctx context.Context, session string) (os.FileIn
 	if b == nil || session == "" || session != b.session {
 		return nil, connectionStale
 	}
-	if ctx.Err() != nil || b.active.Load() != nil {
+	if ctx.Err() != nil || b.active.Load() != nil || b.semantic.isBuilding() {
 		return nil, connectionBusy
 	}
 	if m := b.updates; m != nil {
@@ -205,9 +205,9 @@ func (c *connectionSwitch) confirm(ctx context.Context, session, ticket string) 
 			return "", connectionUnavailable
 		}
 	}
-	// Reuse the authorized updater only when idle. Preserve process-level
-	// restrictive guards even across demo/no-tools or a failed Off write.
-	next.search, next.updates = old.search, old.updates
+	// Reuse the authorized updater and local semantic store only when idle.
+	// Preserve process-level restrictive guards even across demo/no-tools or a failed Off write.
+	next.search, next.updates, next.semantic = old.search, old.updates, old.semantic
 	next.web.off, next.access.last = old.web.off, old.access.last
 	next.views = newViewServer()
 	closeNext := func() {
@@ -305,7 +305,8 @@ func (c *connectionSwitch) confirm(ctx context.Context, session, ticket string) 
 	// From the selector commit on, cancellation or a lost reply cannot undo
 	// the switch. Only the new, freshly negotiated session may send again.
 	c.current = next
-	old.updates = nil // the idle manager belongs to next, not the old session
+	old.updates = nil  // the idle manager belongs to next, not the old session
+	old.semantic = nil // the idle semantic store belongs to next, not the old session
 	old.close()
 	return next.session, nil
 }

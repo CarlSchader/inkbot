@@ -178,28 +178,61 @@ func (t *documentTools) search(ctx context.Context, dir *os.File, query string) 
 	}
 
 	ranked := scorer.rank()
+	mode := "keyword"
 	hits := make([]documentHit, 0, maxSearchHits)
-	for _, c := range ranked {
-		if len(hits) == maxSearchHits {
-			break
+	if t.library && t.semantic != nil {
+		semMatches, semMode, _ := t.semantic.queryMatches(ctx, dir, parsed.raw, nil)
+		if semMode == "hybrid" {
+			mode = "hybrid"
+			fused := fuseBM25AndSemantic(ranked, semMatches)
+			for _, c := range fused {
+				if len(hits) == maxSearchHits {
+					break
+				}
+				if c.page == 0 {
+					hits = append(hits, documentHit{
+						Ref:  t.alias(c.entry),
+						Path: pathTail(c.entry.path, maxSourceRunes),
+						Unit: c.unit,
+						Note: "Title or folder match only.",
+					})
+					continue
+				}
+				if t.credit(c.entry, c.unit, c.page) {
+					hits = append(hits, documentHit{
+						Ref:  t.alias(c.entry),
+						Path: pathTail(c.entry.path, maxSourceRunes),
+						Unit: c.unit,
+						Page: c.page,
+						Text: c.snippet,
+					})
+				}
+			}
 		}
-		if c.page == 0 {
-			hits = append(hits, documentHit{
-				Ref:  t.alias(c.entry),
-				Path: pathTail(c.entry.path, maxSourceRunes),
-				Unit: c.unit,
-				Note: "Title or folder match only.",
-			})
-			continue
-		}
-		if t.credit(c.entry, c.unit, c.page) {
-			hits = append(hits, documentHit{
-				Ref:  t.alias(c.entry),
-				Path: pathTail(c.entry.path, maxSourceRunes),
-				Unit: c.unit,
-				Page: c.page,
-				Text: c.snippet,
-			})
+	}
+	if mode == "keyword" {
+		for _, c := range ranked {
+			if len(hits) == maxSearchHits {
+				break
+			}
+			if c.page == 0 {
+				hits = append(hits, documentHit{
+					Ref:  t.alias(c.entry),
+					Path: pathTail(c.entry.path, maxSourceRunes),
+					Unit: c.unit,
+					Note: "Title or folder match only.",
+				})
+				continue
+			}
+			if t.credit(c.entry, c.unit, c.page) {
+				hits = append(hits, documentHit{
+					Ref:  t.alias(c.entry),
+					Path: pathTail(c.entry.path, maxSourceRunes),
+					Unit: c.unit,
+					Page: c.page,
+					Text: c.snippet,
+				})
+			}
 		}
 	}
 
@@ -207,10 +240,15 @@ func (t *documentTools) search(ctx context.Context, dir *os.File, query string) 
 	if t.library {
 		scope = "local library"
 	}
+	note := "Ranked BM25 " + scope + " search; not exhaustive. Supports quoted \"exact phrases\". No OCR. EPUB chapters are not tablet pages."
+	if mode == "hybrid" {
+		note = "Ranked hybrid (BM25 + local semantic) " + scope + " search; not exhaustive. Supports quoted \"exact phrases\". No OCR. EPUB chapters are not tablet pages."
+	}
 	return documentData(map[string]any{
 		"hits":           hits,
+		"mode":           mode,
 		"titlesChecked":  docs,
 		"pagesAttempted": maxSearchPages - remaining,
-		"note":           "Ranked BM25 " + scope + " search; not exhaustive. Supports quoted \"exact phrases\". No OCR. EPUB chapters are not tablet pages.",
+		"note":           note,
 	})
 }
