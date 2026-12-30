@@ -483,6 +483,9 @@ Item {
         required property var checkOwner
         required property var readScope
         required property bool unsaved
+        property bool customProfilesSupported: false
+        property string activeCustomName: ""
+        property string activeCustomModel: ""
         signal switched(string provider, string session)
         signal uncertain()
         visible: step !== ""
@@ -499,9 +502,20 @@ Item {
         property int revision: 0
         property string model: ""
         property string address: ""
+        property string customSlug: ""
+        property string numberDraft: ""
+        property int timeoutSeconds: 0
+        property int maxTokens: 0
         property bool tools: false
         property bool allowHTTP: false
         property bool streaming: true
+        property var customPresets: []
+        property bool defaultCustomSaved: false
+        property string activeConnection: ""
+        property int customLimit: 8
+        property string testStatus: ""
+        property bool testOk: false
+        property bool confirmDelete: false
         property int page: 0
         property bool shifted: false
         property int length: 0
@@ -511,14 +525,25 @@ Item {
         property bool guardKeyboard: false
         readonly property bool pending: !!request
         readonly property string observedScope: step && active ? readScope() : ""
-        readonly property bool typing: step === "model" || step === "address" || step === "key"
-        readonly property bool custom: target === "custom"
+        readonly property bool typing: step === "name" || step === "model" || step === "address" || step === "key"
+                                       || step === "timeout" || step === "max_tokens"
+        readonly property bool custom: target === "custom" || target.startsWith("custom:")
+        readonly property bool namedCustom: target.startsWith("custom:")
         readonly property bool plainHTTP: custom && address.startsWith("http://")
+        readonly property string currentConn: provider === "custom" && activeCustomName ? "custom:" + activeCustomName : provider
+        readonly property bool targetIsActive: !!target && target === currentConn
+        readonly property var timeoutPresets: [0, 30, 60, 120, 180, 300, 600]
+        readonly property var maxTokenPresets: [0, 256, 512, 1024, 2048, 4096, 8192, 16384]
         readonly property int gap: Math.max(3, Math.round(em * 0.45))
         readonly property int button: Math.round(em * 2.45)
         readonly property int lineWidth: Math.min(width, em * 42)
         readonly property var names: ({demo: "Offline demo", chatgpt: "ChatGPT plan", anthropic: "Claude API",
                                        openai: "OpenAI API", openrouter: "OpenRouter", custom: "Custom server"})
+        function displayName(id) {
+            if (typeof id === "string" && id.startsWith("custom:"))
+                return "Custom · " + id.slice(7)
+            return names[id] || "Connections"
+        }
         readonly property string billing: target === "demo" ? "No model requests." :
             target === "chatgpt" ? "Uses your saved ChatGPT plan, not API billing." :
             target === "openai" ? "OpenAI API charges are separate from a ChatGPT plan." :
@@ -534,6 +559,9 @@ Item {
             if (!active || !checkOwner() || step) return
             owner = session
             scope = readScope()
+            testStatus = ""
+            testOk = false
+            confirmDelete = false
             opening = true
             try {
                 step = "pick"
@@ -555,16 +583,22 @@ Item {
             } else if (step && step !== "error" && operation !== "save" && operation !== "confirm") dismiss()
         }
         function pressScope() {
-            return [owner, readScope(), revision, step, target, page, shifted, tools, allowHTTP, streaming].join(":")
+            return [owner, readScope(), revision, step, target, page, shifted, tools, allowHTTP, streaming,
+                    customSlug, timeoutSeconds, maxTokens, confirmDelete, testStatus].join(":")
         }
         function wipe() {
             if (typeSecret) typeSecret("Clear")
             typeSecret = null
-            model = address = ""
+            model = address = customSlug = numberDraft = ""
+            timeoutSeconds = 0
+            maxTokens = 0
             tools = allowHTTP = false
             streaming = true
             shifted = false
             page = length = 0
+            testStatus = ""
+            testOk = false
+            confirmDelete = false
             ++revision
         }
         function detach() {
@@ -593,6 +627,9 @@ Item {
             forget()
             wipe()
             review = null
+            customPresets = []
+            defaultCustomSaved = false
+            activeConnection = ""
             owner = scope = notice = target = ""
             if (interrupted) uncertain()
         }
@@ -616,8 +653,20 @@ Item {
         function post(action, settings) {
             if (pending || !valid()) { dismiss(); return }
             const data = {session: owner, action: action}
-            if (action === "review" || action === "create") data.provider = target
-            else {
+            if (action === "list_custom") {
+                testStatus = ""
+                confirmDelete = false
+            } else if (action === "test") {
+                data.provider = typeof settings === "string" && settings ? settings : (target || currentConn)
+                testStatus = ""
+                testOk = false
+            } else if (action === "review" || action === "create" || action === "delete_custom") {
+                data.provider = target
+                if (action === "review" || action === "delete_custom") {
+                    testStatus = ""
+                    confirmDelete = false
+                }
+            } else {
                 data.ticket = ticket
                 ticket = ""
                 expiry.stop()
@@ -635,6 +684,28 @@ Item {
             } catch (e) { finish(0, "") }
         }
         function token(value) { return typeof value === "string" && /^[0-9a-f]{32}$/.test(value) }
+        function validSlug(value) { return typeof value === "string" && /^[a-z0-9][a-z0-9_-]{0,31}$/.test(value) }
+        function validTimeoutDraft() {
+            return numberDraft === "" || (/^[1-9][0-9]{0,2}$/.test(numberDraft) && Number(numberDraft) >= 30 && Number(numberDraft) <= 600)
+        }
+        function validMaxTokensDraft() {
+            return numberDraft === "" || (/^[1-9][0-9]{0,4}$/.test(numberDraft) && Number(numberDraft) >= 256 && Number(numberDraft) <= 16384)
+        }
+        function stepOption(presets, current, delta) {
+            let idx = presets.indexOf(current)
+            if (idx < 0) {
+                idx = 0
+                for (let i = 0; i < presets.length; i++) {
+                    if (presets[i] <= current) idx = i
+                }
+            }
+            const next = Math.max(0, Math.min(presets.length - 1, idx + delta))
+            return presets[next]
+        }
+        function sanitizeText(text, maxLen = 180) {
+            return typeof text === "string" ? text.slice(0, maxLen)
+                .replace(/[\x00-\x09\x0b-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g, " ").trim() : ""
+        }
         function finish(status, text) {
             const action = operation
             if (!valid()) { dismiss(); return }
@@ -644,11 +715,84 @@ Item {
                 try { result = JSON.parse(text) } catch (e) { /* Never echo remote messages. */ }
             }
             if (action === "confirm" && (status === 200 || !status || status >= 500 || status === 409)) {
-                const selected = target, previous = owner
+                const selected = target.startsWith("custom:") ? "custom" : target, previous = owner
                 dismiss()
                 if (result && Object.keys(result).length === 1 && token(result.session) && result.session !== previous)
                     switched(selected, result.session)
                 else uncertain()
+                return
+            }
+            if (action === "test") {
+                if (status === 409) {
+                    failed("Connection changed. Open Connections again.")
+                    return
+                }
+                if (result && typeof result.ok === "boolean" && typeof result.reachable === "boolean"
+                        && typeof result.status === "string"
+                        && (result.modelCount === undefined || (Number.isInteger(result.modelCount) && result.modelCount >= 0))
+                        && (result.modelFound === undefined || typeof result.modelFound === "boolean")
+                        && (result.httpStatus === undefined || (Number.isInteger(result.httpStatus) && result.httpStatus >= 100 && result.httpStatus <= 599))
+                        && (result.latencyMs === undefined || (Number.isInteger(result.latencyMs) && result.latencyMs >= 0))) {
+                    testOk = result.ok
+                    const rawStatus = sanitizeText(result.status)
+                    const parts = []
+                    if (rawStatus) {
+                        parts.push(rawStatus)
+                    } else {
+                        parts.push(result.ok ? "Connection ready." : "Connection failed.")
+                        if (result.modelCount !== undefined)
+                            parts.push(result.modelCount + (result.modelCount === 1 ? " model" : " models"))
+                        if (result.modelFound === true)
+                            parts.push("model found")
+                        else if (result.modelFound === false)
+                            parts.push("configured model not listed")
+                    }
+                    if (result.latencyMs !== undefined)
+                        parts.push(result.latencyMs + " ms")
+                    testStatus = parts.join(" · ")
+                } else {
+                    testOk = false
+                    testStatus = status === 404 ? "Profile not saved yet." :
+                                 status === 423 ? "Finish the current request before testing." :
+                                 "Could not run connection test."
+                }
+                return
+            }
+            if (action === "list_custom") {
+                if (result && typeof result.active === "string" && typeof result.defaultSaved === "boolean"
+                        && Number.isInteger(result.limit) && result.limit >= 1 && result.limit <= 32
+                        && Array.isArray(result.presets) && result.presets.length <= result.limit
+                        && result.presets.every(p => p && typeof p.provider === "string" && p.provider.startsWith("custom:")
+                            && validSlug(p.name) && p.provider === "custom:" + p.name
+                            && typeof p.authority === "string" && /^[a-zA-Z0-9.[\]:-]{1,128}$/.test(p.authority)
+                            && typeof p.tools === "boolean" && typeof p.streaming === "boolean"
+                            && (p.model === undefined || safeModel(p.model))
+                            && (p.insecureHTTP === undefined || p.insecureHTTP === true)
+                            && (p.timeoutSeconds === undefined || (Number.isInteger(p.timeoutSeconds) && p.timeoutSeconds >= 30 && p.timeoutSeconds <= 600))
+                            && (p.maxTokens === undefined || (Number.isInteger(p.maxTokens) && p.maxTokens >= 256 && p.maxTokens <= 16384)))) {
+                    activeConnection = result.active
+                    defaultCustomSaved = result.defaultSaved
+                    customLimit = result.limit
+                    customPresets = result.presets
+                    target = ""
+                    testStatus = ""
+                    confirmDelete = false
+                    step = "customs"
+                    return
+                }
+            }
+            if (action === "delete_custom") {
+                if (result && result.ok === true) {
+                    confirmDelete = false
+                    review = null
+                    target = ""
+                    post("list_custom")
+                    return
+                }
+                failed(status === 409 ? "Cannot delete the active connection. Switch to another profile first." :
+                       status === 404 ? "Profile already removed." :
+                       status === 423 ? "Finish the current request or update before trying again." :
+                       "Could not delete this profile.")
                 return
             }
             if (action === "review" && status === 404) {
@@ -670,8 +814,10 @@ Item {
                     return
                 }
                 if (action === "review" && result.provider === target && typeof result.tools === "boolean"
-                    && Object.keys(result).every(k => ["provider", "model", "authority", "tools", "insecureHTTP", "ticket"].includes(k))
+                    && Object.keys(result).every(k => ["provider", "model", "authority", "tools", "insecureHTTP", "ticket", "timeoutSeconds", "maxTokens"].includes(k))
                     && (result.model === undefined || safeModel(result.model))
+                    && (result.timeoutSeconds === undefined || (custom && Number.isInteger(result.timeoutSeconds) && result.timeoutSeconds >= 30 && result.timeoutSeconds <= 600))
+                    && (result.maxTokens === undefined || (custom && Number.isInteger(result.maxTokens) && result.maxTokens >= 256 && result.maxTokens <= 16384))
                     && (!custom ? !result.authority && !result.insecureHTTP : typeof result.authority === "string"
                         && /^[a-zA-Z0-9.[\]:-]{1,128}$/.test(result.authority) && (result.insecureHTTP === undefined || result.insecureHTTP === true))) {
                     review = result
@@ -718,6 +864,8 @@ Item {
                         settings.base_url = address
                         settings.allow_http = allowHTTP
                         settings.disable_streaming = !streaming
+                        if (timeoutSeconds > 0) settings.timeout_seconds = timeoutSeconds
+                        if (maxTokens > 0) settings.max_tokens = maxTokens
                     }
                     value = ""
                     wipe()
@@ -747,7 +895,16 @@ Item {
             }
             if (step === "key") typeSecret(key)
             else if (step === "address") address = edit(address, key, 2048)
-            else model = edit(model, key, 128)
+            else if (step === "name") {
+                if (key === "Clear" || key === "Back") customSlug = edit(customSlug, key, 32)
+                else {
+                    const ch = key.toLowerCase()
+                    if (customSlug.length < 32 && /^[a-z0-9_-]$/.test(ch)) customSlug += ch
+                }
+            } else if (step === "timeout" || step === "max_tokens") {
+                if (key === "Clear" || key === "Back") numberDraft = edit(numberDraft, key, 5)
+                else if (numberDraft.length < (step === "timeout" ? 3 : 5) && /^[0-9]$/.test(key)) numberDraft += key
+            } else model = edit(model, key, 128)
             shifted = false
         }
         function hardwareKey(event) {
@@ -762,13 +919,24 @@ Item {
         function advance() {
             if (pending || !proceed.enabled || !valid()) return
             ++revision
-            if (step === "missing") post("create")
+            if (step === "name" && validSlug(customSlug) && !customPresets.some(p => p.name === customSlug)) {
+                target = "custom:" + customSlug
+                post("create")
+            } else if (step === "missing") post("create")
             else if (step === "saved") post("review")
             else if (step === "address" && validAddress()) step = "model"
             else if (step === "model" && (safeModel(model) || (target === "anthropic" && !model))) step = "options"
-            else if (step === "options" && (!plainHTTP || allowHTTP)) beginKey()
+            else if (step === "timeout" && validTimeoutDraft()) {
+                timeoutSeconds = numberDraft ? Number(numberDraft) : 0
+                numberDraft = ""
+                step = "options"
+            } else if (step === "max_tokens" && validMaxTokensDraft()) {
+                maxTokens = numberDraft ? Number(numberDraft) : 0
+                numberDraft = ""
+                step = "options"
+            } else if (step === "options" && (!plainHTTP || allowHTTP)) beginKey()
             else if (step === "key" && (length || custom)) typeSecret("Save")
-            else if (step === "review" && review && ticket) post("confirm")
+            else if (step === "review" && review && ticket && !targetIsActive) post("confirm")
         }
         onActiveChanged: if (!active) dismiss()
         onSessionChanged: if (step && session !== owner) dismiss()
@@ -785,14 +953,18 @@ Item {
         onUnsavedChanged: ++revision
         onStreamingChanged: ++revision
         onToolsChanged: ++revision
+        onTimeoutSecondsChanged: ++revision
+        onMaxTokensChanged: ++revision
         onStepChanged: {
             ++revision
-            page = 0
+            page = (step === "timeout" || step === "max_tokens") ? 1 : 0
             shifted = false
+            confirmDelete = false
+            if (step !== "review" && step !== "pick") testStatus = ""
             if (body) body.contentY = 0
         }
         Component.onDestruction: { detach(); wipe() }
-        Timer { id: timeout; interval: 8000; onTriggered: chooser.finish(0, "") }
+        Timer { id: timeout; interval: chooser.operation === "test" ? 11000 : 8000; onTriggered: chooser.finish(0, "") }
         Timer {
             id: expiry
             objectName: "connectionExpiry"
@@ -804,7 +976,8 @@ Item {
             // Keep controls together instead of separating the action from
             // its explanation by an entire tall, otherwise empty sidebar.
             height: Math.min(parent.height, chooser.typing ? chooser.em * 24 :
-                             Math.max(chooser.em * 16, form.height + 2 * chooser.button + 5 * chooser.gap))
+                             Math.max(chooser.em * 16, form.height + (testBanner.visible ? testBanner.height + chooser.gap : 0)
+                                      + 2 * chooser.button + 5 * chooser.gap))
             anchors.horizontalCenter: parent.horizontalCenter
             Row {
                 id: heading
@@ -812,8 +985,11 @@ Item {
                 Text {
                     width: chooser.lineWidth - done.width - chooser.gap
                     height: chooser.button
-                    text: chooser.target ? chooser.names[chooser.target] : "Connections"
+                    text: chooser.step === "customs" ? "Custom servers" :
+                          chooser.step === "name" ? "New custom profile" :
+                          chooser.target ? chooser.displayName(chooser.target) : "Connections"
                     textFormat: Text.PlainText
+                    elide: Text.ElideRight
                     font.pixelSize: Math.round(chooser.em * 1.25)
                     font.weight: Font.DemiBold
                     verticalAlignment: Text.AlignVCenter
@@ -823,18 +999,62 @@ Item {
                     objectName: "connectionBack"
                     width: chooser.em * 6
                     height: chooser.button
-                    text: ["pick", "saved", "error"].includes(chooser.step) ? "Back" : "Cancel"
+                    text: ["pick", "customs", "saved", "error"].includes(chooser.step)
+                          || (chooser.step === "review" && chooser.targetIsActive) ? "Back" : "Cancel"
                     enabled: chooser.operation !== "save" && chooser.operation !== "confirm"
                     pressScope: () => chooser.pressScope()
-                    onClicked: chooser.dismiss()
+                    onClicked: {
+                        if (chooser.step === "timeout" || chooser.step === "max_tokens") {
+                            chooser.numberDraft = ""
+                            chooser.step = "options"
+                        } else if (chooser.step === "name") {
+                            chooser.customSlug = ""
+                            chooser.step = "customs"
+                        } else if (chooser.step === "review" && chooser.targetIsActive && !chooser.ticket) {
+                            chooser.target = ""
+                            chooser.review = null
+                            chooser.testStatus = ""
+                            chooser.step = "customs"
+                        } else if (chooser.step === "customs") {
+                            chooser.target = ""
+                            chooser.step = "pick"
+                        } else {
+                            chooser.dismiss()
+                        }
+                    }
+                }
+            }
+            Rectangle {
+                id: testBanner
+                visible: !!chooser.testStatus && !chooser.pending && (chooser.step === "pick" || chooser.step === "review")
+                anchors.top: heading.bottom
+                anchors.topMargin: chooser.gap
+                width: parent.width
+                height: visible ? testBannerText.implicitHeight + 2 * chooser.gap : 0
+                color: chooser.testOk ? "#f5f5f5" : "white"
+                border.width: Math.max(1, Math.round(chooser.em * 0.08))
+                border.color: "black"
+                radius: Math.round(chooser.em * 0.25)
+                Text {
+                    id: testBannerText
+                    objectName: "connectionTestStatus"
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    anchors.margins: chooser.gap
+                    font.pixelSize: Math.round(chooser.em * 0.92)
+                    font.weight: Font.DemiBold
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    text: (chooser.testOk ? "OK · " : "Test · ") + chooser.testStatus
                 }
             }
             Flickable {
                 id: body
                 objectName: "connectionBody"
-                anchors.top: heading.bottom
+                anchors.top: testBanner.visible ? testBanner.bottom : heading.bottom
                 anchors.topMargin: chooser.gap
-                anchors.bottom: chooser.typing ? field.top : proceed.visible ? proceed.top : parent.bottom
+                anchors.bottom: chooser.typing ? field.top : proceed.visible ? proceed.top : testBtn.visible ? testBtn.top : parent.bottom
                 anchors.bottomMargin: chooser.gap
                 width: parent.width
                 contentWidth: width
@@ -852,21 +1072,35 @@ Item {
                         font.pixelSize: chooser.em
                         textFormat: Text.PlainText
                         wrapMode: Text.Wrap
-                        text: chooser.pending ? (chooser.operation === "save" ? "Saving locally…" : chooser.operation === "confirm" ? "Switching…" : "Checking saved settings…") :
-                              chooser.step === "pick" ? "Active: " + chooser.names[chooser.provider] + (chooser.currentModel ? " · " + chooser.currentModel : "") + "\nChoose a connection to review. No test request is sent." :
+                        text: chooser.pending ? (chooser.operation === "save" ? "Saving locally…" :
+                                                 chooser.operation === "confirm" ? "Switching…" :
+                                                 chooser.operation === "test" ? "Testing server reachability (/models)…" :
+                                                 chooser.operation === "delete_custom" ? "Deleting profile…" :
+                                                 "Checking saved settings…") :
+                              chooser.step === "pick" ? "Active: " + chooser.displayName(chooser.currentConn) +
+                                (chooser.currentModel ? " · " + chooser.currentModel : chooser.provider === "custom" && chooser.activeCustomModel ? " · " + chooser.activeCustomModel : "") +
+                                "\nChoose a connection to review. No test request is sent." :
+                              chooser.step === "customs" ? "Saved custom servers share separate chat histories. Up to " + chooser.customLimit + " named profiles." :
+                              chooser.step === "name" ? "Short profile name (a–z, 0–9, - or _), e.g. spark or ollama." +
+                                (chooser.customSlug && chooser.customPresets.some(p => p.name === chooser.customSlug) ? "\nName already exists." : "") :
                               chooser.step === "missing" ? "No saved connection. Create a private profile on this tablet. The key is stored locally without encryption.\n\n" + chooser.billing :
                               chooser.step === "address" ? "Trusted API base URL, e.g. https://server.example/v1. No key or /chat/completions." :
                               chooser.step === "model" ? (chooser.target === "anthropic" ? "Claude model ID. Leave blank for the default." : "Model ID" + (chooser.target === "openrouter" ? ", e.g. vendor/model" : "") + ". Do not type a key here.") :
+                              chooser.step === "timeout" ? "Request timeout in seconds (30–600). Leave blank for the 95s default." :
+                              chooser.step === "max_tokens" ? "Max output tokens (256–16384). Leave blank for the 1024 default." :
                               chooser.step === "options" ? chooser.billing + (chooser.custom ? "\n" + chooser.address : "") + (chooser.plainHTTP ? "\n" + chooser.warning : "") +
                                 (chooser.target === "anthropic" ? "\nUses your Document access and Web controls." : "\nTools can share saved content, send searches to Exa and add API costs. Tablet permissions still apply.") :
                               chooser.step === "key" ? "API key · hidden" + (chooser.custom ? " (optional)" : "") + ". This provider only. Saved locally, unencrypted." :
                               chooser.step === "saved" ? "Saved locally. Your active connection has not changed. Review the saved profile before switching." :
                               chooser.step === "review" && chooser.review ? chooser.billing + (chooser.review.model ? "\nModel: " + chooser.review.model : "") +
                                 (chooser.custom ? "\nServer: " + (chooser.review.insecureHTTP ? "http://" : "https://") + chooser.review.authority : "") +
+                                (chooser.review.timeoutSeconds ? "\nTimeout: " + chooser.review.timeoutSeconds + "s" : "") +
+                                (chooser.review.maxTokens ? "\nMax tokens: " + chooser.review.maxTokens : "") +
                                 (chooser.review.insecureHTTP ? "\n" + chooser.warning : "") +
                                 (chooser.review.tools ? "\nReview Document access and Web before sending. Tools can share saved content and add costs." : "\nDocument tools and Web unavailable.") +
-                                "\n\nSwitching replaces this conversation with the selected profile’s history. Saving defaults on, unencrypted." +
-                                (chooser.unsaved ? " Drafts and unsaved replies here will be lost." : "") : chooser.notice
+                                (chooser.targetIsActive ? "\n\nThis connection is currently active." :
+                                 "\n\nSwitching replaces this conversation with the selected profile’s history. Saving defaults on, unencrypted." +
+                                 (chooser.unsaved ? " Drafts and unsaved replies here will be lost." : "")) : chooser.notice
                     }
                     Grid {
                         visible: chooser.step === "pick" && !chooser.pending
@@ -880,12 +1114,83 @@ Item {
                                 width: Math.floor((body.width - chooser.gap) / 2)
                                 height: chooser.button
                                 text: chooser.names[modelData]
-                                enabled: chooser.provider !== modelData
+                                enabled: modelData === "custom" && chooser.customProfilesSupported ? true : chooser.provider !== modelData
                                 pressScope: () => chooser.pressScope()
                                 onClicked: {
-                                    chooser.target = modelData
-                                    chooser.post("review")
+                                    if (modelData === "custom" && chooser.customProfilesSupported) {
+                                        chooser.post("list_custom")
+                                    } else {
+                                        chooser.target = modelData
+                                        chooser.post("review")
+                                    }
                                 }
+                            }
+                        }
+                    }
+                    KeyButton {
+                        objectName: "connectionTestActive"
+                        visible: chooser.step === "pick" && !chooser.pending && chooser.customProfilesSupported
+                        width: parent.width
+                        height: chooser.button
+                        text: "Test active connection"
+                        pressScope: () => chooser.pressScope()
+                        onClicked: chooser.post("test", chooser.currentConn)
+                    }
+                    Column {
+                        visible: chooser.step === "customs" && !chooser.pending
+                        width: parent.width
+                        spacing: chooser.gap
+                        KeyButton {
+                            objectName: "customDefault"
+                            width: parent.width
+                            height: chooser.button
+                            enabled: chooser.activeConnection !== "custom"
+                            selected: chooser.activeConnection === "custom"
+                            text: (chooser.activeConnection === "custom" ? "Active · " : "") +
+                                  (chooser.defaultCustomSaved ? "Default custom server" : "Default custom server (not set)")
+                            pressScope: () => chooser.pressScope()
+                            onClicked: {
+                                chooser.target = "custom"
+                                chooser.post("review")
+                            }
+                        }
+                        Repeater {
+                            model: chooser.step === "customs" ? chooser.customPresets : []
+                            delegate: KeyButton {
+                                required property var modelData
+                                objectName: "customPreset_" + modelData.name
+                                width: parent.width
+                                height: chooser.button
+                                selected: chooser.activeConnection === modelData.provider
+                                text: (chooser.activeConnection === modelData.provider ? "Active · " : "") +
+                                      modelData.name + (modelData.model ? " · " + modelData.model : "")
+                                pressScope: () => chooser.pressScope()
+                                onClicked: {
+                                    chooser.target = modelData.provider
+                                    if (chooser.activeConnection === modelData.provider) {
+                                        chooser.review = modelData
+                                        chooser.testStatus = ""
+                                        chooser.testOk = false
+                                        chooser.confirmDelete = false
+                                        chooser.step = "review"
+                                    } else {
+                                        chooser.post("review")
+                                    }
+                                }
+                            }
+                        }
+                        KeyButton {
+                            objectName: "customAdd"
+                            width: parent.width
+                            height: chooser.button
+                            enabled: chooser.customPresets.length < chooser.customLimit
+                            text: chooser.customPresets.length < chooser.customLimit ? "+ New custom profile" :
+                                  "Limit reached (" + chooser.customLimit + " profiles)"
+                            pressScope: () => chooser.pressScope()
+                            onClicked: {
+                                chooser.customSlug = ""
+                                chooser.guardKeyboard = true
+                                chooser.step = "name"
                             }
                         }
                     }
@@ -919,6 +1224,105 @@ Item {
                             onClicked: chooser.streaming = !chooser.streaming
                         }
                     }
+                    Row {
+                        visible: chooser.step === "options" && chooser.custom && chooser.customProfilesSupported
+                        width: parent.width
+                        spacing: chooser.gap
+                        readonly property int stepW: Math.round(chooser.em * 2.8)
+                        KeyButton {
+                            objectName: "connectionTimeoutDown"
+                            width: parent.stepW; height: chooser.button
+                            text: "−"
+                            enabled: chooser.timeoutSeconds > 0
+                            pressScope: () => chooser.pressScope()
+                            onClicked: chooser.timeoutSeconds = chooser.stepOption(chooser.timeoutPresets, chooser.timeoutSeconds, -1)
+                        }
+                        KeyButton {
+                            objectName: "connectionTimeout"
+                            width: parent.width - 2 * parent.stepW - 2 * chooser.gap; height: chooser.button
+                            text: chooser.timeoutSeconds ? "Timeout: " + chooser.timeoutSeconds + "s" : "Timeout: Default (95s)"
+                            pressScope: () => chooser.pressScope()
+                            onClicked: {
+                                chooser.numberDraft = chooser.timeoutSeconds ? String(chooser.timeoutSeconds) : ""
+                                chooser.step = "timeout"
+                            }
+                        }
+                        KeyButton {
+                            objectName: "connectionTimeoutUp"
+                            width: parent.stepW; height: chooser.button
+                            text: "+"
+                            enabled: chooser.timeoutSeconds < 600
+                            pressScope: () => chooser.pressScope()
+                            onClicked: chooser.timeoutSeconds = chooser.stepOption(chooser.timeoutPresets, chooser.timeoutSeconds, 1)
+                        }
+                    }
+                    Row {
+                        visible: chooser.step === "options" && chooser.custom && chooser.customProfilesSupported
+                        width: parent.width
+                        spacing: chooser.gap
+                        readonly property int stepW: Math.round(chooser.em * 2.8)
+                        KeyButton {
+                            objectName: "connectionMaxTokensDown"
+                            width: parent.stepW; height: chooser.button
+                            text: "−"
+                            enabled: chooser.maxTokens > 0
+                            pressScope: () => chooser.pressScope()
+                            onClicked: chooser.maxTokens = chooser.stepOption(chooser.maxTokenPresets, chooser.maxTokens, -1)
+                        }
+                        KeyButton {
+                            objectName: "connectionMaxTokens"
+                            width: parent.width - 2 * parent.stepW - 2 * chooser.gap; height: chooser.button
+                            text: chooser.maxTokens ? "Max tokens: " + chooser.maxTokens : "Max tokens: Default (1024)"
+                            pressScope: () => chooser.pressScope()
+                            onClicked: {
+                                chooser.numberDraft = chooser.maxTokens ? String(chooser.maxTokens) : ""
+                                chooser.step = "max_tokens"
+                            }
+                        }
+                        KeyButton {
+                            objectName: "connectionMaxTokensUp"
+                            width: parent.stepW; height: chooser.button
+                            text: "+"
+                            enabled: chooser.maxTokens < 16384
+                            pressScope: () => chooser.pressScope()
+                            onClicked: chooser.maxTokens = chooser.stepOption(chooser.maxTokenPresets, chooser.maxTokens, 1)
+                        }
+                    }
+                    KeyButton {
+                        objectName: "connectionDelete"
+                        visible: chooser.step === "review" && !chooser.pending && chooser.namedCustom
+                                 && !chooser.targetIsActive && chooser.customProfilesSupported && !chooser.confirmDelete
+                        width: parent.width
+                        height: chooser.button
+                        text: "Delete profile"
+                        pressScope: () => chooser.pressScope()
+                        onClicked: chooser.confirmDelete = true
+                    }
+                    Row {
+                        visible: chooser.step === "review" && !chooser.pending && chooser.confirmDelete
+                        width: parent.width
+                        spacing: chooser.gap
+                        KeyButton {
+                            objectName: "connectionDeleteCancel"
+                            width: Math.floor((parent.width - chooser.gap) / 2)
+                            height: chooser.button
+                            text: "Keep profile"
+                            pressScope: () => chooser.pressScope()
+                            onClicked: chooser.confirmDelete = false
+                        }
+                        KeyButton {
+                            objectName: "connectionDeleteConfirm"
+                            width: parent.width - Math.floor((parent.width - chooser.gap) / 2) - chooser.gap
+                            height: chooser.button
+                            selected: true
+                            text: "Confirm delete"
+                            pressScope: () => chooser.pressScope()
+                            onClicked: {
+                                chooser.forget()
+                                chooser.post("delete_custom")
+                            }
+                        }
+                    }
                 }
             }
             Rectangle {
@@ -947,7 +1351,10 @@ Item {
                     inputMethodHints: Qt.ImhHiddenText | Qt.ImhSensitiveData | Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
                     echoMode: chooser.step === "key" ? TextInput.Password : TextInput.Normal
                     passwordMaskDelay: 0
-                    text: chooser.step === "key" ? "•".repeat(chooser.length) : chooser.step === "address" ? chooser.address : chooser.model
+                    text: chooser.step === "key" ? "•".repeat(chooser.length) :
+                          chooser.step === "address" ? chooser.address :
+                          chooser.step === "name" ? chooser.customSlug :
+                          (chooser.step === "timeout" || chooser.step === "max_tokens") ? chooser.numberDraft : chooser.model
                 }
             }
             Column {
@@ -983,9 +1390,22 @@ Item {
                 }
             }
             KeyButton {
+                id: testBtn
+                objectName: "connectionTest"
+                visible: chooser.step === "review" && !chooser.pending && chooser.customProfilesSupported
+                anchors.bottom: parent.bottom
+                x: 0
+                width: chooser.targetIsActive ? parent.width : (parent.width - chooser.gap) / 2
+                height: chooser.button
+                text: "Test connection"
+                pressScope: () => chooser.pressScope()
+                onClicked: chooser.post("test")
+            }
+            KeyButton {
                 id: proceed
                 objectName: "connectionNext"
-                visible: !!chooser.step && !["pick", "error"].includes(chooser.step) && !chooser.pending
+                visible: !!chooser.step && !["pick", "customs", "error"].includes(chooser.step) && !chooser.pending
+                         && !(chooser.step === "review" && chooser.targetIsActive)
                 // A second tap on Review must not hit the Use confirmation.
                 anchors.bottom: parent.bottom
                 x: chooser.step === "review" ? parent.width - width : 0
@@ -993,12 +1413,18 @@ Item {
                        (parent.width - chooser.gap) / 2 : parent.width
                 height: chooser.button
                 readonly property bool scrollFirst: body.moving || (body.contentHeight > body.height && !body.atYEnd)
-                text: scrollFirst ? "Scroll to review" : chooser.step === "review" ? "Use " + chooser.names[chooser.target] :
+                text: scrollFirst ? "Scroll to review" : chooser.step === "review" ? "Use " + chooser.displayName(chooser.target) :
                       chooser.step === "missing" ? "Create profile" : chooser.step === "saved" ? "Review profile" :
-                      chooser.step === "key" ? "Save profile only" : chooser.step === "options" ? "Next · API key" : "Next"
-                enabled: !scrollFirst && (chooser.step === "address" ? chooser.validAddress() : chooser.step === "model" ?
-                    chooser.safeModel(chooser.model) || (chooser.target === "anthropic" && !chooser.model) :
-                    chooser.step === "key" ? chooser.custom || chooser.length > 0 : chooser.step !== "options" || !chooser.plainHTTP || chooser.allowHTTP)
+                      chooser.step === "key" ? "Save profile only" : chooser.step === "options" ? "Next · API key" :
+                      (chooser.step === "timeout" || chooser.step === "max_tokens") ? "Apply" : "Next"
+                enabled: !scrollFirst && (
+                    chooser.step === "name" ? chooser.validSlug(chooser.customSlug) && !chooser.customPresets.some(p => p.name === chooser.customSlug) :
+                    chooser.step === "address" ? chooser.validAddress() :
+                    chooser.step === "model" ? chooser.safeModel(chooser.model) || (chooser.target === "anthropic" && !chooser.model) :
+                    chooser.step === "timeout" ? chooser.validTimeoutDraft() :
+                    chooser.step === "max_tokens" ? chooser.validMaxTokensDraft() :
+                    chooser.step === "key" ? chooser.custom || chooser.length > 0 :
+                    chooser.step !== "options" || !chooser.plainHTTP || chooser.allowHTTP)
                 pressScope: () => chooser.pressScope()
                 onClicked: chooser.advance()
             }

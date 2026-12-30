@@ -198,16 +198,18 @@ Rectangle {
                 const access = panel.children.find(c => c instanceof DocumentAccess)
                 const updates = findChild(chat, "updatePanel")
                 const providerPanel = findChild(chat, "providerPanel")
+                const draftsPanel = findChild(chat, "draftsPanel")
+                const studyPanel = findChild(chat, "studyPanel")
                 const keyQ = findChild(chat, "key_q")
                 const pad = findChild(chat, "inkSurface")
                 const inkCanvas = pad.children.find(c => c instanceof Canvas)
-                verify(!!panel && !!access && !!updates && !!providerPanel && !!keyQ && !!inkCanvas)
+                verify(!!panel && !!access && !!updates && !!providerPanel && !!draftsPanel && !!studyPanel && !!keyQ && !!inkCanvas)
 
                 chat.opened = true
                 chat.sent.shift().reply({ok: true, session: "a".repeat(32), demo: false, provider: "openrouter",
                                          version: "0.14.0", updates: false, webEngine: "exa", webSearch: true, webPending: false,
                                          documents: true, documentAccess: {text: true, library: true, images: true},
-                                         documentActions: true, layout: {dock: "side", side: 0, bottom: 0}})
+                                         documentActions: true, drafts: true, study: true, layout: {dock: "side", side: 0, bottom: 0}})
                 const mathRows = []
                 for (let i = 0; i < 9; ++i) {
                     mathRows.push({role: "user", text: "Question " + i},
@@ -226,6 +228,7 @@ Rectangle {
                 const rows = overlayList.contentItem.children[0].children.filter(c => !!c.modelData)
                 compare(rows.length, 18)
                 let emChanges = 0, menuEmChanges = 0, accessEmChanges = 0, updatesEmChanges = 0, providerEmChanges = 0
+                let draftsEmChanges = 0, studyEmChanges = 0
                 let keyWChanges = 0, inkPaints = 0, runAdds = 0
                 const layoutCounts = rows.map(() => 0)
                 chat.emChanged.connect(() => ++emChanges)
@@ -233,6 +236,8 @@ Rectangle {
                 access.emChanged.connect(() => ++accessEmChanges)
                 updates.emChanged.connect(() => ++updatesEmChanges)
                 providerPanel.emChanged.connect(() => ++providerEmChanges)
+                draftsPanel.emChanged.connect(() => ++draftsEmChanges)
+                studyPanel.emChanged.connect(() => ++studyEmChanges)
                 keyQ.widthChanged.connect(() => ++keyWChanges)
                 inkCanvas.painted.connect(() => ++inkPaints)
                 rows.forEach((b, i) => {
@@ -244,7 +249,7 @@ Rectangle {
                     }
                 })
                 function resetCounters() {
-                    emChanges = menuEmChanges = accessEmChanges = updatesEmChanges = providerEmChanges = keyWChanges = inkPaints = runAdds = 0
+                    emChanges = menuEmChanges = accessEmChanges = updatesEmChanges = providerEmChanges = draftsEmChanges = studyEmChanges = keyWChanges = inkPaints = runAdds = 0
                     for (let i = 0; i < layoutCounts.length; ++i) layoutCounts[i] = 0
                 }
                 function expectedNearbyRuns() {
@@ -269,6 +274,8 @@ Rectangle {
                     compare(accessEmChanges, 0, "Hidden DocumentAccess relaid out during dock switch")
                     compare(updatesEmChanges, 0, "Hidden Updates relaid out during dock switch")
                     compare(providerEmChanges, 0, "Hidden ProviderPanel relaid out during dock switch")
+                    compare(draftsEmChanges, 0, "Hidden DraftsPanel relaid out during dock switch")
+                    compare(studyEmChanges, 0, "Hidden StudyPanel relaid out during dock switch")
                     compare(keyWChanges, 0, "Hidden TextKeyboard relaid out during Read dock switch")
                     compare(inkPaints, 0, "Hidden InkPad Canvas painted during Read dock switch")
                     compare(runAdds, expectedNearbyRuns(), "Mid-reflow bubble delegate churn on dock switch")
@@ -291,6 +298,8 @@ Rectangle {
                 compare(accessEmChanges, 0)
                 compare(updatesEmChanges, 0)
                 compare(providerEmChanges, 0)
+                compare(draftsEmChanges, 0)
+                compare(studyEmChanges, 0)
                 compare(keyWChanges, 0)
                 compare(inkPaints, 0)
                 compare(runAdds, expectedNearbyRuns(), "Mid-reflow bubble delegate churn on resize")
@@ -302,6 +311,21 @@ Rectangle {
                 compare(access.width, panel.innerWidth)
                 compare(access.em, panel.menuEm)
                 mouseClick(findChild(chat, "accessDone"))
+                mouseClick(findChild(chat, "toolsButton"))
+                waitForRendering(chat, 50)
+                if (chat.sent.length) chat.sent.shift().reply({count: 0, limit: 8, items: []})
+                mouseClick(findChild(chat, "savedDrafts"))
+                if (chat.sent.length) chat.sent.shift().reply({count: 0, limit: 8, items: []})
+                compare(draftsPanel.width, panel.innerWidth)
+                compare(draftsPanel.em, panel.menuEm)
+                mouseClick(findChild(chat, "draftsBack"))
+                mouseClick(findChild(chat, "toolsButton"))
+                waitForRendering(chat, 50)
+                mouseClick(findChild(chat, "studyTool"))
+                if (chat.sent.length) chat.sent.shift().reply({deck: null})
+                compare(studyPanel.width, panel.innerWidth)
+                compare(studyPanel.em, panel.menuEm)
+                mouseClick(findChild(chat, "studyBack"))
                 mouseClick(findChild(chat, "typeMode"))
                 compare(keyQ.parent.parent.parent.em, chat.em)
                 compare(keyQ.parent.parent.parent.width, findChild(chat, "editorArea").width)

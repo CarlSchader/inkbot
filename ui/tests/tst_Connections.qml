@@ -524,5 +524,225 @@ Item {
             compare(chat.session, second)
             verify(!chat.reviewOnly && !chat.contextSupported && !chat.web.available && !chat.draft)
         }
+        function test_customProfilesAndTestProbe() {
+            health({customProfiles: true})
+            verify(chat.customProfilesSupported)
+            tap("providerButton")
+            tap("connectionsButton")
+            verify(panel.visible && panel.step === "pick")
+            // Non-sending active connection probe from pick screen.
+            tap("connectionTestActive")
+            const probeActive = take("test")
+            compare(probeActive.data, {session: first, action: "test", provider: "demo"})
+            probeActive.reply({ok: true, reachable: true, status: "Offline demo ready"})
+            const activeStatus = inside("connectionTestStatus")
+            verify(activeStatus.text.includes("OK") && activeStatus.text.includes("Offline demo ready"))
+
+            // Open custom servers list.
+            tap("connection_custom")
+            take("list_custom").reply({
+                active: "demo", defaultSaved: false, limit: 8,
+                presets: [{provider: "custom:ollama", name: "ollama", model: "llama3", authority: "127.0.0.1:11434",
+                           insecureHTTP: true, tools: false, streaming: true}]
+            })
+            compare(panel.step, "customs")
+            inside("customDefault")
+            inside("customPreset_ollama")
+            tap("customAdd")
+            compare(panel.step, "name")
+            // Duplicate name must be rejected.
+            type("ollama")
+            verify(!control("connectionNext").enabled)
+            panel.press("Clear")
+            type("spark")
+            verify(control("connectionNext").enabled)
+            tap("connectionNext")
+            const createReq = take("create")
+            compare(createReq.data, {session: first, action: "create", provider: "custom:spark"})
+            createReq.reply({ticket: ticket})
+            compare(panel.step, "address")
+            type("http://100.64.0.5:11434/v1")
+            tap("connectionNext")
+            compare(panel.step, "model")
+            type("qwen3-32b")
+            tap("connectionNext")
+            compare(panel.step, "options")
+            tap("connectionHTTP")
+            // Stepper + exact bounded entry for timeout_seconds (30..600) and max_tokens (256..16384).
+            tap("connectionTimeoutUp")
+            compare(panel.timeoutSeconds, 30)
+            tap("connectionTimeout")
+            compare(panel.step, "timeout")
+            panel.press("Clear")
+            type("15")
+            verify(!control("connectionNext").enabled)
+            panel.press("Clear")
+            type("601")
+            verify(!control("connectionNext").enabled)
+            panel.press("Clear")
+            type("300")
+            tap("connectionNext")
+            compare(panel.step, "options")
+            compare(panel.timeoutSeconds, 300)
+            verify(control("connectionTimeout").text.includes("300s"))
+
+            tap("connectionMaxTokens")
+            compare(panel.step, "max_tokens")
+            panel.press("Clear")
+            type("100")
+            verify(!control("connectionNext").enabled)
+            panel.press("Clear")
+            type("20000")
+            verify(!control("connectionNext").enabled)
+            panel.press("Clear")
+            type("4096")
+            tap("connectionNext")
+            compare(panel.step, "options")
+            compare(panel.maxTokens, 4096)
+            verify(control("connectionMaxTokens").text.includes("4096"))
+
+            // Masked API key entry & save.
+            tap("connectionNext")
+            compare(panel.step, "key")
+            const field = control("connectionField")
+            compare(field.echoMode, TextInput.Password)
+            verify(field.readOnly && field.Accessible.ignored)
+            type("k9z")
+            compare(field.text, "•••")
+            tap("connectionNext")
+            const save = take("save")
+            compare(save.data, {
+                session: first, action: "save", ticket: ticket,
+                settings: {model: "qwen3-32b", api_key: "k9z", tools: false, base_url: "http://100.64.0.5:11434/v1",
+                           allow_http: true, disable_streaming: false, timeout_seconds: 300, max_tokens: 4096}
+            })
+            verify(!panel.typeSecret && !panel.length && !field.text && panel.timeoutSeconds === 0 && panel.maxTokens === 0)
+            save.reply({saved: true})
+            compare(panel.step, "saved")
+
+            // Review saved profile, run non-sending Test connection, then Confirm switch with same ticket!
+            tap("connectionNext")
+            const rev = take("review")
+            compare(rev.data, {session: first, action: "review", provider: "custom:spark"})
+            rev.reply({
+                provider: "custom:spark", model: "qwen3-32b", authority: "100.64.0.5:11434",
+                insecureHTTP: true, tools: false, timeoutSeconds: 300, maxTokens: 4096, ticket: ticket
+            })
+            compare(panel.step, "review")
+            const info = control("connectionInfo").text
+            verify(info.includes("Timeout: 300s") && info.includes("Max tokens: 4096") && info.includes("http://100.64.0.5:11434"))
+            tap("connectionTest")
+            const probe = take("test")
+            compare(probe.data, {session: first, action: "test", provider: "custom:spark"})
+            probe.reply({ok: true, reachable: true, modelCount: 2, modelFound: true, latencyMs: 38,
+                         status: "Connected · 2 models available (configured model found)."})
+            const statusText = inside("connectionTestStatus").text
+            compare(statusText, "OK · Connected · 2 models available (configured model found). · 38 ms")
+            // Also check empty-status synthesis fallback without consuming ticket.
+            tap("connectionTest")
+            take("test").reply({ok: true, reachable: true, modelCount: 2, modelFound: true, latencyMs: 12, status: ""})
+            compare(inside("connectionTestStatus").text, "OK · Connection ready. · 2 models · model found · 12 ms")
+            compare(panel.ticket, ticket, "Test connection must preserve the pending review ticket")
+            tap("connectionNext")
+            const conf = take("confirm")
+            compare(conf.data, {session: first, action: "confirm", ticket: ticket})
+            conf.reply({session: second})
+
+            // Verify /health restores customName, customModel, and scaled chatTimeoutMs.
+            const h2 = chat.sent.shift()
+            compare(h2["X-InkBot-Custom"], "1")
+            h2.reply({ok: true, provider: "custom", demo: false, session: second, version: "0.16.0",
+                      updates: false, connections: true, customProfiles: true, customName: "spark",
+                      customModel: "qwen3-32b", chatTimeoutSeconds: 300})
+            compare(chat.provider, "custom")
+            compare(chat.customName, "spark")
+            compare(chat.customModel, "qwen3-32b")
+            compare(chat.chatTimeoutMs, 315000)
+            compare(control("modelLabel").text, "spark · qwen3-32b")
+
+            // While active on custom:spark, connection_custom remains enabled and tapping active
+            // customPreset_spark opens local review (no HTTP review/409) with full-width Test connection.
+            tap("providerButton")
+            compare(control("providerDetail").text, "Custom profile: spark")
+            compare(control("modelId").text, "qwen3-32b")
+            tap("connectionsButton")
+            verify(control("connection_custom").enabled)
+            tap("connection_custom")
+            const list2 = chat.sent.shift()
+            compare(list2.data, {session: second, action: "list_custom"})
+            list2.reply({
+                active: "custom:spark", defaultSaved: false, limit: 8,
+                presets: [
+                    {provider: "custom:spark", name: "spark", model: "qwen3-32b", authority: "100.64.0.5:11434",
+                     insecureHTTP: true, tools: false, streaming: true, timeoutSeconds: 300, maxTokens: 4096},
+                    {provider: "custom:ollama", name: "ollama", model: "llama3", authority: "127.0.0.1:11434",
+                     insecureHTTP: true, tools: false, streaming: true}
+                ]
+            })
+            verify(control("customDefault").enabled)
+            tap("customPreset_spark")
+            compare(chat.sent.length, 0, "Active custom preset must open locally without triggering 409 review")
+            compare(panel.step, "review")
+            compare(control("connectionBack").text, "Back")
+            verify(!control("connectionNext").visible, "Active profile must not offer redundant switch")
+            verify(!control("connectionDelete").visible, "Active profile must not offer delete")
+            verify(inside("connectionTest").enabled)
+            tap("connectionTest")
+            const activeProbe = chat.sent.shift()
+            compare(activeProbe.data, {session: second, action: "test", provider: "custom:spark"})
+            activeProbe.reply({ok: true, reachable: true, modelCount: 2, modelFound: true, latencyMs: 19,
+                               status: "Connected · 2 models available (configured model found)."})
+            compare(inside("connectionTestStatus").text, "OK · Connected · 2 models available (configured model found). · 19 ms")
+            tap("connectionBack")
+            compare(panel.step, "customs")
+            compare(chat.sent.length, 0)
+
+            // Delete inactive preset with 2-tap confirmation.
+            tap("customPreset_ollama")
+            chat.sent.shift().reply({provider: "custom:ollama", model: "llama3", authority: "127.0.0.1:11434",
+                                     insecureHTTP: true, tools: false, ticket: ticket})
+            tap("connectionDelete")
+            tap("connectionDeleteConfirm")
+            compare(chat.sent.shift().data, {session: second, action: "cancel", ticket: ticket})
+            const delReq = chat.sent.shift()
+            compare(delReq.data, {session: second, action: "delete_custom", provider: "custom:ollama"})
+            delReq.reply({ok: true})
+            chat.sent.shift().reply({active: "custom", defaultSaved: true, limit: 8, presets: []})
+            compare(panel.step, "customs")
+            verify(!control("customDefault").enabled, "Active default custom server must be disabled in customs list")
+            tap("connectionBack")
+            tap("connectionBack")
+            verify(!panel.visible)
+        }
+        function test_customResizeSecretWipe() {
+            health({customProfiles: true})
+            tap("providerButton")
+            tap("connectionsButton")
+            tap("connection_custom")
+            take("list_custom").reply({active: "demo", defaultSaved: false, limit: 8, presets: []})
+            tap("customAdd")
+            type("spark")
+            tap("connectionNext")
+            take("create").reply({ticket: ticket})
+            type("https://spark.local/v1")
+            tap("connectionNext")
+            type("qwen3")
+            tap("connectionNext")
+            tap("connectionTimeoutUp")
+            tap("connectionNext")
+            compare(panel.step, "key")
+            type("topsecret-key")
+            compare(panel.length, 13)
+            // Live resize during key entry must wipe secret and block trailing keys.
+            host.width = 1872
+            host.height = 1404
+            tryCompare(panel, "step", "error")
+            verify(!panel.typeSecret && panel.length === 0 && panel.timeoutSeconds === 0 && panel.customSlug === "")
+            keyClick(Qt.Key_X)
+            compare(chat.draft, draft, "Keystroke leaked after live-resize wipe")
+            take("cancel")
+            tap("connectionBack")
+            verify(!panel.visible)
+        }
     }
 }
