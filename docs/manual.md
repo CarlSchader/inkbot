@@ -260,7 +260,7 @@ Opening or browsing an older chat doesn’t convert it. Saving a change that ret
 If a change fails, saved-document access stays off in this panel. Choose **Save all off** to confirm the opt-out before restarting, then re-enable only what you want. **No saved file** means the panel can’t identify the open document and won’t request saved content. Demo and profiles with tools disabled never have saved-document access.
 
 - **Saved text** lets the model request excerpts from the open document, including other pages. The first request can include the logical library path (for example, `Research/Field notes`), page and position. The tools share saved contents only when the model asks. **Turn Saved text off to block all saved-document reads**, including library search and images. The other two choices are remembered and take effect again when you turn Saved text back on.
-- **Search library** lets the model find other downloaded documents and request their names, paths and excerpts. Turn this off to limit reads to the open file. Search can miss results and doesn’t perform handwriting recognition or OCR.
+- **Search library** lets the model find other downloaded documents and request their names, paths and excerpts using ranked BM25 keyword and quoted `"exact phrase"` matching. Turn this off to limit AI model reads to the open file. Search can miss results and doesn’t perform handwriting recognition or OCR. (Turning this off does not affect offline [Local library search](#local-library-search), which stays on the tablet and sends nothing to AI.)
 - **Saved images** lets the model request images of **one saved page per question**, such as a scan or handwriting, **without preview**. This can include a PDF image and a separate annotation layer. With Search library on, that page may come from a different document. Turn Saved images off for text-only saved reads.
 
 **Upgrading from 0.8.0 or earlier?** Previously, Search library and Saved images started off and required permission for each question. Don't assume those earlier limits carry over. For text only from the open document, leave Saved text on and turn off **both Search library and Saved images**. For no saved reads, turn off **Saved text**.
@@ -293,6 +293,23 @@ In a live chat with document tools and **Sharing → Document access → Saved t
 - **Strict permissions:** Study generation is disabled in demo mode, when profile tools are off, and whenever **Saved text** is turned off. Generation reads **text only** from the authorized page, selection or chapter (no library search, no web search, no page images and no prior chat history are sent to the model).
 - **Local deck storage:** Each document and provider profile keeps one bounded deck (up to **12 cards**, front ≤ 512 bytes, back ≤ 1,024 bytes) stored locally without encryption in root-only `0600` files under `/home/root/.config/inkbot-study/`. Use **Show answer**, **Next / Prev** and explicit **Clear deck** inside the Study view. Viewing or clearing an already saved deck works locally even if **Saved text** is later turned off.
 - **Cleanup and rollback:** `inkbot history-purge` and `vellum purge inkbot` validate and remove recognized study decks alongside local chats and drafts. Older InkBot versions ignore `/home/root/.config/inkbot-study/` safely on rollback.
+
+### Save a reply as a standalone PDF
+
+When a completed assistant reply is visible and a local document library is available, open **Tools → Save reply as PDF** to turn that reply into a brand-new standalone PDF document in your library.
+
+- **Never edits existing notebooks:** InkBot always creates a brand-new unused document UUID (`.pdf`, `.content` and `.metadata` created exclusively with `O_CREAT|O_EXCL` and `0600` permissions) placed in the current document’s folder or **My files** root. It never writes to, appends to or overwrites an existing `.rm` notebook or document.
+- **Preview before saving:** Edit the title and choose whether to **Include question**, then tap **Preview**. Preview renders the multi-page e-ink PDF (3:4 portrait proportions, up to 32 pages and 512 KiB, with safe WinAnsi/ASCII fallbacks for Unicode and math) purely in memory with **zero disk writes** and shows the page count, byte size, destination folder and text preview.
+- **Explicit confirmation:** Tap **Save new PDF** to write the previewed file, or **Cancel** to discard the preview without writing anything. Editing the title or question toggle invalidates the preview until you tap **Preview** again. Each preview ticket is single-use, expires after two minutes and is discarded on bridge switch or close.
+- **100% local:** Saving a reply as a PDF works offline (including in demo mode) and never contacts an AI provider or spends credit.
+
+### Local library search
+
+Open **Tools → Search library** to search your locally saved documents directly on the tablet without calling an AI model.
+
+- **100% offline, zero AI calls:** Local search runs strictly on the tablet against locally downloaded documents (`.pdf`, `.epub` and supported typed v6 notebook text; no OCR). It sends nothing over the network, works in offline demo mode and continues to work even if you turn off **Sharing → Document access → Search library** for the AI model.
+- **Ranked BM25 and exact phrases:** Results are ranked locally with BM25 scoring (term rarity/IDF, term-frequency saturation and page-length normalization), title boosts, case and accent folding, and query-centered snippets. Wrap words in double quotes (for example, `"reversible cycles"`) to require an exact adjacent phrase. Bounded CPU, page (256 pages) and memory limits keep searches responsive; results note when a large library was only partially scanned.
+- **Review before sending:** Tap any result to inspect its excerpt or **Insert excerpt into draft**. Inserting loads the quoted passage into your draft composer for explicit review — it **never** sends automatically.
 
 ### Circle and ask
 

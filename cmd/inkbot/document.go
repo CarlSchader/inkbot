@@ -322,7 +322,7 @@ func (t *documentTools) call(ctx context.Context, name string, args json.RawMess
 		return documentError("Saved library changed. Ask again.")
 	}
 	if name == "search_documents" {
-		return t.search(ctx, dir, strings.ToLower(strings.TrimSpace(search.Query)))
+		return t.search(ctx, dir, strings.TrimSpace(search.Query))
 	}
 	entry := t.refs[read.Ref]
 	if live, ok := lookupDocument(ctx, dir, entry.id); !ok || live != entry {

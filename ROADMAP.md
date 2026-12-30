@@ -43,7 +43,8 @@ The ideas below are tentative. No release dates or version numbers are assigned.
 
 ## Writing and study
 
-- Insert a reply into a notebook only after preview and explicit confirmation.
+- **Phase 1 (standalone PDF export):** Preview and save a reply as a brand-new standalone PDF document (**Tools → Save reply as PDF**), never modifying existing `.rm` notebooks.
+- **Future phase:** Insert a reply directly into an existing notebook only after preview, explicit confirmation and verified `.rm` v6 write safety.
 
 ## Reliability and compatibility
 
@@ -51,5 +52,5 @@ Improve everyday reliability, test across tablet models and firmware versions, a
 
 ## Unscheduled ideas
 
-- Opt-in semantic search across the library.
+- **Library search — Phase 1 (100% local):** Ranked BM25 and quoted `"exact phrase"` search (**Tools → Search library** and model `search_documents` ranking) with zero network or LLM calls for local search. Future phase: opt-in semantic search across the library.
 - Optional startup after reboot with a safe recovery path.

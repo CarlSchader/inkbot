@@ -145,7 +145,7 @@ func (t *modelTurn) addTools(body map[string]any, provider string) {
 			properties["image"] = map[string]any{"type": "boolean", "description": "Set true only if needed for handwriting or scans. One saved page image per question."}
 		}
 		add("read_document", "Read a bounded excerpt from one saved page in "+scope+".", properties, "ref", "page")
-		add("search_documents", "Find a title or literal text in "+scope+". Results and coverage are limited.", map[string]any{
+		add("search_documents", "Find a title or ranked text in "+scope+". Supports keywords and quoted \"exact phrases\". Results and coverage are limited.", map[string]any{
 			"query": map[string]any{"type": "string", "minLength": 1, "maxLength": 128},
 		}, "query")
 	}
