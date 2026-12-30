@@ -10,6 +10,12 @@ Item {
     readonly property bool layoutAvailable: !!placement.owner && placement.owner === session && bridgeState === "ready"
     readonly property bool layoutSaving: placement.queued || !!placement.request
     readonly property string layoutError: placement.error
+    property bool hideLauncherWithToolbar: false
+    readonly property bool launcherAvailable: !!launcherPref.owner && launcherPref.owner === session && bridgeState === "ready"
+    readonly property bool launcherSaving: launcherPref.queued || !!launcherPref.request
+    readonly property string launcherError: launcherPref.error
+    readonly property bool nativeToolbarDetected: toolbarSync.detected
+    readonly property bool nativeToolbarExpanded: toolbarSync.launcherAllowed
     property string mode: "type"
     property alias draft: keyboard.text
     property var messages: []
@@ -397,7 +403,7 @@ Item {
     function openConnections() {
         if (!connectionsSupported || !composing || !actionsAvailable || penDown || pageContext.selecting || !verifyDocument())
             return
-        if (history.unsaved || updates.ready || updates.preparing || updates.pending || layoutSaving
+        if (history.unsaved || updates.ready || updates.preparing || updates.pending || layoutSaving || launcherSaving
                 || draftsPanel.pending || studyPanel.pending) {
             errorText = history.unsaved ? "Resolve the unsaved reply in Chats before switching." : "Finish saving or cancel the update first."
             return
@@ -410,6 +416,7 @@ Item {
     // Reconnecting never deletes another account's history. A switch ack
     // pins the expected session before health can restore its own scope.
     function resetBridge(nextProvider, nextSession) {
+        launcherPref.cancelProbe()
         updates.reset()
         history.reset()
         draftsPanel.reset()
@@ -621,6 +628,284 @@ Item {
         Timer { id: settle; interval: 100; onTriggered: placement.flush() }
     }
 
+    // Opt-in launcher preference stored separately from layout so older
+    // builds keep reading the strict 3-field layout schema on rollback.
+    Item {
+        id: launcherPref
+        visible: false
+        property bool alive: true
+        property string owner: ""
+        property string error: ""
+        property int revision: 0
+        property bool dirty: false
+        property bool queued: false
+        property bool synced: false
+        property bool probed: false
+        property var request: null
+        property var probeRequest: null
+        readonly property bool idle: !chat.busy && !chat.checking && !chat.penDown && !chatPanel.resizing
+        onIdleChanged: if (idle && queued) launcherSettle.restart()
+
+        function valid(value) {
+            return !!value && Object.keys(value).length === 1 && typeof value.hideWithToolbar === "boolean"
+        }
+
+        function identify(info, token) {
+            cancelProbe()
+            if (owner && owner !== info.session)
+                disconnect()
+            if (!valid(info.launcher)) {
+                disconnect()
+                return
+            }
+            owner = info.session
+            synced = true
+            if (dirty || token !== revision || chat.request || chat.penDown || chatPanel.resizing)
+                return
+            chat.hideLauncherWithToolbar = info.launcher.hideWithToolbar
+        }
+
+        // On a tablet document view with a verified native toolbar, perform at
+        // most one lightweight local preference check before the panel opens so
+        // an opted-in user gets toolbar-synced hiding immediately.
+        function maybeProbe() {
+            if (!alive || !toolbarSync.detected || probed || synced || dirty
+                    || probeRequest || request || chat.opened || chat.changed || chat.checking)
+                return
+            probed = true
+            const token = revision
+            const xhr = chat.createRequest()
+            probeRequest = xhr
+            probeDeadline.restart()
+            xhr.onreadystatechange = function() {
+                if (xhr !== probeRequest || xhr.readyState !== XMLHttpRequest.DONE)
+                    return
+                cancelProbe()
+                if (!alive || chat.opened || chat.changed || dirty || token !== revision || xhr.status !== 200)
+                    return
+                let info = null
+                try { info = JSON.parse(xhr.responseText) } catch (e) { return }
+                if (!info || info.ok !== true
+                        || typeof info.session !== "string" || !/^[0-9a-f]{32}$/.test(info.session)
+                        || !valid(info.launcher))
+                    return
+                synced = true
+                chat.hideLauncherWithToolbar = info.launcher.hideWithToolbar
+            }
+            try {
+                xhr.open("GET", "http://127.0.0.1:47831/health")
+                xhr.setRequestHeader("X-InkBot-Launcher", "1")
+                xhr.send()
+            } catch (e) {
+                cancelProbe()
+            }
+        }
+
+        function remember() {
+            ++revision
+            dirty = true
+            cancelProbe()
+            if (!chat.launcherAvailable) {
+                error = "Launcher setting kept in this panel only. The bridge cannot save it."
+                return
+            }
+            error = ""
+            queued = true
+            flush()
+        }
+
+        function flush() {
+            if (!queued || request || !idle || !chat.launcherAvailable)
+                return
+            queued = false
+            const current = revision
+            const value = {session: owner, hideWithToolbar: chat.hideLauncherWithToolbar}
+            const xhr = chat.createRequest()
+            request = xhr
+            launcherDeadline.restart()
+            xhr.onreadystatechange = function() {
+                if (xhr !== request || xhr.readyState !== XMLHttpRequest.DONE)
+                    return
+                if (xhr.status === 409) {
+                    disconnect()
+                    if (!chat.busy && !chat.checking && chat.session === value.session)
+                        chat.bridgeChanged()
+                    return
+                }
+                let saved = null
+                if (xhr.status === 200) {
+                    try { saved = JSON.parse(xhr.responseText) } catch (e) { /* unconfirmed */ }
+                }
+                finish(current === revision && valid(saved) && saved.hideWithToolbar === value.hideWithToolbar)
+            }
+            try {
+                xhr.open("POST", "http://127.0.0.1:47831/v1/launcher")
+                xhr.setRequestHeader("Content-Type", "application/json")
+                xhr.send(JSON.stringify(value))
+            } catch (e) { finish(false) }
+        }
+
+        function cancelProbe() {
+            probeDeadline.stop()
+            const xhr = probeRequest
+            probeRequest = null
+            if (xhr && xhr.readyState !== XMLHttpRequest.DONE) xhr.abort()
+        }
+
+        function detach() {
+            launcherDeadline.stop()
+            const xhr = request
+            request = null
+            if (xhr && xhr.readyState !== XMLHttpRequest.DONE) xhr.abort()
+        }
+
+        function disconnect() {
+            cancelProbe()
+            detach()
+            launcherSettle.stop()
+            queued = false
+            owner = ""
+            if (dirty) error = "Launcher setting kept in this panel only. Toggle again to save."
+        }
+
+        function finish(ok) {
+            detach()
+            if (queued) {
+                flush()
+                return
+            }
+            dirty = !ok
+            error = ok ? "" : "Could not save the launcher setting. Toggle again to retry."
+        }
+
+        Component.onDestruction: {
+            alive = false
+            cancelProbe()
+            detach()
+        }
+        Timer { id: launcherDeadline; interval: 5000; onTriggered: launcherPref.finish(false) }
+        Timer { id: probeDeadline; interval: 4000; onTriggered: launcherPref.cancelProbe() }
+        Timer { id: launcherSettle; interval: 100; onTriggered: launcherPref.flush() }
+    }
+
+    // Strict fail-open native toolbar discovery (Paper Pro OS 3.27.1.0+).
+    // Walk only chat.parent (Loader) -> chat.parent.parent (DocumentView) ->
+    // docRoot.uiContainer.children and match a unique Toolbar by structural
+    // duck-typing. Never bind to Toolbar.visible (always true on OS 3.27.1.0).
+    Item {
+        id: toolbarSync
+        visible: false
+        property bool alive: true
+        property QtObject docRootWatched: null
+        property QtObject container: null
+        property QtObject toolbar: null
+        property bool nativeExpanded: true
+        readonly property bool detected: toolbar !== null
+        readonly property bool launcherAllowed: !toolbar || nativeExpanded
+
+        function isNativeToolbar(candidate) {
+            if (!candidate || !(candidate instanceof QtObject))
+                return false
+            try {
+                return typeof candidate.expanded === "boolean"
+                    && typeof candidate.expandedChanged === "function"
+                    && (candidate.toolbarConfiguration !== undefined || candidate.toolbarProvider !== undefined)
+            } catch (e) {
+                return false
+            }
+        }
+
+        function findUniqueToolbar(hostContainer) {
+            if (!hostContainer)
+                return null
+            let kids
+            try { kids = hostContainer.children } catch (e) { return null }
+            if (!kids || typeof kids.length !== "number")
+                return null
+            let match = null
+            for (let i = 0; i < kids.length; ++i) {
+                const candidate = kids[i]
+                if (isNativeToolbar(candidate)) {
+                    if (match !== null)
+                        return null // Ambiguous (>1 matching children): strict fail-open.
+                    match = candidate
+                }
+            }
+            return match
+        }
+
+        function syncExpanded() {
+            if (!toolbar) {
+                nativeExpanded = true
+                return
+            }
+            try {
+                nativeExpanded = typeof toolbar.expanded === "boolean" ? toolbar.expanded : true
+            } catch (e) {
+                nativeExpanded = true
+            }
+        }
+
+        function resolve() {
+            if (!alive)
+                return
+            let nextDocRoot = null
+            let nextContainer = null
+            let nextToolbar = null
+            try {
+                const loader = chat.parent
+                const docRoot = loader ? loader.parent : null
+                if (docRoot && docRoot instanceof QtObject && typeof docRoot.uiContainerChanged === "function")
+                    nextDocRoot = docRoot
+                const raw = docRoot ? docRoot.uiContainer : null
+                if (raw && raw instanceof Item) {
+                    nextContainer = raw
+                    nextToolbar = findUniqueToolbar(raw)
+                }
+            } catch (e) {
+                nextDocRoot = null
+                nextContainer = null
+                nextToolbar = null
+            }
+            if (docRootWatched !== nextDocRoot)
+                docRootWatched = nextDocRoot
+            if (container !== nextContainer)
+                container = nextContainer
+            if (toolbar !== nextToolbar)
+                toolbar = nextToolbar
+            syncExpanded()
+            if (toolbar !== null && !chat.opened && !launcherPref.probed)
+                Qt.callLater(launcherPref.maybeProbe)
+        }
+
+        onToolbarChanged: syncExpanded()
+        Component.onCompleted: {
+            resolve()
+            Qt.callLater(resolve)
+        }
+        Component.onDestruction: alive = false
+        Connections {
+            target: chat
+            function onParentChanged() { toolbarSync.resolve() }
+        }
+        Connections {
+            target: chat.parent
+            function onParentChanged() { toolbarSync.resolve() }
+        }
+        Connections {
+            target: toolbarSync.docRootWatched
+            function onUiContainerChanged() { toolbarSync.resolve() }
+        }
+        Connections {
+            target: toolbarSync.container
+            function onChildrenChanged() { toolbarSync.resolve() }
+        }
+        Connections {
+            target: toolbarSync.toolbar
+            function onExpandedChanged() { toolbarSync.syncExpanded() }
+        }
+    }
+
     function cancelHealth() {
         healthTimeout.stop()
         const xhr = healthRequest
@@ -635,6 +920,7 @@ Item {
         cancelHealth()
         const xhr = createRequest()
         const layoutToken = preparing || placement.dirty ? -1 : placement.revision
+        const launcherToken = preparing || launcherPref.dirty ? -1 : launcherPref.revision
         healthRequest = xhr
         healthTimeout.start()
         xhr.onreadystatechange = function() {
@@ -644,7 +930,7 @@ Item {
             if (xhr.status === 200) {
                 try { info = JSON.parse(xhr.responseText) } catch (error) { /* unavailable */ }
             }
-            finishHealth(info, opening, layoutToken)
+            finishHealth(info, opening, layoutToken, launcherToken)
         }
         try {
             xhr.open("GET", "http://127.0.0.1:47831/health")
@@ -654,6 +940,7 @@ Item {
             xhr.setRequestHeader("X-InkBot-Context", "1")
             xhr.setRequestHeader("X-InkBot-Access", "1")
             xhr.setRequestHeader("X-InkBot-Layout", "1")
+            xhr.setRequestHeader("X-InkBot-Launcher", "1")
             xhr.setRequestHeader("X-InkBot-Connections", "1")
             xhr.setRequestHeader("X-InkBot-Web", "2")
             xhr.setRequestHeader("X-InkBot-Drafts", "1")
@@ -681,7 +968,7 @@ Item {
         return id
     }
 
-    function finishHealth(info, opening = false, layoutToken = placement.revision) {
+    function finishHealth(info, opening = false, layoutToken = placement.revision, launcherToken = launcherPref.revision) {
         cancelHealth()
         if (changed || !verifyDocument())
             return // Never use a check from the previous conversation.
@@ -707,6 +994,7 @@ Item {
             studyPanel.reset()
             contextSupported = false
             placement.disconnect()
+            launcherPref.disconnect()
             openRouterModel = ""
             documentsAvailable = false
             documentActions = false
@@ -762,6 +1050,7 @@ Item {
         // a just-saved layout with the state from a previous health request.
         if (!duringSubmit) {
             placement.identify(info, layoutToken)
+            launcherPref.identify(info, launcherToken)
             updates.identify(info, opening)
         }
         if (!request && !cancelRequest && !updates.installing) {
@@ -822,6 +1111,7 @@ Item {
         studySupported = false
         contextSupported = false
         placement.disconnect()
+        launcherPref.disconnect()
         openRouterModel = ""
         documentsAvailable = false
         documentActions = false
@@ -900,6 +1190,7 @@ Item {
                 studySupported = false
                 contextSupported = false
                 placement.disconnect()
+                launcherPref.disconnect()
                 openRouterModel = ""
                 documentsAvailable = false
                 documentActions = false
@@ -1420,7 +1711,9 @@ Item {
     onOpenedChanged: {
         sheet = ""
         confirmClear = false
+        toolbarSync.resolve()
         if (opened) {
+            launcherPref.cancelProbe()
             if (staleDocument) {
                 conversationKey = currentKey()
                 staleDocument = false
@@ -1625,7 +1918,7 @@ Item {
         inkChat: true
         inkChatBusy: chat.busy
         inkChatView: pageContext.sceneView
-        visible: !chat.opened
+        visible: !chat.opened && (!chat.hideLauncherWithToolbar || toolbarSync.launcherAllowed)
         text: "InkBot"
         selected: true
         onClicked: chat.opened = true
@@ -2501,6 +2794,25 @@ Item {
                     }
                 }
                 SheetAction {
+                    objectName: "launcherToggle"
+                    sourceSheet: "menu"
+                    offered: chat.launcherAvailable || toolbarSync.detected || chat.hideLauncherWithToolbar
+                    available: !chat.preparing && !chat.checking && !chat.changed && !chatPanel.resizing
+                               && !pageContext.selecting && !chat.history.pending && !updates.installing
+                    selected: chat.hideLauncherWithToolbar
+                    text: chat.hideLauncherWithToolbar ? "Hide launcher with toolbar: On" : "Hide launcher with toolbar: Off"
+                    detail: chat.launcherError ? chat.launcherError :
+                            !toolbarSync.detected ? "Native toolbar not detected · InkBot icon stays visible" :
+                            chat.hideLauncherWithToolbar ? "InkBot icon hides when the native toolbar collapses" :
+                            "Keep the InkBot icon visible when the toolbar hides"
+                    onActivated: {
+                        chat.actionNote = ""
+                        chat.hideLauncherWithToolbar = !chat.hideLauncherWithToolbar
+                        toolbarSync.resolve()
+                        launcherPref.remember()
+                    }
+                }
+                SheetAction {
                     objectName: "updates"
                     sourceSheet: "menu"
                     offered: !!updates.version
@@ -2785,6 +3097,7 @@ Item {
                       chat.history.error ? "History unavailable. Chat stays in memory. Tap Chats for options." :
                       ink.full ? "Ink pad full. Undo a stroke or send what’s here." :
                       chat.layoutError ? chat.layoutError :
+                      chat.launcherError ? chat.launcherError :
                       chat.otherDraft ? "Another draft saved." : ""
             }
             InkAction {

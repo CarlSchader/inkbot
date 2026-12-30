@@ -157,6 +157,7 @@ for arch in arm64 armv7; do echo new > "$bundle/inkbot-$arch"; echo pdf > "$bund
 digest() { (cd "$bundle" && hashes inkbot-arm64 inkbot-pdf-arm64 inkbot.sh inkbot.service LICENSE inkbot.qmd ui/*.qml); }
 new=$(digest)
 tar -czf "$lab/app.tar.gz" -C "$lab" inkbot-bundle
+echo old016 > "$bundle/inkbot-arm64"; old016=$(digest)
 echo old015 > "$bundle/inkbot-arm64"; old015=$(digest)
 echo old0141 > "$bundle/inkbot-arm64"; old0141=$(digest)
 echo old014 > "$bundle/inkbot-arm64"; old014=$(digest)
@@ -173,19 +174,19 @@ rm "$bundle/ui/Updates.qml"
 echo old04 > "$bundle/inkbot-arm64"; old04=$(digest)
 echo old05 > "$bundle/inkbot-arm64"; old05=$(digest)
 
-# Optional offline check: INKBOT_TEST_PREVIOUS_BUNDLE=/path/to/inkbot-0.15.0.tar.gz
+# Optional offline check: INKBOT_TEST_PREVIOUS_BUNDLE=/path/to/inkbot-0.16.0.tar.gz
 # Exercise the production pins with the exact published bytes as data only.
 prior=''
-mock015="s/old015=.*/old015=$old015/"
+mock016="s/old016=.*/old016=$old016/"
 if [ -n "${INKBOT_TEST_PREVIOUS_BUNDLE:-}" ]; then
     cp -- "$INKBOT_TEST_PREVIOUS_BUNDLE" "$lab/previous.tar.gz"
-    [ "$(sha < "$lab/previous.tar.gz")" = 80839dba95ee69db690edaa22a32d41b0035f1fa01fdb4b50ec59a24b22480b4 ] || {
-        echo 'Expected the official InkBot 0.15.0 archive.' >&2; exit 1
+    [ "$(sha < "$lab/previous.tar.gz")" = d99ca5280bbba61202fea2a15816d9cd1c4a752ea864a69bbf9375cfe9dca661 ] || {
+        echo 'Expected the official InkBot 0.16.0 archive.' >&2; exit 1
     }
     mkdir "$lab/previous"
     tar -xzf "$lab/previous.tar.gz" -C "$lab/previous"
     prior=$lab/previous/inkbot-bundle
-    mock015=''
+    mock016=''
 fi
 mock installer/tablet.sh | sed -e "s/@APP_SHA256@/$(sha < "$lab/app.tar.gz")/" \
     -e "s/@ARM64_SHA256@/$new/" -e "s/@ARMV7_SHA256@/$new/" \
@@ -194,7 +195,7 @@ mock installer/tablet.sh | sed -e "s/@APP_SHA256@/$(sha < "$lab/app.tar.gz")/" \
     -e "s/old071=.*/old071=$old071/" -e "s/old08=.*/old08=$old08/" \
     -e "s/old09=.*/old09=$old09/" -e "s/old010=.*/old010=$old010/" \
     -e "s/old011=.*/old011=$old011/" -e "s/old012=.*/old012=$old012/" \
-    -e "s/old013=.*/old013=$old013/" -e "s/old014=.*/old014=$old014/" -e "s/old0141=.*/old0141=$old0141/" -e "$mock015" \
+    -e "s/old013=.*/old013=$old013/" -e "s/old014=.*/old014=$old014/" -e "s/old0141=.*/old0141=$old0141/" -e "s/old015=.*/old015=$old015/" -e "$mock016" \
     -e "s/release=.*/release=$(sha < "$lab/xovi.tar.gz")/" -e "s/runtime=[0-9a-f]*/runtime=$runtime/" \
     -e "s/709b65cd[0-9a-f]*/$(echo runtime | sha)/" > "$lab/tablet.sh"
 
@@ -260,18 +261,18 @@ stage; action install absent absent stock
 [ ! -e "$home/.config/inkbot-web" ] && [ ! -L "$home/.config/inkbot-web" ]
 registered() {
     [ -f "$marker" ] && [ ! -L "$marker" ] && [ "$(stat -c '%a:%h:%s' "$marker")" = 600:1:72 ] &&
-        printf '0.16.0 %s\n' "$new" | cmp -s - "$marker"
+        printf '0.17.0 %s\n' "$new" | cmp -s - "$marker"
 }
 registered
-[ "$(remote probe)" = 'arm64 0.16.0 ready stock' ]
+[ "$(remote probe)" = 'arm64 0.17.0 ready stock' ]
 : > "$lab/updating"; reject remote probe; reject action setup; rm "$lab/updating"
 chmod 644 "$marker"; reject remote probe; chmod 600 "$marker"
 ln "$marker" "$lab/second"; reject remote probe; rm "$lab/second"
 mv "$marker" "$lab/good-marker"
 ln -s "$lab/good-marker" "$marker"; reject remote probe; rm "$marker"
-printf '0.16.0 %s\n' "$old015" > "$marker"; reject remote probe
-printf '0.15.0 %s\n' "$new" > "$marker"; reject remote probe
-printf '0.16.0 %s' "$new" > "$marker"; reject remote probe; rm "$marker"
+printf '0.17.0 %s\n' "$old016" > "$marker"; reject remote probe
+printf '0.16.0 %s\n' "$new" > "$marker"; reject remote probe
+printf '0.17.0 %s' "$new" > "$marker"; reject remote probe; rm "$marker"
 # Only an exact unmarked manual payload can be enrolled. Never silently
 # upgrade on login, or accept modified bytes/modes as an official release.
 [ "$(remote probe)" = 'arm64 manual ready stock' ]
@@ -302,7 +303,7 @@ echo '{"demo":true,"ok":true,"provider":"demo","session":"abc123"}' > "$lab/resp
 : > "$lab/no-runtime"; reject action activate; rm "$lab/no-runtime"; [ ! -e "$lab/drop" ]
 : > "$lab/crash"; reject action activate; rm "$lab/crash"; [ ! -e "$lab/drop" ]
 action activate
-[ "$(remote probe)" = 'arm64 0.16.0 ready active' ]
+[ "$(remote probe)" = 'arm64 0.17.0 ready active' ]
 reject action activate
 [ "$(action resume)" = demo ]
 [ "$(action setup)" = demo ]
@@ -326,7 +327,7 @@ stage; : > "$lab/rollback"; reject action install 0.4.0 ready active; rm "$lab/r
 [ "$(remote probe)" = 'arm64 0.4.0 ready stock' ]
 [ -f "$lab/running" ] && [ ! -e "$backup" ]; clean
 stage; action install 0.4.0 ready stock
-[ "$(remote probe)" = 'arm64 0.16.0 ready stock' ]
+[ "$(remote probe)" = 'arm64 0.17.0 ready stock' ]
 registered
 [ "$(cat "$backup/inkbot")" = old04 ] && [ ! -e "$backup/.inkbot-install" ]
 [ "$(readlink "$app/mode.env")" = "$app/demo.env" ]
@@ -340,7 +341,7 @@ stage; action install 0.5.0 ready stock; clean
 registered
 [ "$(cat "$backup/inkbot")" = old04 ] && [ "$(cat "$backup05/inkbot")" = old05 ]
 [ "$(readlink "$app/mode.env")" = "$app/chatgpt.env" ]
-[ "$(remote probe)" = 'arm64 0.16.0 ready stock' ]
+[ "$(remote probe)" = 'arm64 0.17.0 ready stock' ]
 printf '%s\n' rebuild stock-recovery rebuild stock-recovery setup 'setup --cli' activate activate stock activate resume setup stock bridge-stop bridge-start bridge-stop resume bridge-stop | diff -u - "$lab/events"
 # Prior updater releases have the same layout. Require the pinned digest
 # and matching registration. Rollback or backup must not change user data.
@@ -348,17 +349,19 @@ history=$home/.config/inkbot-history
 web=$home/.config/inkbot-web
 access=$home/.config/inkbot-access
 layout=$home/.config/inkbot-layout
-mkdir -p "$history" "$web" "$access" "$layout"
+launcher=$home/.config/inkbot-launcher
+mkdir -p "$history" "$web" "$access" "$layout" "$launcher"
 # Neither enrollment nor rollback may inspect, migrate or clear history.
 record=$(printf '%064d.json' 1)
 printf 'synthetic thread\n' > "$history/$record"
 printf 'interrupted write' > "$history/.pending-$record"
 printf '{"dock":"bottom","side":5100,"bottom":3500}\n' > "$layout/settings.json"
+printf '{"hideWithToolbar":true}\n' > "$launcher/settings.json"
 web_record='{"enabled":false}'
 printf '%s\n' "$web_record" > "$web/settings.json"
 printf '{"text":false,"library":true,"images":false}\n' > "$access/settings.json"
 preference_stats() {
-    stat -c '%i:%a:%y' "$history/$record" "$history/.pending-$record" "$web/settings.json" "$access/settings.json" "$layout/settings.json"
+    stat -c '%i:%a:%y' "$history/$record" "$history/.pending-$record" "$web/settings.json" "$access/settings.json" "$layout/settings.json" "$launcher/settings.json"
 }
 preference_stats > "$lab/initial-stats"
 preferences_unchanged() {
@@ -368,8 +371,9 @@ preferences_unchanged() {
     printf '%s\n' "$web_record" | cmp -s - "$web/settings.json"
     printf '{"text":false,"library":true,"images":false}\n' | cmp -s - "$access/settings.json"
     printf '{"dock":"bottom","side":5100,"bottom":3500}\n' | cmp -s - "$layout/settings.json"
+    printf '{"hideWithToolbar":true}\n' | cmp -s - "$launcher/settings.json"
 }
-previous='0.6.0 0.7.0 0.7.1 0.8.0 0.9.0 0.10.0 0.11.0 0.12.0 0.13.0 0.14.0 0.14.1 0.15.0'
+previous='0.6.0 0.7.0 0.7.1 0.8.0 0.9.0 0.10.0 0.11.0 0.12.0 0.13.0 0.14.0 0.14.1 0.15.0 0.16.0'
 upgrade() {
     arch=$1 old=$2 registration=$3
     saved=$home/.inkbot-previous-$old
@@ -386,11 +390,12 @@ upgrade() {
         0.14.0) binary=old014; pin=$old014 ;;
         0.14.1) binary=old0141; pin=$old0141 ;;
         0.15.0) binary=old015; pin=$old015 ;;
+        0.16.0) binary=old016; pin=$old016 ;;
     esac
     if [ "$registration" = manual ]; then
         rm "$marker"; echo unofficial > "$app/inkbot"; reject remote probe
     fi
-    if [ "$old" = 0.15.0 ] && [ -n "$prior" ]; then
+    if [ "$old" = 0.16.0 ] && [ -n "$prior" ]; then
         cmp "$prior/inkbot.service" "$app/inkbot.service"
         tail -n +2 "$app/inkbot.qmd" | cmp - "$prior/inkbot.qmd"
         cp "$prior/inkbot-$arch" "$app/inkbot"
@@ -403,7 +408,7 @@ upgrade() {
     fi
     if [ "$registration" = registered ]; then
         reject remote probe
-        printf '0.16.0 %s\n' "$pin" > "$marker"; reject remote probe
+        printf '0.17.0 %s\n' "$pin" > "$marker"; reject remote probe
         printf '%s %s\n' "$old" "$pin" > "$marker"
     fi
     [ "$(remote probe)" = "$arch $old ready stock" ]
@@ -427,12 +432,12 @@ upgrade() {
         [ ! -e "$saved/.inkbot-install" ]
     fi
     [ "$(readlink "$app/mode.env")" = "$app/chatgpt.env" ]
-    [ "$(remote probe)" = "$arch 0.16.0 ready stock" ]
+    [ "$(remote probe)" = "$arch 0.17.0 ready stock" ]
     preferences_unchanged
 }
 for old in $previous; do upgrade arm64 "$old" registered; done
-mv "$home/.inkbot-previous-0.15.0" "$lab/registered-arm64"
-upgrade arm64 0.15.0 manual
+mv "$home/.inkbot-previous-0.16.0" "$lab/registered-arm64"
+upgrade arm64 0.16.0 manual
 [ "$(cat "$backup/inkbot")" = old04 ] && [ "$(cat "$backup05/inkbot")" = old05 ]
 [ "$(cat "$home/.inkbot-previous-0.6.0/inkbot")" = old06 ]
 # Also install on ARMv7 with an existing clean XOVI table and no UI restart.
@@ -442,22 +447,22 @@ mv "$app" "$lab/archived"; rm "$qrr/inkbot.qmd" "$lab/system/inkbot.service"
 echo armv7l > "$lab/arch"; echo 'reMarkable 2.0' > "$lab/model"; : > "$lab/events"
 stage; action install absent ready stock; clean
 registered
-[ "$(remote probe)" = 'armv7 0.16.0 ready stock' ]
+[ "$(remote probe)" = 'armv7 0.17.0 ready stock' ]
 echo 'INKBOT_FLAGS=-chatgpt' > "$app/chatgpt.env"; ln -s "$app/chatgpt.env" "$app/mode.env"
 for old in $previous; do upgrade armv7 "$old" manual; done
-mv "$home/.inkbot-previous-0.15.0" "$lab/manual-armv7"
-upgrade armv7 0.15.0 registered
+mv "$home/.inkbot-previous-0.16.0" "$lab/manual-armv7"
+upgrade armv7 0.16.0 registered
 # Installing must never translate an earlier On choice into Exa consent,
 # or clear an existing named choice when returning from a rollback.
 for state in legacy exa; do
-    mv "$home/.inkbot-previous-0.15.0" "$lab/before-$state"
+    mv "$home/.inkbot-previous-0.16.0" "$lab/before-$state"
     case $state in
         legacy) web_record='{"enabled":true}' ;;
         exa) web_record='{"enabled":true,"engine":"exa"}' ;;
     esac
     printf '%s\n' "$web_record" > "$web/settings.json"
     preference_stats > "$lab/initial-stats"
-    upgrade armv7 0.15.0 registered
+    upgrade armv7 0.16.0 registered
 done
 [ ! -s "$lab/events" ]
 echo 'Standalone tablet probe, consent boundaries, archive checks, recovery, upgrade, health and cleanup passed.'

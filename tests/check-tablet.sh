@@ -22,6 +22,9 @@ access=$home/.config/inkbot-access
 layout=$home/.config/inkbot-layout
 position=$layout/settings.json
 docked='{"dock":"bottom","side":5100,"bottom":3500}'
+launcher=$home/.config/inkbot-launcher
+launcher_file=$launcher/settings.json
+launcher_pref='{"hideWithToolbar":true}'
 setting=$web/settings.json
 preference=$access/settings.json
 choices='{"text":false,"library":true,"images":false}'
@@ -114,7 +117,7 @@ for f in "$app" "$app/ui" "$helper" "$app/inkbot" "$app/inkbot-pdf"; do [ "$(sta
 for f in "$app/ui/Updates.qml" "$app/inkbot.service" "$app/LICENSE" "$app/demo.env" "$app/inkbot.qmd"; do
     [ "$(stat -c %a "$f")" = 600 ]
 done
-printf '0.16.0 %064d\n' 1 > "$marker"
+printf '0.17.0 %064d\n' 1 > "$marker"
 [ "$(stat -c %s "$marker")" = 72 ]
 : > "$work/updating"
 for op in stop uninstall setup resume; do reject "$helper" "$op"; done
@@ -273,8 +276,9 @@ calls claude-status setup claude-status restart claude-status restart chatgpt-lo
 absent "$unit"; absent "$app/mode.env"; absent "$app/chatgpt.env"
 
 # A colliding Vellum package cannot purge manual profiles, permissions or chats.
-mkdir -m700 "$history" "$web" "$access" "$layout"
+mkdir -m700 "$history" "$web" "$access" "$layout" "$launcher"
 printf '%s\n' "$docked" > "$position"
+printf '%s\n' "$launcher_pref" > "$launcher_file"
 printf '{"enabled":false}\n' > "$setting"
 printf '%s\n' "$choices" > "$preference"
 printf 'synthetic thread\n' > "$thread"
@@ -302,10 +306,11 @@ printf '0.13.0 %064d\n' 1 > "$marker"; reject "$helper" uninstall
 printf '0.14.0 %064d\n' 1 > "$marker"; reject "$helper" uninstall
 printf '0.14.1 %064d\n' 1 > "$marker"; reject "$helper" uninstall
 printf '0.15.0 %064d\n' 1 > "$marker"; reject "$helper" uninstall
-printf '0.16.1 %064d\n' 1 > "$marker"; reject "$helper" uninstall
-printf '0.16.0 %064d' 1 > "$marker"; reject "$helper" uninstall
-printf '0.16.0 %063dX\n' 1 > "$marker"; reject "$helper" uninstall
-printf '\n0.16.0 %064d' 1 > "$marker"; reject "$helper" uninstall; rm "$marker"
+printf '0.16.0 %064d\n' 1 > "$marker"; reject "$helper" uninstall
+printf '0.17.1 %064d\n' 1 > "$marker"; reject "$helper" uninstall
+printf '0.17.0 %064d' 1 > "$marker"; reject "$helper" uninstall
+printf '0.17.0 %063dX\n' 1 > "$marker"; reject "$helper" uninstall
+printf '\n0.17.0 %064d' 1 > "$marker"; reject "$helper" uninstall; rm "$marker"
 mv "$work/marker" "$marker"
 "$helper" uninstall > "$work/removed"
 grep -Fq 'Kept saved chats' "$work/removed"
@@ -314,6 +319,7 @@ grep -Fxq 'synthetic thread' "$thread"
 printf '{"enabled":false}\n' | cmp -s - "$setting"
 printf '%s\n' "$choices" | cmp -s - "$preference"
 printf '%s\n' "$docked" | cmp -s - "$position"
+printf '%s\n' "$launcher_pref" | cmp -s - "$launcher_file"
 absent "$marker"
 absent "$app"
 [ -f "$profile/config.json" ]; [ -f "$key" ]; [ -f "$providers/custom.json" ]
@@ -335,6 +341,8 @@ printf '%s\n' "$choices" | cmp -s - "$preference"
 mv "$access" "$work/kept-access"
 printf '%s\n' "$docked" | cmp -s - "$position"
 mv "$layout" "$work/kept-layout"
+printf '%s\n' "$launcher_pref" | cmp -s - "$launcher_file"
+mv "$launcher" "$work/kept-launcher"
 calls setup chatgpt-status restart check-custom restart check-custom restart stop
 absent "$app"; absent "$package/chatgpt.env"; absent "$package/custom.env"
 [ -f "$profile/config.json" ]; [ -f "$providers/custom.json" ]
@@ -379,7 +387,7 @@ calls
 
 # Explicit purge may remove exact private preferences only, not arbitrary
 # JSON, linked files, shared settings or anything alongside them.
-for store in web access layout; do
+for store in web access layout launcher; do
     folder=$home/.config/inkbot-$store
     file=$folder/settings.json
     mv "$work/kept-$store" "$folder"
@@ -451,7 +459,21 @@ for dock in side bottom; do
     done
 done
 printf '{"dock":"side","side":0,"bottom":9999}\n' > "$position"; purge; absent "$position"
-[ -f "$access/keep" ] && [ -f "$web/keep" ] && [ -f "$layout/keep" ]
+# Only exact launcher visibility records with a single LF.
+for other in "$launcher_pref" "$launcher_pref\n\n" "$launcher_pref\r\n" "$launcher_pref\nX" \
+             '{"hideWithToolbar":true}\0\n' \
+             '{"hideWithToolbar":null}\n' \
+             '{"hideWithToolbar":"true"}\n' \
+             '{"hideWithToolbar":1}\n' \
+             '{"hideWithToolbar": true}\n' \
+             '{"hideWithToolbar":true,"extra":1}\n'; do
+    printf '%b' "$other" > "$launcher_file"; purge; printf '%b' "$other" | cmp -s - "$launcher_file"
+done
+for value in true false; do
+    printf '{"hideWithToolbar":%s}\n' "$value" > "$launcher_file"
+    purge; absent "$launcher_file"
+done
+[ -f "$access/keep" ] && [ -f "$web/keep" ] && [ -f "$layout/keep" ] && [ -f "$launcher/keep" ]
 
 # Vellum purge can delegate only to its own checked binary, with no active
 # unit, and must preserve data if the store or helper cannot be verified.
