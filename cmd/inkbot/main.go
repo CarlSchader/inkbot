@@ -93,6 +93,7 @@ func main() {
 
 func (b *bridge) close() {
 	b.reviews.invalidate()
+	b.exports.invalidate()
 	b.history.close()
 	b.drafts.close()
 	b.study.close()

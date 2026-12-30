@@ -68,101 +68,149 @@ func (b *savedBook) local(ctx context.Context) bool {
 	return false
 }
 
-func matchDocumentText(text, query string) string {
-	lower := strings.ToLower(text)
-	pos := strings.Index(lower, query)
-	if pos < 0 {
-		return ""
-	}
-	// Unicode lowercasing may change byte sizes; slice by code points.
-	at := utf8.RuneCountInString(lower[:pos])
-	r := []rune(text)
-	return string(r[max(0, at-96):min(len(r), at+utf8.RuneCountInString(query)+160)])
-}
-
 func (t *documentTools) search(ctx context.Context, dir *os.File, query string) []block {
-	if t.lastQuery != query {
-		t.lastQuery, t.nextPage = query, make(map[string]int)
+	parsed := parseSearchQuery(query)
+	if parsed.empty() {
+		return documentError("Use a nonempty query of at most 128 characters.")
 	}
-	// Keep only the best title matches. A late exact title beats earlier
-	// substring hits and works for scans and handwriting without OCR.
+	queryKey := parsed.normalized + "\x00" + strings.Join(parsed.phrases, "\x00") + "\x00" + parsed.literal
+	if t.lastQuery != queryKey {
+		t.lastQuery, t.nextPage = queryKey, make(map[string]int)
+	}
+
+	scorer := newBM25Scorer(parsed)
+	titleEvals := make(map[string]titleEval)
 	type titleMatch struct {
 		entry libraryEntry
 		unit  string
+		tv    titleEval
 	}
-	var exact, partial []titleMatch
+	var exactTitles, partialTitles []titleMatch
 	docs := 0
 	titles, cancel := context.WithTimeout(ctx, 3*time.Second)
 	t.walkDocuments(titles, dir, func(e libraryEntry) bool {
 		docs++
-		if !strings.Contains(strings.ToLower(e.path), query) {
+		tv := scorer.evalTitle(e)
+		if len(titleEvals) < 1024 {
+			titleEvals[e.id] = tv
+		}
+		if !tv.matched {
 			return true
 		}
-		target := &partial
-		if strings.ToLower(e.name) == query {
-			target = &exact
+		target := &partialTitles
+		if tv.exactTitle {
+			target = &exactTitles
 		}
-		if len(*target) < maxSearchHits {
+		if len(*target) < maxSearchHits*4 {
 			if b, err := openSavedBook(dir, e.id); err == nil {
 				if b.local(titles) {
-					*target = append(*target, titleMatch{e, b.unit()})
+					*target = append(*target, titleMatch{entry: e, unit: b.unit(), tv: tv})
 				}
 				b.close()
 			}
 		}
-		return len(exact) < maxSearchHits
+		return true
 	})
 	cancel()
+
+	// Share the remaining page work across books rather than consuming it all
+	// on the first PDF. A repeated query continues within each book. The
+	// current document starts at the open page and gets priority in a broad
+	// search.
+	remaining, left := maxSearchPages, docs
+	textBudget := librarySearchMaxTextBytes
+	matchedDocPages := make(map[string]bool)
+	t.walkDocuments(ctx, dir, func(e libraryEntry) bool {
+		if remaining <= 0 || textBudget <= 0 || ctx.Err() != nil {
+			return false
+		}
+		quota := max(1, remaining/max(1, left))
+		left--
+		b, err := openSavedBook(dir, e.id)
+		if err != nil {
+			return true
+		}
+		defer b.close()
+		count, first := b.load(ctx), 1
+		if e == t.refs["current"] {
+			quota = max(16, quota)
+			if b.kind != "epub" && t.page >= 1 && t.page <= count {
+				first = t.page
+			}
+		}
+		tv, ok := titleEvals[e.id]
+		if !ok {
+			tv = scorer.evalTitle(e)
+		}
+		start := t.nextPage[e.id]
+		limit := min(count, start+quota)
+		for i := start; i < limit && ctx.Err() == nil; i++ {
+			if remaining <= 0 || textBudget <= 0 {
+				return false
+			}
+			n := (first-1+i)%count + 1
+			t.nextPage[e.id] = i + 1
+			remaining--
+			before := scorer.totalMatches
+			text := b.excerpt(ctx, n, false, nil).text
+			if len(text) > textBudget {
+				end := textBudget
+				for end > 0 && !utf8.RuneStart(text[end]) {
+					end--
+				}
+				text = text[:end]
+			}
+			textBudget -= len(text)
+			scorer.observePage(e, b.unit(), n, text, tv)
+			if scorer.totalMatches > before {
+				matchedDocPages[e.id] = true
+			}
+		}
+		return remaining > 0 && textBudget > 0
+	})
+
+	// Add local title matches for books whose pages did not match (e.g. scans,
+	// handwriting, or exact-title lookup).
+	for _, match := range append(exactTitles, partialTitles...) {
+		if !matchedDocPages[match.entry.id] {
+			scorer.addTitleCandidate(match.entry, match.unit, match.tv)
+		}
+	}
+
+	ranked := scorer.rank()
 	hits := make([]documentHit, 0, maxSearchHits)
-	for _, match := range append(exact, partial...) {
+	for _, c := range ranked {
 		if len(hits) == maxSearchHits {
 			break
 		}
-		e := match.entry
-		hits = append(hits, documentHit{Ref: t.alias(e), Path: pathTail(e.path, maxSourceRunes), Unit: match.unit, Note: "Title or folder match only."})
+		if c.page == 0 {
+			hits = append(hits, documentHit{
+				Ref:  t.alias(c.entry),
+				Path: pathTail(c.entry.path, maxSourceRunes),
+				Unit: c.unit,
+				Note: "Title or folder match only.",
+			})
+			continue
+		}
+		if t.credit(c.entry, c.unit, c.page) {
+			hits = append(hits, documentHit{
+				Ref:  t.alias(c.entry),
+				Path: pathTail(c.entry.path, maxSourceRunes),
+				Unit: c.unit,
+				Page: c.page,
+				Text: c.snippet,
+			})
+		}
 	}
 
-	// Share the remaining work across books rather than consuming it all on
-	// the first PDF. A repeated query continues within each book. The current
-	// document starts at the open page and gets priority in a broad search.
-	remaining, left := maxSearchPages, docs
-	if len(hits) < maxSearchHits {
-		t.walkDocuments(ctx, dir, func(e libraryEntry) bool {
-			quota := max(1, remaining/max(1, left))
-			left--
-			b, err := openSavedBook(dir, e.id)
-			if err != nil {
-				return true
-			}
-			defer b.close()
-			count, first := b.load(ctx), 1
-			if e == t.refs["current"] {
-				quota = max(16, quota)
-				if b.kind != "epub" && t.page >= 1 && t.page <= count {
-					first = t.page
-				}
-			}
-			start := t.nextPage[e.id]
-			limit := min(count, start+quota)
-			for i := start; i < limit && ctx.Err() == nil; i++ {
-				n := (first-1+i)%count + 1
-				t.nextPage[e.id] = i + 1
-				remaining--
-				snippet := matchDocumentText(b.excerpt(ctx, n, false, nil).text, query)
-				if snippet != "" && t.credit(e, b.unit(), n) {
-					hits = append(hits, documentHit{Ref: t.alias(e), Path: pathTail(e.path, maxSourceRunes), Unit: b.unit(), Page: n, Text: snippet})
-				}
-				if len(hits) == maxSearchHits || remaining == 0 {
-					return false
-				}
-			}
-			return true
-		})
-	}
 	scope := "current document"
 	if t.library {
 		scope = "local library"
 	}
-	return documentData(map[string]any{"hits": hits, "titlesChecked": docs, "pagesAttempted": maxSearchPages - remaining,
-		"note": "Limited " + scope + " search; not exhaustive. No OCR. EPUB chapters are not tablet pages."})
+	return documentData(map[string]any{
+		"hits":           hits,
+		"titlesChecked":  docs,
+		"pagesAttempted": maxSearchPages - remaining,
+		"note":           "Ranked BM25 " + scope + " search; not exhaustive. Supports quoted \"exact phrases\". No OCR. EPUB chapters are not tablet pages.",
+	})
 }

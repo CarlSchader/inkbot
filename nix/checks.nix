@@ -23,8 +23,10 @@ let
       ../tests/tst_connections.qml
       (pkgs.lib.fileset.maybeMissing ../tests/tst_custom_profiles.qml)
       (pkgs.lib.fileset.maybeMissing ../tests/tst_drafts.qml)
+      (pkgs.lib.fileset.maybeMissing ../tests/tst_export_pdf.qml)
       ../tests/tst_history.qml
       ../tests/tst_context.qml
+      (pkgs.lib.fileset.maybeMissing ../tests/tst_library_search.qml)
       (pkgs.lib.fileset.maybeMissing ../tests/tst_study.qml)
       ../tests/tst_update.qml
       (pkgs.lib.fileset.fileFilter (file: file.hasExt "qml") ../ui/tests)
@@ -120,7 +122,7 @@ in
         $CC -std=c11 -O2 -Wall -Wextra -Werror \
           -DPDFIUM_LIBRARY='"${pkgs.python3Packages.pypdfium2.PDFIUM_BINARY}"' \
           cmd/inkbot-pdf/main.c -Wl,--no-as-needed -lgcc_s -ldl -lm -o inkbot-pdf
-        INKBOT_TEST_PDF_HELPER="$PWD/inkbot-pdf" go test -v -run '^Test(PDF|DocumentMappedPDF)' ./cmd/inkbot
+        INKBOT_TEST_PDF_HELPER="$PWD/inkbot-pdf" go test -v -run '^Test(PDF|DocumentMappedPDF|ExportPDF)' ./cmd/inkbot
         touch "$out"
       '';
 }

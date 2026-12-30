@@ -1880,4 +1880,764 @@ Item {
             }
         }
     }
+
+    // Preview & save the latest assistant reply as a brand-new standalone PDF.
+    // Never modifies any existing notebook or .rm file; requires explicit Preview + Save confirmation.
+    component ExportPdfPanel: Item {
+        id: pdf
+        objectName: "exportPdfPanel"
+        required property int em
+        property bool wide: false
+        required property bool active
+        required property bool canCancel
+        required property string session
+        required property string sourceDocId
+        required property var makeRequest
+        required property var checkOwner
+        required property var readScope
+        signal staleSession()
+        signal exported(string title, int pages, string folderLabel)
+
+        property bool editing: false
+        visible: editing
+        property string replyText: ""
+        property string questionText: ""
+        property string titleText: ""
+        property bool editingTitle: false
+        property bool includeQuestion: false
+        property string ticket: ""
+        property string previewTitle: ""
+        property int previewPages: 0
+        property int previewBytes: 0
+        property string previewFolder: ""
+        property string previewText: ""
+        property bool previewStale: false
+        property var savedDoc: null
+        property var request: null
+        property string action: ""
+        property string ownerSession: ""
+        property string error: ""
+
+        readonly property bool pending: request !== null
+        readonly property bool hasValidPreview: !!ticket && !previewStale && previewPages > 0 && !savedDoc
+        readonly property bool titleValid: titleText.length <= 120 && !/[\x00-\x1f\x7f]/.test(titleText)
+        readonly property int gap: Math.max(4, Math.round(em * 0.5))
+        readonly property int buttonHeight: Math.round(em * 2.25)
+        readonly property int sideWidth: wide ? Math.min(Math.round(width * 0.44), Math.round(em * 28)) : width
+        readonly property int kbdWidth: wide ? Math.min(Math.round(width * 0.56), Math.round(em * 34)) : width
+
+        function syncLayout() {
+            exportHeader.forceLayout()
+            exportControlsCol.forceLayout()
+            exportFooter.forceLayout()
+        }
+
+        function plain(text, maxLen = 256) {
+            return typeof text === "string" ? text.slice(0, maxLen)
+                .replace(/[\x00-\x09\x0b-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g, " ").trim() : ""
+        }
+
+        function plainMultiline(text, maxLen = 65536) {
+            return typeof text === "string" ? text.slice(0, maxLen)
+                .replace(/[\x00-\x08\x0b-\x0c\x0e-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g, "") : ""
+        }
+
+        function formatBytes(n) {
+            if (!Number.isInteger(n) || n < 0) return ""
+            return n < 1024 ? n + " B" : (n / 1024).toFixed(1) + " KiB"
+        }
+
+        function validTicket(v) {
+            return typeof v === "string" && /^[0-9a-f]{64}$/.test(v)
+        }
+
+        function validUuid(v) {
+            return typeof v === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v)
+        }
+
+        function pressScope() {
+            return [readScope ? readScope() : "", session, sourceDocId, editingTitle, includeQuestion,
+                    hasValidPreview, !!savedDoc, width, height].join(":")
+        }
+
+        function detach() {
+            deadline.stop()
+            const xhr = request
+            request = null
+            action = ""
+            if (xhr && xhr.readyState !== XMLHttpRequest.DONE)
+                xhr.abort()
+        }
+
+        function discardTicket() {
+            expiry.stop()
+            const id = ticket
+            const sid = ownerSession || session
+            ticket = ""
+            if (!validTicket(id) || !sid || !canCancel || session !== sid)
+                return
+            try {
+                const xhr = makeRequest()
+                xhr.open("POST", "http://127.0.0.1:47831/v1/export-pdf")
+                xhr.setRequestHeader("Content-Type", "application/json")
+                xhr.setRequestHeader("X-InkBot-Export", "1")
+                xhr.send(JSON.stringify({session: sid, action: "cancel", ticket: id}))
+            } catch (e) { /* A lost cancel never confirms a write. */ }
+        }
+
+        function invalidatePreview() {
+            if (!ticket)
+                return
+            discardTicket()
+            previewStale = true
+            error = ""
+        }
+
+        function setTitle(next) {
+            const cleaned = typeof next === "string" ? next.replace(/[\r\n]+/g, " ") : ""
+            if (cleaned === titleText)
+                return
+            titleText = cleaned
+            error = ""
+            invalidatePreview()
+        }
+
+        function toggleIncludeQuestion() {
+            if (pending || savedDoc || !questionText)
+                return
+            includeQuestion = !includeQuestion
+            error = ""
+            invalidatePreview()
+        }
+
+        function clearPreview() {
+            expiry.stop()
+            ticket = ""
+            previewTitle = ""
+            previewPages = 0
+            previewBytes = 0
+            previewFolder = ""
+            previewText = ""
+            previewStale = false
+        }
+
+        function hide() {
+            detach()
+            discardTicket()
+            editing = false
+            editingTitle = false
+            savedDoc = null
+            error = ""
+            clearPreview()
+        }
+
+        function reset() {
+            detach()
+            discardTicket()
+            editing = false
+            editingTitle = false
+            replyText = ""
+            questionText = ""
+            titleText = ""
+            includeQuestion = false
+            savedDoc = null
+            error = ""
+            ownerSession = ""
+            clearPreview()
+        }
+
+        function open(reply, question) {
+            if (!active || !session || !checkOwner())
+                return
+            const r = typeof reply === "string" ? reply.trim() : ""
+            if (!r)
+                return
+            detach()
+            discardTicket()
+            replyText = r
+            questionText = typeof question === "string" ? question.trim() : ""
+            titleText = ""
+            editingTitle = false
+            includeQuestion = false
+            savedDoc = null
+            error = ""
+            clearPreview()
+            ownerSession = session
+            editing = true
+        }
+
+        function requestPreview() {
+            if (!active || !session || pending || savedDoc || !replyText || !titleValid || !checkOwner())
+                return
+            editingTitle = false
+            error = ""
+            ticket = ""
+            expiry.stop()
+            previewStale = false
+            const body = {
+                session: session,
+                action: "preview",
+                reply: replyText,
+                includeQuestion: includeQuestion && !!questionText
+            }
+            const trimmed = titleText.trim()
+            if (trimmed)
+                body.title = trimmed
+            if (includeQuestion && questionText)
+                body.question = questionText
+            if (sourceDocId)
+                body.sourceDocId = sourceDocId
+            post("preview", body)
+        }
+
+        function requestConfirm() {
+            if (!active || !session || pending || !hasValidPreview || !titleValid || !checkOwner())
+                return
+            editingTitle = false
+            error = ""
+            const t = ticket
+            ticket = ""
+            expiry.stop()
+            post("confirm", {session: session, action: "confirm", ticket: t})
+        }
+
+        function cancelAndClose() {
+            if (action === "confirm")
+                return
+            if (savedDoc) {
+                hide()
+                return
+            }
+            if (pending)
+                detach()
+            if (validTicket(ticket) && active && session && ownerSession === session && checkOwner()) {
+                const t = ticket
+                ticket = ""
+                expiry.stop()
+                editingTitle = false
+                error = ""
+                post("cancel", {session: session, action: "cancel", ticket: t})
+                return
+            }
+            hide()
+        }
+
+        function hardwareKey(event) {
+            if (event.key === Qt.Key_Escape && !event.isAutoRepeat) {
+                if (editingTitle)
+                    editingTitle = false
+                else
+                    cancelAndClose()
+                return
+            }
+            if (event.modifiers & (Qt.ControlModifier | Qt.MetaModifier))
+                return
+            if (editingTitle && titleKeyboard.item && !pending && !savedDoc) {
+                if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                    editingTitle = false
+                    return
+                }
+                titleKeyboard.item.hardwareKey(event)
+            }
+        }
+
+        function post(op, body) {
+            if (!active || !session || pending || !checkOwner())
+                return
+            ownerSession = session
+            action = op
+            const xhr = makeRequest()
+            request = xhr
+            deadline.interval = op === "cancel" ? 3000 : 12000
+            deadline.restart()
+            xhr.onreadystatechange = function() {
+                if (xhr === request && xhr.readyState === XMLHttpRequest.DONE)
+                    finish(op, xhr.status, xhr.responseText)
+            }
+            try {
+                xhr.open("POST", "http://127.0.0.1:47831/v1/export-pdf")
+                xhr.setRequestHeader("Content-Type", "application/json")
+                xhr.setRequestHeader("X-InkBot-Export", "1")
+                xhr.send(JSON.stringify(body))
+            } catch (e) {
+                finish(op, 0, "")
+            }
+        }
+
+        function finish(op, status, text) {
+            const expectedSession = ownerSession
+            detach()
+            if (op === "cancel") {
+                if (status === 409 && active && expectedSession === session) {
+                    reset()
+                    staleSession()
+                    return
+                }
+                hide()
+                return
+            }
+            if (!active || expectedSession !== session || !checkOwner())
+                return
+            if (status === 409) {
+                reset()
+                staleSession()
+                return
+            }
+            let result = null
+            if (status === 200) {
+                try { result = JSON.parse(text) } catch (e) { /* invalid response */ }
+            }
+            if (op === "preview") {
+                if (status === 200 && result && validTicket(result.ticket)
+                        && typeof result.title === "string" && result.title.trim().length > 0 && result.title.length <= 256
+                        && Number.isInteger(result.pages) && result.pages >= 1 && result.pages <= 32
+                        && Number.isInteger(result.byteSize) && result.byteSize >= 1 && result.byteSize <= 16777216
+                        && typeof result.folderLabel === "string" && result.folderLabel.length <= 256
+                        && typeof result.previewText === "string" && result.previewText.length <= 65536) {
+                    ticket = result.ticket
+                    previewTitle = plain(result.title, 160)
+                    previewPages = result.pages
+                    previewBytes = result.byteSize
+                    previewFolder = plain(result.folderLabel, 120) || "My files"
+                    previewText = plainMultiline(result.previewText, 65536)
+                    previewStale = false
+                    error = ""
+                    previewScroll.contentY = 0
+                    expiry.restart()
+                    return
+                }
+                clearPreview()
+                error = status === 413 ? "Reply is too large to save as PDF (max 32 pages)." :
+                        status === 423 ? "Finish or cancel the active update before saving." :
+                        status === 403 ? "PDF export is unavailable for this bridge." :
+                        status === 400 ? "Check the title and reply, then try Preview again." :
+                        "Could not build PDF preview. Check the local bridge."
+                return
+            }
+            if (op === "confirm") {
+                if (status === 200 && result && validUuid(result.docId)
+                        && typeof result.title === "string" && result.title.trim().length > 0 && result.title.length <= 256
+                        && Number.isInteger(result.pages) && result.pages >= 1 && result.pages <= 32
+                        && Number.isInteger(result.byteSize) && result.byteSize >= 1 && result.byteSize <= 16777216
+                        && typeof result.folderLabel === "string" && result.folderLabel.length <= 256) {
+                    const cleanTitle = plain(result.title, 160)
+                    const cleanFolder = plain(result.folderLabel, 120) || "My files"
+                    clearPreview()
+                    savedDoc = {
+                        docId: result.docId,
+                        title: cleanTitle,
+                        pages: result.pages,
+                        byteSize: result.byteSize,
+                        folderLabel: cleanFolder
+                    }
+                    error = ""
+                    exported(cleanTitle, result.pages, cleanFolder)
+                    return
+                }
+                clearPreview()
+                error = status === 410 ? "Preview expired or destination changed. Tap Preview again." :
+                        status === 423 ? "Finish or cancel the active update before saving." :
+                        status === 403 ? "PDF export is unavailable for this bridge." :
+                        "Could not save the new PDF. Check free space and tap Preview again."
+            }
+        }
+
+        onActiveChanged: if (!active) reset()
+        onSessionChanged: if (ownerSession && session !== ownerSession) reset()
+        Component.onDestruction: { detach(); discardTicket() }
+        Timer {
+            id: deadline
+            interval: 12000
+            onTriggered: if (pdf.pending) pdf.finish(pdf.action, 0, "")
+        }
+        Timer {
+            id: expiry
+            objectName: "exportExpiry"
+            interval: 115000
+            onTriggered: {
+                if (pdf.ticket) {
+                    pdf.discardTicket()
+                    pdf.previewStale = true
+                    pdf.error = "Preview expired. Tap Preview again."
+                }
+            }
+        }
+
+        Row {
+            id: exportHeader
+            width: parent.width
+            spacing: pdf.gap
+            Text {
+                objectName: "exportTitle"
+                width: parent.width - exportCancelBtn.width - pdf.gap
+                height: pdf.buttonHeight
+                verticalAlignment: Text.AlignVCenter
+                text: pdf.savedDoc ? "Saved as PDF" : pdf.editingTitle ? "Edit PDF title" : "Save reply as PDF"
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                font.pixelSize: Math.round(pdf.em * 1.22)
+                font.weight: Font.DemiBold
+            }
+            KeyButton {
+                id: exportCancelBtn
+                objectName: "exportCancel"
+                width: Math.round(pdf.em * 5.2)
+                height: pdf.buttonHeight
+                text: pdf.savedDoc ? "Done" : "Cancel"
+                enabled: pdf.action !== "confirm"
+                pressScope: () => pdf.pressScope()
+                onClicked: pdf.cancelAndClose()
+            }
+        }
+
+        // Title editor mode: full-width or right-side TextKeyboard loaded strictly on demand.
+        Item {
+            visible: pdf.editingTitle && !pdf.savedDoc
+            anchors.top: exportHeader.bottom
+            anchors.topMargin: pdf.gap
+            anchors.bottom: parent.bottom
+            width: parent.width
+
+            Column {
+                id: titleEditorTools
+                width: pdf.wide ? parent.width - pdf.kbdWidth - pdf.gap : parent.width
+                spacing: pdf.gap
+                Text {
+                    width: parent.width
+                    text: !pdf.titleValid ? "Title must be a single line up to 120 characters." :
+                          "Leave blank to derive a title automatically. (" + pdf.titleText.length + "/120)"
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    font.pixelSize: Math.round(pdf.em * 0.88)
+                    font.weight: pdf.titleValid ? Font.Normal : Font.DemiBold
+                    color: pdf.titleValid ? "#333333" : "black"
+                }
+                Row {
+                    width: parent.width
+                    spacing: pdf.gap
+                    KeyButton {
+                        objectName: "exportClearTitle"
+                        width: Math.floor((parent.width - pdf.gap) / 2)
+                        height: pdf.buttonHeight
+                        text: "Clear"
+                        enabled: !!pdf.titleText && !pdf.pending
+                        pressScope: () => pdf.pressScope()
+                        onClicked: {
+                            pdf.setTitle("")
+                            if (titleKeyboard.item) titleKeyboard.item.reset()
+                        }
+                    }
+                    KeyButton {
+                        objectName: "exportTitleDone"
+                        width: parent.width - Math.floor((parent.width - pdf.gap) / 2) - pdf.gap
+                        height: pdf.buttonHeight
+                        selected: true
+                        text: "Done"
+                        enabled: pdf.titleValid
+                        pressScope: () => pdf.pressScope()
+                        onClicked: pdf.editingTitle = false
+                    }
+                }
+            }
+
+            Loader {
+                id: titleKeyboard
+                objectName: "exportTitleKeyboard"
+                active: pdf.editing && pdf.editingTitle && !pdf.savedDoc
+                width: pdf.kbdWidth
+                height: item ? Math.min(item.implicitHeight, pdf.wide ? parent.height : Math.max(0, parent.height - titleEditorTools.height - pdf.gap)) : 0
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                onLoaded: {
+                    item.text = pdf.titleText
+                    item.hardwareKey({key: Qt.Key_End})
+                }
+                sourceComponent: TextKeyboard {
+                    em: pdf.em
+                    placeholder: "PDF title (optional)…"
+                    pressScope: () => pdf.pressScope()
+                    onTextChanged: {
+                        if (text.includes("\n")) {
+                            const stripped = text.replace(/[\r\n]+/g, "")
+                            text = stripped
+                            pdf.setTitle(stripped)
+                            pdf.editingTitle = false
+                            return
+                        }
+                        pdf.setTitle(text)
+                    }
+                }
+            }
+        }
+
+        // Saved confirmation view.
+        Item {
+            objectName: "exportSuccessBox"
+            visible: !!pdf.savedDoc
+            anchors.top: exportHeader.bottom
+            anchors.topMargin: pdf.gap
+            anchors.bottom: parent.bottom
+            width: parent.width
+
+            Rectangle {
+                anchors.top: parent.top
+                anchors.bottom: exportDoneBtn.top
+                anchors.bottomMargin: pdf.gap
+                width: parent.width
+                color: "white"
+                border.width: Math.max(2, Math.round(pdf.em * 0.1))
+                border.color: "black"
+                radius: Math.round(pdf.em * 0.3)
+
+                Flickable {
+                    anchors.fill: parent
+                    anchors.margins: Math.round(pdf.em * 0.8)
+                    contentWidth: width
+                    contentHeight: successCol.height
+                    clip: true
+                    boundsBehavior: Flickable.StopAtBounds
+                    flickableDirection: Flickable.VerticalFlick
+                    Column {
+                        id: successCol
+                        width: parent.width
+                        spacing: pdf.gap
+                        Text {
+                            width: parent.width
+                            text: "New PDF saved"
+                            textFormat: Text.PlainText
+                            font.pixelSize: Math.round(pdf.em * 1.15)
+                            font.weight: Font.DemiBold
+                        }
+                        Text {
+                            objectName: "exportSuccessDetail"
+                            width: parent.width
+                            text: pdf.savedDoc ? (pdf.savedDoc.title + "\n"
+                                  + pdf.savedDoc.pages + (pdf.savedDoc.pages === 1 ? " page" : " pages")
+                                  + " · " + pdf.formatBytes(pdf.savedDoc.byteSize)
+                                  + " · " + pdf.savedDoc.folderLabel) : ""
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
+                            font.pixelSize: pdf.em
+                        }
+                        Text {
+                            width: parent.width
+                            text: "Your current notebook was not modified. Open the new PDF from your reMarkable library."
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
+                            font.pixelSize: Math.round(pdf.em * 0.88)
+                            color: "#333333"
+                        }
+                    }
+                }
+            }
+            KeyButton {
+                id: exportDoneBtn
+                objectName: "exportDone"
+                anchors.bottom: parent.bottom
+                width: parent.width
+                height: pdf.buttonHeight
+                selected: true
+                text: "Done"
+                pressScope: () => pdf.pressScope()
+                onClicked: pdf.hide()
+            }
+        }
+
+        // Main preview & save workflow (splits side-by-side on wide bottom docks).
+        Item {
+            visible: !pdf.editingTitle && !pdf.savedDoc
+            anchors.top: exportHeader.bottom
+            anchors.topMargin: pdf.gap
+            anchors.bottom: parent.bottom
+            width: parent.width
+
+            Column {
+                id: exportControlsCol
+                width: pdf.sideWidth
+                spacing: pdf.gap
+                Text {
+                    objectName: "exportDisclosure"
+                    width: parent.width
+                    text: "Saves a new PDF document; never modifies your current notebook."
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    font.pixelSize: Math.round(pdf.em * 0.86)
+                    color: "#333333"
+                }
+                Row {
+                    width: parent.width
+                    spacing: pdf.gap
+                    KeyButton {
+                        objectName: "exportTitleDisplay"
+                        width: parent.width - editTitleBtn.width - pdf.gap
+                        height: pdf.buttonHeight
+                        customLabel: true
+                        enabled: !pdf.pending
+                        pressScope: () => pdf.pressScope()
+                        onClicked: pdf.editingTitle = true
+                        Text {
+                            anchors.fill: parent
+                            anchors.leftMargin: Math.round(pdf.em * 0.45)
+                            anchors.rightMargin: Math.round(pdf.em * 0.45)
+                            verticalAlignment: Text.AlignVCenter
+                            text: pdf.titleText.trim() ? pdf.plain(pdf.titleText, 120) :
+                                  pdf.previewTitle ? pdf.previewTitle + " (auto)" : "Title: Auto from reply"
+                            textFormat: Text.PlainText
+                            elide: Text.ElideRight
+                            font.pixelSize: Math.round(pdf.em * 0.94)
+                            color: parent.pressed ? "white" : (pdf.titleText.trim() ? "black" : "#444444")
+                        }
+                    }
+                    KeyButton {
+                        id: editTitleBtn
+                        objectName: "exportEditTitle"
+                        width: Math.round(pdf.em * 5.6)
+                        height: pdf.buttonHeight
+                        text: "Edit title"
+                        enabled: !pdf.pending
+                        pressScope: () => pdf.pressScope()
+                        onClicked: pdf.editingTitle = true
+                    }
+                }
+                KeyButton {
+                    objectName: "exportIncludeQuestion"
+                    width: parent.width
+                    height: pdf.buttonHeight
+                    selected: pdf.includeQuestion
+                    enabled: !pdf.pending && !!pdf.questionText
+                    text: !pdf.questionText ? "Include question: Off (none)" :
+                          pdf.includeQuestion ? "Include question: On" : "Include question: Off"
+                    pressScope: () => pdf.pressScope()
+                    onClicked: pdf.toggleIncludeQuestion()
+                }
+                Text {
+                    objectName: "exportStatus"
+                    visible: !!text
+                    width: parent.width
+                    text: pdf.pending ? (pdf.action === "preview" ? "Building PDF preview…" :
+                                         pdf.action === "confirm" ? "Saving new PDF…" : "Canceling…") :
+                          pdf.error ? pdf.error :
+                          !pdf.titleValid ? "Title must be a single line up to 120 characters." :
+                          pdf.previewStale ? "Settings changed. Tap Preview again before saving." : ""
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    font.pixelSize: Math.round(pdf.em * 0.88)
+                    font.weight: Font.DemiBold
+                }
+            }
+
+            Rectangle {
+                id: previewBox
+                objectName: "exportPreviewBox"
+                x: pdf.wide ? pdf.sideWidth + pdf.gap : 0
+                y: pdf.wide ? 0 : exportControlsCol.height + pdf.gap
+                width: pdf.wide ? parent.width - pdf.sideWidth - pdf.gap : parent.width
+                height: Math.max(0, (pdf.wide ? parent.height : exportFooter.y - pdf.gap) - y)
+                color: "white"
+                border.width: Math.max(1, Math.round(pdf.em * 0.08))
+                border.color: pdf.hasValidPreview ? "black" : "#888888"
+                radius: Math.round(pdf.em * 0.28)
+
+                Text {
+                    id: previewMeta
+                    objectName: "exportPreviewMeta"
+                    anchors.top: parent.top
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.margins: Math.round(pdf.em * 0.55)
+                    visible: pdf.previewPages > 0
+                    text: pdf.previewPages > 0 ?
+                          (pdf.previewTitle + " · " + pdf.previewPages + (pdf.previewPages === 1 ? " page" : " pages")
+                           + " · " + pdf.formatBytes(pdf.previewBytes) + " · " + pdf.previewFolder
+                           + (pdf.previewStale ? " (out of date)" : "")) : ""
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    font.pixelSize: Math.round(pdf.em * 0.86)
+                    font.weight: Font.DemiBold
+                }
+                Rectangle {
+                    id: previewRule
+                    visible: previewMeta.visible
+                    anchors.top: previewMeta.bottom
+                    anchors.topMargin: Math.round(pdf.em * 0.35)
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    height: 1
+                    color: "#aaaaaa"
+                }
+                Flickable {
+                    id: previewScroll
+                    objectName: "exportPreviewScroll"
+                    visible: pdf.previewPages > 0
+                    anchors.top: previewRule.bottom
+                    anchors.bottom: parent.bottom
+                    anchors.left: parent.left
+                    anchors.right: parent.right
+                    anchors.margins: Math.round(pdf.em * 0.55)
+                    contentWidth: width
+                    contentHeight: previewBody.height
+                    clip: true
+                    boundsBehavior: Flickable.StopAtBounds
+                    flickableDirection: Flickable.VerticalFlick
+                    Text {
+                        id: previewBody
+                        objectName: "exportPreviewText"
+                        width: previewScroll.width
+                        text: pdf.previewText
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        font.pixelSize: Math.round(pdf.em * 0.9)
+                    }
+                }
+                Rectangle {
+                    anchors.right: parent.right
+                    anchors.rightMargin: Math.max(2, Math.round(pdf.em * 0.14))
+                    width: Math.max(2, Math.round(pdf.em * 0.14))
+                    height: Math.max(pdf.em, previewScroll.visibleArea.heightRatio * previewScroll.height)
+                    y: previewScroll.y + previewScroll.visibleArea.yPosition * previewScroll.height
+                    visible: previewScroll.visible && previewScroll.contentHeight > previewScroll.height
+                    color: "#444444"
+                }
+                Text {
+                    objectName: "exportPreviewHint"
+                    visible: pdf.previewPages === 0
+                    anchors.centerIn: parent
+                    width: parent.width - 2 * pdf.gap
+                    horizontalAlignment: Text.AlignHCenter
+                    text: "Tap Preview to check page count, size, folder, and text before saving. Nothing is written until you tap Save new PDF."
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    font.pixelSize: Math.round(pdf.em * 0.9)
+                    color: "#444444"
+                }
+            }
+
+            Row {
+                id: exportFooter
+                width: pdf.wide ? pdf.sideWidth : parent.width
+                anchors.bottom: parent.bottom
+                spacing: pdf.gap
+                KeyButton {
+                    objectName: "exportPreview"
+                    width: Math.floor((parent.width - pdf.gap) / 2)
+                    height: pdf.buttonHeight
+                    selected: !pdf.hasValidPreview
+                    text: "Preview"
+                    enabled: pdf.active && !pdf.pending && !pdf.savedDoc && pdf.titleValid && !!pdf.replyText
+                    pressScope: () => pdf.pressScope()
+                    onClicked: pdf.requestPreview()
+                }
+                KeyButton {
+                    objectName: "exportConfirm"
+                    width: parent.width - Math.floor((parent.width - pdf.gap) / 2) - pdf.gap
+                    height: pdf.buttonHeight
+                    selected: pdf.hasValidPreview
+                    text: "Save new PDF"
+                    enabled: pdf.active && !pdf.pending && pdf.hasValidPreview && pdf.titleValid
+                    pressScope: () => pdf.pressScope()
+                    onClicked: pdf.requestConfirm()
+                }
+            }
+        }
+    }
 }

@@ -35,6 +35,7 @@ type bridge struct {
 	handles     chatHandles
 	views       *viewServer
 	reviews     contextTickets
+	exports     exportTickets
 	updates     *updateManager
 	history     *historyStore
 	drafts      *draftStore
@@ -110,6 +111,20 @@ func (b *bridge) libraryRoot() string {
 		return ""
 	}
 	return filepath.Join(home, defaultLibraryRoot)
+}
+
+// Local document store root for strictly offline, local-only features
+// (standalone PDF export and local library search). Never grants AI tools.
+func (b *bridge) documentStoreRoot() string {
+	home, err := os.UserHomeDir()
+	if err != nil || !filepath.IsAbs(home) {
+		return ""
+	}
+	root := filepath.Join(home, defaultLibraryRoot)
+	if !documentLibraryAvailable(root) {
+		return ""
+	}
+	return root
 }
 
 type chatRequest struct {
@@ -291,6 +306,14 @@ func (b *bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				health["study"] = true
 			}
 		}
+		if b.documentStoreRoot() != "" {
+			if v := r.Header.Values("X-InkBot-Export"); len(v) == 1 && v[0] == "1" {
+				health["exportPdf"] = true
+			}
+			if v := r.Header.Values("X-InkBot-LibrarySearch"); len(v) == 1 && v[0] == "1" {
+				health["librarySearch"] = true
+			}
+		}
 		writeJSON(w, http.StatusOK, health)
 	case "/v1/view/reserve", "/v1/view/claim", "/v1/view/discard":
 		b.views.serve(w, r)
@@ -302,6 +325,10 @@ func (b *bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		b.serveContext(w, r)
 	case "/v1/document-access":
 		b.serveDocumentAccess(w, r)
+	case "/v1/export-pdf":
+		b.serveExportPDF(w, r)
+	case "/v1/library-search":
+		b.serveLibrarySearch(w, r)
 	case "/v1/web":
 		b.serveWeb(w, r)
 	case "/v1/history":

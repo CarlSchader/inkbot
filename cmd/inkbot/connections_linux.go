@@ -249,6 +249,7 @@ func (c *connectionSwitch) confirm(ctx context.Context, session, ticket string) 
 			closeNext()
 			if !runningConnectionMatches(old) {
 				old.reviews.invalidate()
+				old.exports.invalidate()
 				c.quarantined = true
 				return "", connectionUncertain
 			}
@@ -259,6 +260,7 @@ func (c *connectionSwitch) confirm(ctx context.Context, session, ticket string) 
 			closeNext()
 			if writeCustomActive(prevCustom) != nil || !runningConnectionMatches(old) || !os.SameFile(approval.mode, c.install.mode("custom")) {
 				old.reviews.invalidate()
+				old.exports.invalidate()
 				c.quarantined = true
 				return "", connectionUncertain
 			}
@@ -282,6 +284,7 @@ func (c *connectionSwitch) confirm(ctx context.Context, session, ticket string) 
 			}
 			if result == selectorUncertain || !os.SameFile(approval.mode, c.install.mode(old.provider())) || !runningConnectionMatches(old) {
 				old.reviews.invalidate()
+				old.exports.invalidate()
 				c.quarantined = true
 				return "", connectionUncertain
 			}
@@ -292,6 +295,7 @@ func (c *connectionSwitch) confirm(ctx context.Context, session, ticket string) 
 			closeNext()
 			if result == selectorUncertain || !os.SameFile(approval.mode, c.install.mode(old.provider())) || !runningConnectionMatches(old) {
 				old.reviews.invalidate()
+				old.exports.invalidate()
 				c.quarantined = true
 				return "", connectionUncertain
 			}
