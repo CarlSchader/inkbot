@@ -39,6 +39,7 @@ Item {
     property string provider: ""
     property string openRouterModel: ""
     property bool showModel: false
+    property bool connectionsSupported: false
     property string sheet: ""
     onSheetChanged: {
         ++draftRevision
@@ -87,7 +88,7 @@ Item {
                                  || history.pending || web.pending || access.saving
     readonly property bool reviewingView: opened && preparing && !!pageContext.viewPreview
     readonly property bool composing: !reviewingView && !reviewSheet.active && !access.editing && !access.choosing && !updates.editing
-                                      && !history.editing && !web.editing && !showModel && !sheet
+                                      && !history.editing && !web.editing && !showModel && !sheet && !providerPanel.visible
     // Reserve at most two drafts. If a failed turn is already parked, the
     // next submission can still be stopped without overwriting either draft.
     // New/Continue can replace the editor on acknowledgement. Do not let a
@@ -377,17 +378,35 @@ Item {
             showHistory(true)
             return
         }
-        // Reconnecting a stale conversation never deletes another account's
-        // history. The fresh bridge must first authenticate its own scope.
+        resetBridge("", "")
+    }
+
+    function openConnections() {
+        if (!connectionsSupported || !composing || !actionsAvailable || penDown || pageContext.selecting || !verifyDocument())
+            return
+        if (history.unsaved || updates.ready || updates.preparing || updates.pending || layoutSaving) {
+            errorText = history.unsaved ? "Resolve the unsaved reply in Chats before switching." : "Finish saving or cancel the update first."
+            return
+        }
+        confirmClear = false
+        forceActiveFocus()
+        if (activeFocus) providerPanel.open()
+    }
+
+    // Reconnecting never deletes another account's history. A switch ack
+    // pins the expected session before health can restore its own scope.
+    function resetBridge(nextProvider, nextSession) {
         updates.reset()
         history.reset()
         web.identify(null)
         historySupported = historyThreads = false
         streamingAvailable = false
         documentActions = false
-        provider = ""
+        contextSupported = false
+        connectionsSupported = false
+        provider = nextProvider
         openRouterModel = ""
-        session = ""
+        session = nextSession
         documentsAvailable = false
         bridgeState = "offline"
         clearConversation()
@@ -438,6 +457,7 @@ Item {
         if (reload && key === conversationKey)
             return
         conversationKey = key
+        providerPanel.dismiss()
         showModel = false
         // Do this synchronously even when the tab is hidden. Neither a late
         // model answer nor a previous visit's local write may reach this view.
@@ -610,6 +630,7 @@ Item {
             xhr.setRequestHeader("X-InkBot-Context", "1")
             xhr.setRequestHeader("X-InkBot-Access", "1")
             xhr.setRequestHeader("X-InkBot-Layout", "1")
+            xhr.setRequestHeader("X-InkBot-Connections", "1")
             xhr.setRequestHeader("X-InkBot-Web", "2")
             if (preparing)
                 xhr.setRequestHeader("X-InkBot-Cancel", "1")
@@ -648,6 +669,8 @@ Item {
             // clearing preparing. Remember which check failed before teardown.
             const reviewedSubmit = preparing && submission && submission.review
             bridgeState = "offline"
+            connectionsSupported = false
+            contextSupported = false
             placement.disconnect()
             openRouterModel = ""
             documentsAvailable = false
@@ -682,6 +705,7 @@ Item {
         const duringSubmit = preparing
         const hadDocuments = documentsAvailable
         provider = info.provider
+        connectionsSupported = info.connections === true
         openRouterModel = runningModel(info)
         session = info.session
         bridgeState = "ready"
@@ -744,6 +768,8 @@ Item {
         web.identify(null)
         historySupported = historyThreads = false
         bridgeState = "changed"
+        connectionsSupported = false
+        contextSupported = false
         placement.disconnect()
         openRouterModel = ""
         documentsAvailable = false
@@ -812,6 +838,8 @@ Item {
             if (disconnected && !changed) {
                 updates.reset()
                 bridgeState = "offline"
+                connectionsSupported = false
+                contextSupported = false
                 placement.disconnect()
                 openRouterModel = ""
                 documentsAvailable = false
@@ -1356,12 +1384,27 @@ Item {
         ++draftRevision
         if (!busy && !changed) errorText = actionNote = ""
     }
+    // Losing focus to the exposed notebook cancels sensitive entry and
+    // invalidates a held approval even if focus returns before release.
+    onActiveFocusChanged: if (!activeFocus && providerPanel.visible) providerPanel.invalidate()
+    readonly property string resumeTyping: "Tap Type to resume hardware typing after setup."
+    Keys.onShortcutOverride: function(event) {
+        if (providerPanel.visible || providerPanel.guardKeyboard) event.accepted = true
+    }
     Keys.onPressed: function(event) {
         if (!opened)
             return
         event.accepted = true
         if (penDown)
             return
+        if (providerPanel.visible) {
+            providerPanel.hardwareKey(event)
+            return
+        }
+        if (providerPanel.guardKeyboard && event.key !== Qt.Key_Escape) {
+            if (composing && !inkSheet.visible) actionNote = resumeTyping
+            return
+        }
         if (inkSheet.visible) {
             if (event.key === Qt.Key_Escape && !event.isAutoRepeat)
                 inkSheet.back()
@@ -1773,6 +1816,31 @@ Item {
         }
         SheetLayout { target: updates; bindEm: true }
 
+        Updates.ProviderPanel {
+            id: providerPanel
+            x: 20; y: 20; width: 400; height: 400
+            em: 20
+            active: chat.opened && chat.connectionsSupported && chat.bridgeState === "ready" && !chat.staleDocument
+                    && !inkSheet.visible && !reviewSheet.active && !chat.sheet && !chat.showModel
+            provider: chat.provider
+            session: chat.session
+            currentModel: chat.openRouterModel
+            // A stale append, or a later turn after a failed save, can leave
+            // local-only replies even when no single retryable pair remains.
+            unsaved: !!chat.draft.length || chat.hasInk || !!chat.otherDraft || chat.reviewDraft || chat.reviewOnly || chat.attachView || chat.needsSelection
+                     || (chat.messages.length > 0 && (!chat.ownsHistory() || !history.remember || history.localOnly || !!history.error))
+            checkOwner: () => chat.activeFocus && chat.verifyDocument() && chat.actionsAvailable && !chat.penDown
+            readScope: () => chat.inputScope()
+            makeRequest: () => chat.createRequest()
+            onSwitched: function(name, id) { chat.resetBridge(name, id) }
+            onUncertain: {
+                chat.reviewDraft = true
+                chat.errorText = "Could not confirm the switch. Check the active connection before sending."
+                if (chat.opened && !chat.staleDocument) chat.checkHealth()
+            }
+        }
+        SheetLayout { target: providerPanel; bindEm: true }
+
         DocumentAccess {
             id: access
             x: 20; y: 20; width: 400; height: 400
@@ -1836,6 +1904,7 @@ Item {
             id: modelSheet
             visible: chat.showModel
             x: 20; y: 20; width: 400; height: 400
+            function syncLayout() { modelColumn.forceLayout() }
             Text {
                 height: chat.buttonHeight
                 verticalAlignment: Text.AlignVCenter
@@ -1853,6 +1922,7 @@ Item {
                 onClicked: chat.showModel = false
             }
             Column {
+                id: modelColumn
                 width: parent.width
                 y: chat.buttonHeight + chat.gap * 3
                 spacing: chat.gap
@@ -1871,6 +1941,18 @@ Item {
                     textFormat: Text.PlainText
                     wrapMode: Text.WrapAnywhere
                     font.pixelSize: Math.round(chat.em * 1.1)
+                }
+                InkAction {
+                    objectName: "connectionsButton"
+                    visible: chat.connectionsSupported
+                    available: chat.actionsAvailable && !pageContext.selecting
+                    width: Math.min(parent.width, chat.em * 13)
+                    height: chat.buttonHeight
+                    text: "Connections"
+                    onActivated: {
+                        chat.showModel = false
+                        chat.openConnections()
+                    }
                 }
             }
         }
@@ -2527,7 +2609,12 @@ Item {
                 objectName: "typeMode"
                 text: chat.hasText && chat.mode !== "type" ? "Type +" : "Type"
                 current: chat.mode === "type"
-                onActivated: { chat.mode = "type"; chat.forceActiveFocus() }
+                onActivated: {
+                    providerPanel.guardKeyboard = false
+                    if (chat.actionNote === chat.resumeTyping) chat.actionNote = ""
+                    chat.mode = "type"
+                    chat.forceActiveFocus()
+                }
             }
             ModeAction {
                 objectName: "inkMode"

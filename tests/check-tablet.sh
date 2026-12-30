@@ -30,6 +30,11 @@ mkdir -p "$bundle" "$work/system" "$home/xovi/exthome/qt-resource-rebuilder" "$p
 cp LICENSE tablet/inkbot.qmd tablet/inkbot.service "$bundle/"
 ln -s "$PWD/ui" "$bundle/ui"
 grep -Fxq 'Environment=HOME=/home/root' "$bundle/inkbot.service"
+# Tablet xochitl omits Qt's Accessible type; guard uses behind typeof Accessible.
+if grep -rnE '^[[:space:]]*Accessible\.[A-Za-z0-9_.]+[[:space:]]*:' ui/*.qml; then
+    echo 'unguarded static Accessible property in ui/*.qml' >&2
+    exit 1
+fi
 
 # Redirect tablet paths before execution; never require root, a service manager
 # or the real bridge. Keep the actual mode bits when simulating root ownership.
