@@ -2286,8 +2286,9 @@ Item {
         }
     }
 
-    // 100% local offline ranked BM25 / phrase library search. Never contacts an AI
-    // provider or external network; inserting an excerpt populates the draft only.
+    // Local offline ranked BM25 / phrase library search, with opt-in local semantic
+    // hybrid search using only a user-chosen saved Custom server. Never contacts
+    // cloud AI providers; inserting an excerpt populates the draft only.
     component LibrarySearchPanel: Item {
         id: search
         objectName: "librarySearchPanel"
@@ -2295,11 +2296,15 @@ Item {
         property bool wide: false
         required property bool active
         required property string session
+        property bool semanticSupported: false
+        property bool initialSemanticEnabled: false
+        property int initialSemanticIndexedDocs: 0
         required property var makeRequest
         required property var checkOwner
         required property var readScope
         signal staleSession()
         signal insertExcerpt(string excerpt, var result)
+        signal semanticStateChanged(bool enabled, int indexedDocs)
 
         property bool editing: false
         visible: editing
@@ -2310,12 +2315,55 @@ Item {
         property bool truncated: false
         property var results: []
         property int selectedIndex: -1
+        property string searchMode: ""
+        property string fallbackNotice: ""
         property var request: null
         property string ownerSession: ""
         property string error: ""
         property bool searched: false
 
-        readonly property bool pending: request !== null
+        // Opt-in local semantic search state (explicit Custom server only).
+        property bool semanticView: false
+        property bool editingSemanticModel: false
+        property bool semanticLoaded: false
+        property bool semanticEnabled: false
+        property string semanticCustomSlug: ""
+        property string semanticModel: ""
+        property int semanticIndexedDocs: 0
+        property int semanticIndexedChunks: 0
+        property double semanticLastIndexedAt: 0
+        property bool semanticBuilding: false
+        property string semanticLastError: ""
+        property var semanticCustomProfiles: []
+        property bool draftSemanticEnabled: false
+        property string draftSemanticSlug: ""
+        property string draftSemanticModel: ""
+        property var semanticRequest: null
+        property string semanticAction: ""
+        property string semanticOwnerSession: ""
+        property string semanticError: ""
+        property string semanticNotice: ""
+
+        readonly property bool semanticPending: semanticRequest !== null
+        readonly property bool pending: request !== null || semanticRequest !== null
+        readonly property bool effectiveSemanticEnabled: semanticLoaded ? semanticEnabled : initialSemanticEnabled
+        readonly property int effectiveSemanticDocs: semanticLoaded ? semanticIndexedDocs : initialSemanticIndexedDocs
+        readonly property bool hasCustomProfiles: semanticCustomProfiles.length > 0
+        readonly property bool selectedProfileExists: semanticCustomProfiles.some(p => p.slug === draftSemanticSlug)
+        readonly property string trimmedDraftModel: draftSemanticModel.trim()
+        readonly property bool semanticDraftDirty: semanticLoaded && (
+            draftSemanticEnabled !== semanticEnabled
+            || draftSemanticSlug !== semanticCustomSlug
+            || trimmedDraftModel !== semanticModel)
+        readonly property bool canSaveSemantic: active && semanticSupported && semanticLoaded && !pending
+            && (!draftSemanticEnabled || (hasCustomProfiles && selectedProfileExists && validSemanticModel(trimmedDraftModel)))
+        readonly property bool semanticConfiguredSaved: semanticLoaded && semanticEnabled
+            && semanticCustomProfiles.some(p => p.slug === semanticCustomSlug)
+            && validSemanticModel(semanticModel)
+        readonly property bool canBuildIndex: active && semanticSupported && semanticConfiguredSaved
+            && !semanticDraftDirty && !pending && !semanticBuilding
+        readonly property bool canClearIndex: active && semanticSupported && semanticLoaded && !pending && !semanticBuilding
+            && (semanticIndexedDocs > 0 || semanticIndexedChunks > 0 || semanticLastIndexedAt > 0 || !!semanticLastError)
         readonly property var selectedResult: selectedIndex >= 0 && selectedIndex < results.length ? results[selectedIndex] : null
         readonly property string trimmedQuery: queryText.trim()
         readonly property bool queryValid: trimmedQuery.length > 0 && trimmedQuery.length <= 128 && !/[\x00-\x1f\x7f]/.test(trimmedQuery)
@@ -2327,6 +2375,9 @@ Item {
             searchHeader.forceLayout()
             searchBarCol.forceLayout()
             detailFooter.forceLayout()
+            semanticLeftCol.forceLayout()
+            semanticRightCol.forceLayout()
+            semanticModelTools.forceLayout()
         }
 
         function plain(text, maxLen = 256) {
@@ -2336,6 +2387,36 @@ Item {
 
         function validUuid(v) {
             return typeof v === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v)
+        }
+
+        function validSemanticSlug(v) {
+            return typeof v === "string" && (v === "" || /^[a-z0-9][a-z0-9_-]{0,31}$/.test(v))
+        }
+
+        function validSemanticModel(value) {
+            return typeof value === "string" && /^[A-Za-z0-9_@./:+~-]{1,256}$/.test(value)
+                && !value.split("/").some(part => !part || /^([.:]|sk[-_]|gh[pousr]_|github_pat_|https?:|file:|data:)/i.test(part))
+        }
+
+        function validSemanticProfile(p) {
+            return !!p && typeof p === "object" && !Array.isArray(p)
+                && validSemanticSlug(p.slug)
+                && typeof p.label === "string" && p.label.length > 0 && p.label.length <= 128
+                && typeof p.model === "string" && p.model.length <= 256
+        }
+
+        function validSemanticStatus(r) {
+            return !!r && typeof r === "object" && !Array.isArray(r)
+                && typeof r.enabled === "boolean"
+                && validSemanticSlug(r.customSlug)
+                && typeof r.model === "string" && r.model.length <= 256
+                && Number.isInteger(r.indexedDocs) && r.indexedDocs >= 0 && r.indexedDocs <= 1000000
+                && Number.isInteger(r.indexedChunks) && r.indexedChunks >= 0 && r.indexedChunks <= 10000000
+                && Number.isSafeInteger(r.lastIndexedAt) && r.lastIndexedAt >= 0 && r.lastIndexedAt <= 8640000000000000
+                && typeof r.building === "boolean"
+                && typeof r.lastError === "string" && r.lastError.length <= 512
+                && Array.isArray(r.customProfiles) && r.customProfiles.length <= 32
+                && r.customProfiles.every(validSemanticProfile)
         }
 
         function validResult(row) {
@@ -2369,7 +2450,8 @@ Item {
 
         function pressScope() {
             return [readScope ? readScope() : "", session, showKeyboard, selectedIndex,
-                    searchedQuery, results.length, width, height].join(":")
+                    semanticView, editingSemanticModel, semanticLoaded, semanticEnabled, semanticIndexedDocs,
+                    draftSemanticEnabled, draftSemanticSlug, searchedQuery, results.length, width, height].join(":")
         }
 
         function detach() {
@@ -2380,16 +2462,57 @@ Item {
                 xhr.abort()
         }
 
+        function detachSemantic() {
+            semanticDeadline.stop()
+            const xhr = semanticRequest
+            semanticRequest = null
+            semanticAction = ""
+            if (xhr && xhr.readyState !== XMLHttpRequest.DONE)
+                xhr.abort()
+        }
+
+        function detachAll() {
+            detach()
+            detachSemantic()
+        }
+
+        function resetSemantic() {
+            detachSemantic()
+            semanticView = false
+            editingSemanticModel = false
+            semanticLoaded = false
+            semanticEnabled = false
+            semanticCustomSlug = ""
+            semanticModel = ""
+            semanticIndexedDocs = 0
+            semanticIndexedChunks = 0
+            semanticLastIndexedAt = 0
+            semanticBuilding = false
+            semanticLastError = ""
+            semanticCustomProfiles = []
+            draftSemanticEnabled = false
+            draftSemanticSlug = ""
+            draftSemanticModel = ""
+            semanticOwnerSession = ""
+            semanticError = ""
+            semanticNotice = ""
+        }
+
         function hide() {
-            if (pending)
-                detach()
+            detachAll()
             editing = false
             selectedIndex = -1
+            semanticView = false
+            editingSemanticModel = false
+            semanticLoaded = false
             error = ""
+            semanticError = ""
+            semanticNotice = ""
         }
 
         function reset() {
-            detach()
+            detachAll()
+            resetSemantic()
             editing = false
             queryText = ""
             showKeyboard = true
@@ -2398,6 +2521,8 @@ Item {
             truncated = false
             results = []
             selectedIndex = -1
+            searchMode = ""
+            fallbackNotice = ""
             error = ""
             searched = false
             ownerSession = ""
@@ -2408,11 +2533,43 @@ Item {
                 return
             editing = true
             error = ""
+            semanticView = false
+            editingSemanticModel = false
+            semanticError = ""
+            semanticNotice = ""
             selectedIndex = -1
             showKeyboard = !searched || results.length === 0
         }
 
+        function openSemanticSettings() {
+            if (!active || !session || !semanticSupported || pending || !checkOwner())
+                return
+            semanticView = true
+            editingSemanticModel = false
+            semanticError = ""
+            semanticNotice = ""
+            semanticScroll.contentY = 0
+            postSemantic("status", {})
+        }
+
         function back() {
+            if (semanticView) {
+                if (semanticPending) {
+                    const wasRebuild = semanticAction === "rebuild"
+                    detachSemantic()
+                    semanticError = ""
+                    semanticNotice = wasRebuild ? "Indexing canceled in panel." : ""
+                    return
+                }
+                if (editingSemanticModel) {
+                    editingSemanticModel = false
+                    return
+                }
+                semanticView = false
+                semanticError = ""
+                semanticNotice = ""
+                return
+            }
             if (pending) {
                 detach()
                 error = ""
@@ -2429,11 +2586,123 @@ Item {
             hide()
         }
 
+        function applySemanticStatus(r, syncDraft) {
+            semanticLoaded = true
+            semanticEnabled = r.enabled
+            semanticCustomSlug = r.customSlug
+            semanticModel = plain(r.model, 256)
+            semanticIndexedDocs = r.indexedDocs
+            semanticIndexedChunks = r.indexedChunks
+            semanticLastIndexedAt = r.lastIndexedAt
+            semanticBuilding = r.building
+            semanticLastError = plain(r.lastError, 240)
+            semanticCustomProfiles = r.customProfiles
+            if (syncDraft) {
+                draftSemanticEnabled = r.enabled
+                if (r.customProfiles.some(p => p.slug === r.customSlug))
+                    draftSemanticSlug = r.customSlug
+                else if (r.customProfiles.length > 0)
+                    draftSemanticSlug = r.customProfiles[0].slug
+                else
+                    draftSemanticSlug = ""
+                draftSemanticModel = semanticModel
+            }
+            semanticStateChanged(semanticEnabled, semanticIndexedDocs)
+        }
+
+        function postSemantic(op, extra) {
+            if (!active || !session || !semanticSupported || pending || !checkOwner())
+                return
+            const body = Object.assign({session: session, action: op}, extra || {})
+            semanticOwnerSession = session
+            semanticAction = op
+            semanticError = ""
+            if (op !== "status")
+                semanticNotice = ""
+            const xhr = makeRequest()
+            semanticRequest = xhr
+            semanticDeadline.interval = op === "rebuild" ? 120000 : 10000
+            semanticDeadline.restart()
+            xhr.onreadystatechange = function() {
+                if (xhr === semanticRequest && xhr.readyState === XMLHttpRequest.DONE)
+                    finishSemantic(op, xhr.status, xhr.responseText)
+            }
+            try {
+                xhr.open("POST", "http://127.0.0.1:47831/v1/semantic")
+                xhr.setRequestHeader("Content-Type", "application/json")
+                xhr.setRequestHeader("X-InkBot-Semantic", "1")
+                xhr.send(JSON.stringify(body))
+            } catch (e) {
+                finishSemantic(op, 0, "")
+            }
+        }
+
+        function finishSemantic(op, status, text) {
+            const expectedSession = semanticOwnerSession
+            detachSemantic()
+            if (!active || !semanticSupported || expectedSession !== session || !checkOwner())
+                return
+            if (status === 409) {
+                reset()
+                staleSession()
+                return
+            }
+            let result = null
+            if (text) {
+                try { result = JSON.parse(text) } catch (e) { /* invalid response */ }
+            }
+            if (status === 200 && validSemanticStatus(result)) {
+                applySemanticStatus(result, op === "status" || op === "configure")
+                semanticError = ""
+                if (op === "configure") {
+                    semanticNotice = result.enabled
+                        ? "Settings saved. Tap Build index to index your notebooks."
+                        : "Semantic search turned off."
+                } else if (op === "rebuild") {
+                    fallbackNotice = ""
+                    semanticNotice = "Index built: " + result.indexedDocs + (result.indexedDocs === 1 ? " doc" : " docs")
+                        + ", " + result.indexedChunks + (result.indexedChunks === 1 ? " chunk" : " chunks") + "."
+                } else if (op === "clear") {
+                    semanticNotice = "Local semantic index cleared."
+                }
+                return
+            }
+            const serverErr = result && typeof result.error === "string" ? plain(result.error, 200) : ""
+            semanticError = status === 400 ? (serverErr || "Choose a saved Custom server and valid embedding model first.") :
+                            status === 403 ? "Semantic search is unavailable for this bridge." :
+                            status === 423 ? (serverErr || "Semantic indexing is busy or an update is active.") :
+                            status === 503 ? (serverErr || "Local embedding server unreachable. Offline keyword search still works.") :
+                            "Could not reach the local bridge for semantic search."
+        }
+
+        function saveSemantic() {
+            if (!canSaveSemantic || !checkOwner())
+                return
+            postSemantic("configure", {
+                enabled: !!draftSemanticEnabled,
+                customSlug: typeof draftSemanticSlug === "string" ? draftSemanticSlug : "",
+                model: trimmedDraftModel
+            })
+        }
+
+        function rebuildSemantic() {
+            if (!canBuildIndex || !checkOwner())
+                return
+            postSemantic("rebuild", {})
+        }
+
+        function clearSemantic() {
+            if (!canClearIndex || !checkOwner())
+                return
+            postSemantic("clear", {})
+        }
+
         function runSearch() {
             if (!active || !session || pending || !queryValid || !checkOwner())
                 return
             const q = trimmedQuery
             error = ""
+            fallbackNotice = ""
             selectedIndex = -1
             showKeyboard = false
             ownerSession = session
@@ -2468,7 +2737,10 @@ Item {
             if (status === 200) {
                 try { result = JSON.parse(text) } catch (e) { /* invalid response */ }
             }
-            if (status === 200 && result
+            const validMode = result && (result.mode === undefined || result.mode === "hybrid" || result.mode === "keyword")
+            const validNotice = result && (result.fallbackNotice === undefined
+                || (typeof result.fallbackNotice === "string" && result.fallbackNotice.length <= 256))
+            if (status === 200 && result && validMode && validNotice
                     && typeof result.query === "string" && result.query.length <= 256
                     && Number.isInteger(result.totalMatches) && result.totalMatches >= 0
                     && typeof result.truncated === "boolean"
@@ -2478,6 +2750,8 @@ Item {
                 totalMatches = result.totalMatches
                 truncated = result.truncated
                 results = result.results
+                searchMode = result.mode === "hybrid" ? "hybrid" : (result.mode === "keyword" ? "keyword" : "")
+                fallbackNotice = result.fallbackNotice ? plain(result.fallbackNotice, 200) : ""
                 searched = true
                 selectedIndex = -1
                 error = ""
@@ -2508,6 +2782,26 @@ Item {
             }
             if (event.modifiers & (Qt.ControlModifier | Qt.MetaModifier))
                 return
+            if (semanticView) {
+                if (!editingSemanticModel || pending)
+                    return
+                if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                    editingSemanticModel = false
+                    return
+                }
+                if (semanticModelKeyboard.item) {
+                    semanticModelKeyboard.item.hardwareKey(event)
+                    return
+                }
+                if (event.key === Qt.Key_Backspace) {
+                    draftSemanticModel = draftSemanticModel.slice(0, -1)
+                } else if (event.text && event.text.charCodeAt(0) >= 32 && event.text.charCodeAt(0) !== 127) {
+                    const nextModel = draftSemanticModel + event.text
+                    if (nextModel.length <= 256)
+                        draftSemanticModel = nextModel
+                }
+                return
+            }
             if (selectedIndex >= 0 || pending)
                 return
             if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
@@ -2528,12 +2822,18 @@ Item {
         }
 
         onActiveChanged: if (!active) reset()
-        onSessionChanged: if (ownerSession && session !== ownerSession) reset()
-        Component.onDestruction: detach()
+        onSemanticSupportedChanged: if (!semanticSupported) resetSemantic()
+        onSessionChanged: if ((ownerSession && session !== ownerSession) || (semanticOwnerSession && session !== semanticOwnerSession)) reset()
+        Component.onDestruction: detachAll()
         Timer {
             id: deadline
             interval: 10000
-            onTriggered: if (search.pending) search.finish(search.trimmedQuery, 0, "")
+            onTriggered: if (search.request !== null) search.finish(search.trimmedQuery, 0, "")
+        }
+        Timer {
+            id: semanticDeadline
+            interval: 10000
+            onTriggered: if (search.semanticPending) search.finishSemantic(search.semanticAction, 0, "")
         }
 
         Row {
@@ -2543,18 +2843,38 @@ Item {
             Text {
                 objectName: "librarySearchTitle"
                 width: parent.width - searchBackBtn.width - search.gap
+                    - (semanticHeaderBtn.visible ? semanticHeaderBtn.width + search.gap : 0)
                 height: search.buttonHeight
                 verticalAlignment: Text.AlignVCenter
-                text: search.selectedResult ? "Search result" : "Search library"
+                text: search.semanticView ? (search.editingSemanticModel ? "Embedding model" : "Semantic search") :
+                      search.selectedResult ? "Search result" : "Search library"
                 textFormat: Text.PlainText
                 elide: Text.ElideRight
-                font.pixelSize: Math.round(search.em * 1.22)
+                font.pixelSize: Math.round(search.em * 1.15)
+                fontSizeMode: Text.Fit
+                minimumPixelSize: Math.max(10, Math.round(search.em * 0.92))
                 font.weight: Font.DemiBold
+            }
+            KeyButton {
+                id: semanticHeaderBtn
+                objectName: "librarySemanticButton"
+                visible: search.semanticSupported && !search.semanticView && search.selectedIndex < 0
+                width: Math.min(Math.round(parent.width * 0.40),
+                    Math.round(search.em * (search.effectiveSemanticEnabled ? 9.1 : 7.3)))
+                height: search.buttonHeight
+                pixelSize: Math.round(search.em * 0.82)
+                shaded: search.effectiveSemanticEnabled
+                text: search.effectiveSemanticEnabled
+                    ? ("Semantic: On · " + search.effectiveSemanticDocs + (search.effectiveSemanticDocs === 1 ? " doc" : " docs"))
+                    : "Semantic: Off"
+                enabled: search.active && !search.pending
+                pressScope: () => search.pressScope()
+                onClicked: search.openSemanticSettings()
             }
             KeyButton {
                 id: searchBackBtn
                 objectName: "librarySearchBack"
-                width: Math.round(search.em * 4.8)
+                width: Math.round(search.em * 4.2)
                 height: search.buttonHeight
                 text: search.pending ? "Cancel" : "Back"
                 pressScope: () => search.pressScope()
@@ -2564,7 +2884,7 @@ Item {
 
         // Keyboard entry view (splits side-by-side on wide bottom docks).
         Item {
-            visible: search.selectedIndex < 0 && search.showKeyboard
+            visible: !search.semanticView && search.selectedIndex < 0 && search.showKeyboard
             anchors.top: searchHeader.bottom
             anchors.topMargin: search.gap
             anchors.bottom: parent.bottom
@@ -2577,7 +2897,9 @@ Item {
                 Text {
                     objectName: "librarySearchDisclosure"
                     width: parent.width
-                    text: "Local search — nothing sent to AI. Use \"quotes\" for exact phrases."
+                    text: search.effectiveSemanticEnabled
+                        ? "Local search — nothing sent to AI. Hybrid mode uses your chosen local server."
+                        : "Local search — nothing sent to AI. Use \"quotes\" for exact phrases."
                     textFormat: Text.PlainText
                     wrapMode: Text.Wrap
                     font.pixelSize: Math.round(search.em * 0.86)
@@ -2636,7 +2958,7 @@ Item {
             Loader {
                 id: queryKeyboard
                 objectName: "librarySearchKeyboard"
-                active: search.editing && search.showKeyboard && search.selectedIndex < 0
+                active: search.editing && !search.semanticView && search.showKeyboard && search.selectedIndex < 0
                 width: search.kbdWidth
                 height: item ? Math.min(item.implicitHeight, search.wide ? parent.height : Math.max(0, parent.height - queryEntryTools.height - search.gap)) : 0
                 anchors.right: parent.right
@@ -2668,7 +2990,7 @@ Item {
 
         // Ranked results list view.
         Item {
-            visible: search.selectedIndex < 0 && !search.showKeyboard
+            visible: !search.semanticView && search.selectedIndex < 0 && !search.showKeyboard
             anchors.top: searchHeader.bottom
             anchors.topMargin: search.gap
             anchors.bottom: parent.bottom
@@ -2678,14 +3000,50 @@ Item {
                 id: searchBarCol
                 width: parent.width
                 spacing: search.gap
-                Text {
-                    objectName: "librarySearchResultsDisclosure"
+                Item {
                     width: parent.width
-                    text: "Local search — nothing sent to AI."
-                    textFormat: Text.PlainText
-                    elide: Text.ElideRight
-                    font.pixelSize: Math.round(search.em * 0.84)
-                    color: "#333333"
+                    height: Math.max(resultsDisclosure.implicitHeight, modeBadgePill.visible ? modeBadgePill.height : 0)
+                    Text {
+                        id: resultsDisclosure
+                        objectName: "librarySearchResultsDisclosure"
+                        anchors.left: parent.left
+                        anchors.right: modeBadgePill.visible ? modeBadgePill.left : parent.right
+                        anchors.rightMargin: modeBadgePill.visible ? search.gap : 0
+                        anchors.verticalCenter: parent.verticalCenter
+                        text: search.searchMode === "hybrid"
+                            ? "Local server — no cloud AI."
+                            : "Local search — nothing sent to AI."
+                        textFormat: Text.PlainText
+                        elide: Text.ElideRight
+                        font.pixelSize: Math.round(search.em * 0.84)
+                        color: "#333333"
+                    }
+                    Rectangle {
+                        id: modeBadgePill
+                        visible: search.searched && !search.pending && !search.error
+                            && (search.searchMode !== "" || search.semanticSupported)
+                        anchors.right: parent.right
+                        anchors.verticalCenter: parent.verticalCenter
+                        height: Math.round(search.em * 1.45)
+                        width: Math.min(Math.round(parent.width * 0.56), Math.round(modeBadgeText.implicitWidth + search.em * 0.9))
+                        radius: Math.round(search.em * 0.25)
+                        color: search.searchMode === "hybrid" ? "#eeeeee" : "white"
+                        border.width: 1
+                        border.color: search.searchMode === "hybrid" ? "black" : "#666666"
+                        Text {
+                            id: modeBadgeText
+                            objectName: "librarySearchModeBadge"
+                            anchors.centerIn: parent
+                            width: parent.width - Math.round(search.em * 0.5)
+                            horizontalAlignment: Text.AlignHCenter
+                            text: search.searchMode === "hybrid" ? "Hybrid · local server" : "Keyword · offline"
+                            textFormat: Text.PlainText
+                            elide: Text.ElideRight
+                            font.pixelSize: Math.round(search.em * 0.78)
+                            font.weight: search.searchMode === "hybrid" ? Font.DemiBold : Font.Normal
+                            color: "black"
+                        }
+                    }
                 }
                 Row {
                     width: parent.width
@@ -2731,6 +3089,17 @@ Item {
                         pressScope: () => search.pressScope()
                         onClicked: search.runSearch()
                     }
+                }
+                Text {
+                    objectName: "librarySearchFallbackNotice"
+                    visible: !!search.fallbackNotice && !search.pending && !search.error
+                    width: parent.width
+                    text: search.fallbackNotice
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    font.pixelSize: Math.round(search.em * 0.84)
+                    font.weight: Font.DemiBold
+                    color: "black"
                 }
                 Text {
                     objectName: "librarySearchStatus"
@@ -2845,7 +3214,7 @@ Item {
         // Result detail inspection & explicit insert into draft view.
         Item {
             objectName: "librarySearchDetail"
-            visible: search.selectedIndex >= 0 && !!search.selectedResult
+            visible: !search.semanticView && search.selectedIndex >= 0 && !!search.selectedResult
             anchors.top: searchHeader.bottom
             anchors.topMargin: search.gap
             anchors.bottom: parent.bottom
@@ -2944,6 +3313,365 @@ Item {
                     enabled: !!search.selectedResult && !search.pending
                     pressScope: () => search.pressScope()
                     onClicked: search.insertSelected()
+                }
+            }
+        }
+
+        // Inline opt-in local semantic search settings sub-view.
+        Item {
+            objectName: "semanticSettingsView"
+            visible: search.semanticView && !search.editingSemanticModel
+            anchors.top: searchHeader.bottom
+            anchors.topMargin: search.gap
+            anchors.bottom: parent.bottom
+            width: parent.width
+
+            Flickable {
+                id: semanticScroll
+                objectName: "semanticSettingsScroll"
+                anchors.top: parent.top
+                anchors.bottom: semanticFooter.top
+                anchors.bottomMargin: search.gap
+                width: parent.width
+                contentWidth: width
+                contentHeight: semanticFormBody.height
+                boundsBehavior: Flickable.StopAtBounds
+                flickableDirection: Flickable.VerticalFlick
+                clip: true
+
+                Item {
+                    id: semanticFormBody
+                    width: semanticScroll.width
+                    height: search.wide
+                        ? Math.max(semanticLeftCol.height, semanticRightCol.height)
+                        : semanticLeftCol.height + search.gap + semanticRightCol.height
+
+                    Column {
+                        id: semanticLeftCol
+                        x: 0
+                        y: 0
+                        width: search.wide ? Math.floor((parent.width - search.gap) * 0.48) : parent.width
+                        spacing: search.gap
+
+                        Text {
+                            objectName: "semanticPrivacyDisclosure"
+                            width: parent.width
+                            text: "Local server only — sends saved text only to your chosen custom server."
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
+                            font.pixelSize: Math.round(search.em * 0.88)
+                            font.weight: Font.DemiBold
+                            color: "black"
+                        }
+
+                        Text {
+                            objectName: "semanticIndexStatus"
+                            width: parent.width
+                            text: search.semanticPending && search.semanticAction === "rebuild"
+                                ? "Building index against your chosen local server…"
+                                : search.semanticPending && search.semanticAction === "status"
+                                ? "Checking semantic search status…"
+                                : search.semanticPending && search.semanticAction === "configure"
+                                ? "Saving semantic search settings…"
+                                : search.semanticPending && search.semanticAction === "clear"
+                                ? "Clearing local semantic index…"
+                                : !search.semanticLoaded
+                                ? "Semantic search status unavailable."
+                                : ("Index: " + search.semanticIndexedDocs + (search.semanticIndexedDocs === 1 ? " doc" : " docs")
+                                   + " · " + search.semanticIndexedChunks + (search.semanticIndexedChunks === 1 ? " chunk" : " chunks")
+                                   + (search.semanticLastIndexedAt > 0
+                                      ? " · Updated " + Qt.formatDateTime(new Date(search.semanticLastIndexedAt), "yyyy-MM-dd HH:mm")
+                                      : " · Not built yet"))
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
+                            font.pixelSize: Math.round(search.em * 0.85)
+                            color: "#333333"
+                        }
+
+                        Text {
+                            objectName: "semanticStatusMessage"
+                            visible: !!text
+                            width: parent.width
+                            text: search.semanticError
+                                || search.semanticNotice
+                                || (search.semanticLastError ? "Last index error: " + search.semanticLastError : "")
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
+                            font.pixelSize: Math.round(search.em * 0.86)
+                            font.weight: Font.DemiBold
+                            color: "black"
+                        }
+
+                        KeyButton {
+                            objectName: "semanticToggle"
+                            width: parent.width
+                            height: search.buttonHeight
+                            text: search.draftSemanticEnabled ? "Semantic search: On" : "Semantic search: Off"
+                            selected: search.draftSemanticEnabled
+                            enabled: search.semanticLoaded && !search.pending && (search.draftSemanticEnabled || search.hasCustomProfiles)
+                            pressScope: () => search.pressScope()
+                            onClicked: {
+                                search.draftSemanticEnabled = !search.draftSemanticEnabled
+                                search.semanticError = ""
+                                search.semanticNotice = ""
+                            }
+                        }
+
+                        Text {
+                            objectName: "semanticValidationHint"
+                            visible: !!text
+                            width: parent.width
+                            text: !search.semanticLoaded || search.pending ? "" :
+                                  search.draftSemanticEnabled && !search.hasCustomProfiles ? "Save a Custom server in Connections first." :
+                                  search.draftSemanticEnabled && !search.selectedProfileExists ? "Select a saved Custom server above." :
+                                  search.draftSemanticEnabled && !search.trimmedDraftModel ? "Enter an embedding model (e.g. nomic-embed-text) to enable semantic search." :
+                                  search.draftSemanticEnabled && !search.validSemanticModel(search.trimmedDraftModel) ? "Use a valid embedding model ID (letters, digits, . _ - : /)." :
+                                  search.semanticDraftDirty ? "Tap Save settings to apply changes before building the index." : ""
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
+                            font.pixelSize: Math.round(search.em * 0.84)
+                            color: "#333333"
+                        }
+                    }
+
+                    Column {
+                        id: semanticRightCol
+                        x: search.wide ? semanticLeftCol.width + search.gap : 0
+                        y: search.wide ? 0 : semanticLeftCol.height + search.gap
+                        width: search.wide ? parent.width - semanticLeftCol.width - search.gap : parent.width
+                        spacing: search.gap
+
+                        Text {
+                            width: parent.width
+                            text: "LOCAL CUSTOM SERVER"
+                            textFormat: Text.PlainText
+                            font.pixelSize: Math.round(search.em * 0.78)
+                            font.weight: Font.DemiBold
+                            font.letterSpacing: search.em * 0.05
+                            color: "#333333"
+                        }
+
+                        Text {
+                            objectName: "semanticNoCustomProfile"
+                            visible: search.semanticLoaded && !search.hasCustomProfiles
+                            width: parent.width
+                            text: "Save a Custom server in Connections first. Only saved Custom servers can be used — cloud AI providers are never contacted."
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
+                            font.pixelSize: Math.round(search.em * 0.86)
+                            font.weight: Font.DemiBold
+                            color: "black"
+                        }
+
+                        Column {
+                            visible: search.hasCustomProfiles
+                            width: parent.width
+                            spacing: Math.max(3, Math.round(search.gap * 0.6))
+                            Repeater {
+                                model: search.semanticCustomProfiles
+                                KeyButton {
+                                    required property var modelData
+                                    required property int index
+                                    objectName: "semanticProfile_" + index
+                                    width: parent.width
+                                    height: search.buttonHeight
+                                    selected: search.draftSemanticSlug === modelData.slug
+                                    enabled: search.semanticLoaded && !search.pending
+                                    text: search.plain(modelData.label, 96)
+                                        || (modelData.slug ? "Custom · " + modelData.slug : "Custom server")
+                                    pressScope: () => search.pressScope()
+                                    onClicked: {
+                                        search.draftSemanticSlug = modelData.slug
+                                        search.semanticError = ""
+                                        search.semanticNotice = ""
+                                    }
+                                }
+                            }
+                        }
+
+                        Text {
+                            width: parent.width
+                            text: "EMBEDDING MODEL"
+                            textFormat: Text.PlainText
+                            font.pixelSize: Math.round(search.em * 0.78)
+                            font.weight: Font.DemiBold
+                            font.letterSpacing: search.em * 0.05
+                            color: "#333333"
+                        }
+
+                        KeyButton {
+                            objectName: "semanticModelField"
+                            width: parent.width
+                            height: search.buttonHeight
+                            customLabel: true
+                            enabled: search.semanticLoaded && !search.pending
+                            pressScope: () => search.pressScope()
+                            onClicked: search.editingSemanticModel = true
+                            Text {
+                                anchors.left: parent.left
+                                anchors.leftMargin: Math.round(search.em * 0.45)
+                                anchors.right: modelEditHint.left
+                                anchors.rightMargin: search.gap
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: search.trimmedDraftModel ? search.plain(search.trimmedDraftModel, 256) : "e.g. nomic-embed-text"
+                                textFormat: Text.PlainText
+                                elide: Text.ElideRight
+                                font.pixelSize: Math.round(search.em * 0.92)
+                                color: parent.pressed ? "white" : (search.trimmedDraftModel ? "black" : "#444444")
+                            }
+                            Text {
+                                id: modelEditHint
+                                anchors.right: parent.right
+                                anchors.rightMargin: Math.round(search.em * 0.45)
+                                anchors.verticalCenter: parent.verticalCenter
+                                text: "Edit"
+                                textFormat: Text.PlainText
+                                font.pixelSize: Math.round(search.em * 0.84)
+                                font.weight: Font.DemiBold
+                                color: parent.pressed ? "white" : "#333333"
+                            }
+                        }
+                    }
+                }
+            }
+
+            Item {
+                id: semanticFooter
+                objectName: "semanticFooter"
+                anchors.bottom: parent.bottom
+                width: parent.width
+                height: search.wide ? search.buttonHeight : 2 * search.buttonHeight + search.gap
+                readonly property int wideSaveW: Math.floor((width - 2 * search.gap) * 0.38)
+                readonly property int wideBuildW: Math.floor((width - 2 * search.gap) * 0.34)
+                readonly property int wideClearW: width - wideSaveW - wideBuildW - 2 * search.gap
+                readonly property int narrowBuildW: Math.floor((width - search.gap) * 0.54)
+                readonly property int narrowClearW: width - narrowBuildW - search.gap
+
+                KeyButton {
+                    objectName: "semanticSave"
+                    x: 0
+                    y: 0
+                    width: search.wide ? semanticFooter.wideSaveW : parent.width
+                    height: search.buttonHeight
+                    selected: search.semanticDraftDirty || !search.semanticConfiguredSaved
+                    text: search.semanticPending && search.semanticAction === "configure" ? "Saving…" : "Save settings"
+                    enabled: search.canSaveSemantic
+                    pressScope: () => search.pressScope()
+                    onClicked: search.saveSemantic()
+                }
+                KeyButton {
+                    objectName: "semanticBuild"
+                    x: search.wide ? semanticFooter.wideSaveW + search.gap : 0
+                    y: search.wide ? 0 : search.buttonHeight + search.gap
+                    width: search.wide ? semanticFooter.wideBuildW : semanticFooter.narrowBuildW
+                    height: search.buttonHeight
+                    selected: !search.semanticDraftDirty && search.canBuildIndex
+                    text: search.semanticPending && search.semanticAction === "rebuild" ? "Indexing…" : "Build index"
+                    enabled: search.canBuildIndex
+                    pressScope: () => search.pressScope()
+                    onClicked: search.rebuildSemantic()
+                }
+                KeyButton {
+                    objectName: "semanticClear"
+                    x: search.wide ? semanticFooter.wideSaveW + semanticFooter.wideBuildW + 2 * search.gap : semanticFooter.narrowBuildW + search.gap
+                    y: search.wide ? 0 : search.buttonHeight + search.gap
+                    width: search.wide ? semanticFooter.wideClearW : semanticFooter.narrowClearW
+                    height: search.buttonHeight
+                    text: search.semanticPending && search.semanticAction === "clear" ? "Clearing…" : "Clear index"
+                    enabled: search.canClearIndex
+                    pressScope: () => search.pressScope()
+                    onClicked: search.clearSemantic()
+                }
+            }
+        }
+
+        // Inline on-screen keyboard editor for the embedding model field.
+        Item {
+            objectName: "semanticModelEditorView"
+            visible: search.semanticView && search.editingSemanticModel
+            anchors.top: searchHeader.bottom
+            anchors.topMargin: search.gap
+            anchors.bottom: parent.bottom
+            width: parent.width
+
+            Column {
+                id: semanticModelTools
+                width: search.wide ? parent.width - search.kbdWidth - search.gap : parent.width
+                spacing: search.gap
+                Text {
+                    objectName: "semanticModelPrompt"
+                    width: parent.width
+                    text: "Enter the embedding model name for your chosen custom server (e.g. nomic-embed-text)."
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    font.pixelSize: Math.round(search.em * 0.86)
+                    color: "#333333"
+                }
+                Text {
+                    visible: !!search.trimmedDraftModel && !search.validSemanticModel(search.trimmedDraftModel)
+                    width: parent.width
+                    text: "Use letters, digits, or . _ - : / (up to 256 characters)."
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    font.pixelSize: Math.round(search.em * 0.86)
+                    font.weight: Font.DemiBold
+                }
+                Row {
+                    width: parent.width
+                    spacing: search.gap
+                    KeyButton {
+                        objectName: "semanticModelClear"
+                        width: Math.floor((parent.width - search.gap) * 0.42)
+                        height: search.buttonHeight
+                        text: "Clear"
+                        enabled: !!search.draftSemanticModel && !search.pending
+                        pressScope: () => search.pressScope()
+                        onClicked: {
+                            search.draftSemanticModel = ""
+                            if (semanticModelKeyboard.item) semanticModelKeyboard.item.reset()
+                        }
+                    }
+                    KeyButton {
+                        objectName: "semanticModelDone"
+                        width: parent.width - Math.floor((parent.width - search.gap) * 0.42) - search.gap
+                        height: search.buttonHeight
+                        selected: true
+                        text: "Done"
+                        enabled: !search.pending
+                        pressScope: () => search.pressScope()
+                        onClicked: search.editingSemanticModel = false
+                    }
+                }
+            }
+
+            Loader {
+                id: semanticModelKeyboard
+                objectName: "semanticModelKeyboard"
+                active: search.editing && search.semanticView && search.editingSemanticModel
+                width: search.kbdWidth
+                height: item ? Math.min(item.implicitHeight, search.wide ? parent.height : Math.max(0, parent.height - semanticModelTools.height - search.gap)) : 0
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                onLoaded: {
+                    item.text = search.draftSemanticModel
+                    item.hardwareKey({key: Qt.Key_End})
+                }
+                sourceComponent: TextKeyboard {
+                    em: search.em
+                    placeholder: "e.g. nomic-embed-text"
+                    pressScope: () => search.pressScope()
+                    onTextChanged: {
+                        if (text.includes("\n")) {
+                            const stripped = text.replace(/[\r\n]+/g, "")
+                            text = stripped
+                            search.draftSemanticModel = stripped
+                            search.editingSemanticModel = false
+                            return
+                        }
+                        search.draftSemanticModel = text
+                        if (search.semanticError)
+                            search.semanticError = ""
+                    }
                 }
             }
         }
