@@ -165,7 +165,7 @@ for f in "$app" "$app/ui" "$helper" "$app/inkbot" "$app/inkbot-pdf"; do [ "$(sta
 for f in "$app/ui/Updates.qml" "$app/inkbot.service" "$app/LICENSE" "$app/demo.env" "$app/inkbot.qmd"; do
     [ "$(stat -c %a "$f")" = 600 ]
 done
-printf '0.18.0 %064d\n' 1 > "$marker"
+printf '0.19.0 %064d\n' 1 > "$marker"
 [ "$(stat -c %s "$marker")" = 72 ]
 : > "$work/updating"
 for op in stop uninstall setup resume; do reject "$helper" "$op"; done
@@ -356,10 +356,11 @@ printf '0.14.1 %064d\n' 1 > "$marker"; reject "$helper" uninstall
 printf '0.15.0 %064d\n' 1 > "$marker"; reject "$helper" uninstall
 printf '0.16.0 %064d\n' 1 > "$marker"; reject "$helper" uninstall
 printf '0.17.0 %064d\n' 1 > "$marker"; reject "$helper" uninstall
-printf '0.18.1 %064d\n' 1 > "$marker"; reject "$helper" uninstall
-printf '0.18.0 %064d' 1 > "$marker"; reject "$helper" uninstall
-printf '0.18.0 %063dX\n' 1 > "$marker"; reject "$helper" uninstall
-printf '\n0.18.0 %064d' 1 > "$marker"; reject "$helper" uninstall; rm "$marker"
+printf '0.18.0 %064d\n' 1 > "$marker"; reject "$helper" uninstall
+printf '0.19.1 %064d\n' 1 > "$marker"; reject "$helper" uninstall
+printf '0.19.0 %064d' 1 > "$marker"; reject "$helper" uninstall
+printf '0.19.0 %063dX\n' 1 > "$marker"; reject "$helper" uninstall
+printf '\n0.19.0 %064d' 1 > "$marker"; reject "$helper" uninstall; rm "$marker"
 mv "$work/marker" "$marker"
 "$helper" uninstall > "$work/removed"
 grep -Fq 'Kept saved chats' "$work/removed"
