@@ -6,7 +6,7 @@ For the standalone installer, see [Quick install](../README.md#quick-install-fro
 - [Providers](#choose-a-provider) · [Local chat history](#local-chat-history) · [Saved documents](#ask-about-saved-documents) · [Review saved content](#review-saved-content) · [Controls and privacy](#using-the-panel-and-what-leaves-the-tablet)
 - [In-app updates](setup.md#in-app-updates) · [Stop or uninstall](#stop-roll-back-or-uninstall) · [Troubleshooting and development](#troubleshooting-and-development)
 
-This is an **experimental, unofficial** extension, not an app from reMarkable, OpenAI or Anthropic. It uses [XOVI and qt-resource-rebuilder](https://github.com/asivery/rm-xovi-extensions) to add a Qt Quick panel to the existing document view. A small Go service on the tablet sends chat requests to the selected provider. Eligible standalone installs also [check GitHub for updates](setup.md#in-app-updates). No companion computer is needed unless you run your own model there. InkBot 0.15.0 has not been verified on a physical tablet. Try the demo first.
+This is an **experimental, unofficial** extension, not an app from reMarkable, OpenAI or Anthropic. It uses [XOVI and qt-resource-rebuilder](https://github.com/asivery/rm-xovi-extensions) to add a Qt Quick panel to the existing document view. A small Go service on the tablet sends chat requests to the selected provider. Eligible standalone installs also [check GitHub for updates](setup.md#in-app-updates). No companion computer is needed unless you run your own model there. InkBot 0.16.0 has not been verified on a physical tablet. Try the demo first.
 
 **Since 0.9.0:** [Saved text, Search library and Saved images](#ask-about-saved-documents) default **on** in eligible live chats. For ordinary questions, the model can request excerpts from other files and images of **one saved page per question**, including scans or handwriting, without preview. Turn off **Sharing → Document access → Saved text** to block all three. **Since 0.14.0,** [Web search](#web-search) is separate and uses Exa only with your approval. Even with a local model, searches can reveal details from chat or notes to Exa. Under **Sharing → Web: Choose**, select **Use Exa** or **Keep Web off**. A previous **Off** stays off. Check both settings before your first live question, including after an upgrade.
 
@@ -14,6 +14,7 @@ This is an **experimental, unofficial** extension, not an app from reMarkable, O
 
 ## Release notes
 
+- **[0.16.0](https://github.com/CarlSchader/inkbot/releases/tag/v0.16.0).** Adds an [offline draft queue](#offline-draft-queue) (**Tools → Saved drafts** and **Save draft** after a failed send: up to 8 typed/ink drafts per document and profile, reloaded into the composer for explicit **Send** — never auto-sends), [multiple named custom server profiles](providers.md#connections-on-the-tablet) with optional timeout (`30`–`600` s), token budget (`256`–`16384`) and a non-sending `/models` **Test connection** probe, and [Study mode](#study-mode-quiz-me-and-flashcards) (**Tools → Study**: **Quiz me** and **Flashcards** over saved text with strict Document access checks). Also documents the reMarkable 1 OS 3.27.1.0 emulator root-cause fix and verification. Sharing defaults haven’t changed.
 - **[0.15.0](https://github.com/CarlSchader/inkbot/releases/tag/v0.15.0).** Tap the active **provider name → [Connections](providers.md#connections-on-the-tablet)** on a supported standalone or Vellum tablet install to review and switch between saved providers or **Offline demo**, or create a first Claude, OpenAI, OpenRouter or custom API profile using masked key input — without restarting the notebook interface. Saving a new profile doesn’t switch automatically, canceling keeps the current connection, per-profile histories stay separate, and fresh ChatGPT sign-in still uses the computer wizard. Sharing defaults haven’t changed.
 - **[0.14.1](https://github.com/CarlSchader/inkbot/releases/tag/v0.14.1).** Bug-fix release addressing dock-switch and resize stalls, [OpenRouter streaming](providers.md#if-an-openrouter-reply-disappears) edge cases (trailing usage chunks, encrypted reasoning trailers, token-limit and filter notices, mid-stream errors and unexpected stream drops while still discarding unconfirmed replies), and saved notebook crops on vertically scrolled pages in **Circle** and **Review saved content**. Sharing defaults haven’t changed.
 - **[0.14.0](https://github.com/CarlSchader/inkbot/releases/tag/v0.14.0).** Use [Tools → Review saved content](#review-saved-content) to inspect text or a crop locally before sending it with one draft. For ordinary chat, [Web search](#web-search) now uses Exa instead of DuckDuckGo. An older **Web: On** doesn’t transfer to Exa. Saved-document defaults haven’t changed. Local LaTeX rendering adds aligned equations, boxed answers, indexed roots, small matrices and cases.
@@ -50,7 +51,7 @@ With Nix on your computer, run `nix develop` in each terminal for the locked too
 | Paper Pro, Paper Pro Move, Paper Pure | `aarch64` | `aarch64` | Developer Mode, USB SSH |
 
 - **Target firmware:** `IMG_VERSION` 3.24.x.x through 3.30.x.x **where XOVI and this document hook work**. This is a selector-based allowlist, not a guarantee for every model or build. Avoid betas. Other versions are refused. Check with `grep '^IMG_VERSION=' /etc/os-release` on the tablet.
-- **reMarkable 1 is unverified.** The OS 3.27.1.0 emulator reset during XOVI setup before InkBot could be installed. See the [ARMv7 emulator results](../tests/device-qa.md#armv7-emulator-results).
+- **reMarkable 1:** Verified in the OS 3.27.1.0 offline demo emulator (not on a physical tablet); see the [ARMv7 emulator results](../tests/device-qa.md#armv7-emulator-results).
 - Establish [USB SSH access](https://remarkable.guide/guide/access/ssh.html) as `root`. Keep recovery access available even if the screen stops responding. Use the tablet's USB address (usually `10.11.99.1`) and verify its host key.
 - InkBot uses [XOVI](https://github.com/asivery/rm-xovi-extensions#to-install-xovi) with **qt-resource-rebuilder 19.x** in `/home/root/xovi`. The standalone installer requires the exact v19-23052026 setup with no additional active mods or offers it for a new installation. Don't configure XOVI to start at boot or edit `xochitl.service`. Keep a way to return to stock.
 
@@ -236,7 +237,7 @@ Each document and profile can keep up to 32 chats sharing 2 MiB. A chat keeps up
 
 ### Offline draft queue
 
-When writing without internet access — or whenever you want to park a question for later — save your current typed or ink draft into the local **Drafts** queue (from **Tools → Drafts** or the **Save draft for later** option after an offline send error).
+When writing without internet access — or whenever you want to park a question for later — save your current typed or ink draft into the local **Saved drafts** queue (from **Tools → Saved drafts** or the **Save draft** option after a failed send).
 
 - **Local and explicit-Send only:** InkBot **never auto-sends** queued drafts when Wi-Fi returns. Loading a queued draft places its text and ink back into the composer so you can check **Sharing** and explicitly tap **Send**.
 - **Storage and limits:** Up to **8 queued drafts per document and provider profile** are stored locally without encryption in root-only `0600` files under `/home/root/.config/inkbot-drafts/` (max 1 MiB per document, 16 MiB total). Queued drafts survive sleep, document switches and reboots, and stay strictly isolated by document and provider profile. Page images, selections, review tickets and one-turn grants are not stored in drafts.
@@ -244,7 +245,7 @@ When writing without internet access — or whenever you want to park a question
 
 ### Upgrading chat history
 
-Back up the private history directory securely before upgrading. Versions 0.11.0 through 0.15.0 use the same multi-chat format. A pre-0.11.0 chat opens as one conversation. Older files didn’t record pages: **Page unknown** means no page was recorded. Any date for an older file is its file date, not a verified message time. Existing opt-outs stay off.
+Back up the private history directory securely before upgrading. Versions 0.11.0 through 0.16.0 use the same multi-chat format. A pre-0.11.0 chat opens as one conversation. Older files didn’t record pages: **Page unknown** means no page was recorded. Any date for an older file is its file date, not a verified message time. Existing opt-outs stay off.
 
 Opening or browsing an older chat doesn’t convert it. Saving a change that retains messages, such as adding a reply or starting a separate chat, can convert that document and profile to the new format. **Rolling back the app doesn’t roll back these files.** A bridge from before 0.11.0 can’t read converted files. Leave them intact and use 0.11.0 or later to reopen, delete or purge them. If an older bridge shows a **Clear chat** prompt, cancel unless you intend to erase that chat.
 
@@ -406,7 +407,7 @@ To remove InkBot or migrate to the other method:
 - **Manual:** `/home/root/inkbot/inkbot.sh uninstall` removes app files and the QMD link. It keeps the key. If no longer needed, delete `/home/root/.config/inkbot.env` separately. Removing a local key doesn't revoke it with Anthropic.
 - **Collision on install:** Vellum may have unpacked private files even if a conflicting manual install blocked activation. If `vellum info -e inkbot` reports it installed, remove the failed package with `vellum del inkbot`, then remove the manual install and retry. Don't force-overwrite files or symlinks.
 
-Before [rolling back to 0.13.0](setup.md#upgrades-cancellation-and-recovery), save **Web: Off** in 0.15.0. The older version can use DuckDuckGo if no preference is saved, and can’t edit or purge a saved Exa preference.
+Before [rolling back to 0.13.0](setup.md#upgrades-cancellation-and-recovery), save **Web: Off** in 0.16.0. The older version can use DuckDuckGo if no preference is saved, and can’t edit or purge a saved Exa preference.
 
 For app upgrades, keep the last working package or archive. Use [Updates](setup.md#in-app-updates) on an eligible standalone install, a newer signed APK for Vellum, or reinstall a fresh manual bundle for a custom build. Vellum upgrades stop the bridge and remove the old generated QMD; explicitly start the demo again. **Before firmware updates**, return to stock and remove InkBot. Recheck compatibility, follow Vellum's OS recovery prompts if applicable and rebuild the XOVI hashtable before reinstalling.
 
