@@ -1,6 +1,6 @@
 # Packaging InkBot for Vellum
 
-`inkbot/VELBUILD` is a standalone recipe for **0.14.0-r0**. It is not a catalog listing. See the [tablet guide](../docs/manual.md#before-installing-on-a-tablet) for precautions, supported firmware, migration, activation and removal. The APK is for Vellum on reMarkable, **not Android**.
+`inkbot/VELBUILD` is a standalone recipe for **0.14.1-r0**. It is not a catalog listing. See the [tablet guide](../docs/manual.md#before-installing-on-a-tablet) for precautions, supported firmware, migration, activation and removal. The APK is for Vellum on reMarkable, **not Android**.
 
 **reMarkable 1 remains unverified.** The OS 3.27.1.0 emulator reset with a watchdog event during XOVI setup, before InkBot could run. The cause is unknown. See [ARMv7 emulator results](../tests/device-qa.md#armv7-emulator-results).
 
@@ -18,7 +18,7 @@
 
 History also applies to reviewed questions and replies. A reply can quote the material even though the preview isn't saved separately. Ordinary chat can include up to five recent exchanges, even with saving off.
 
-**Back up history securely before upgrading.** Browsing an older chat doesn't convert it, but saving changes can. Rolling back the APK doesn't roll back chat files. Keep them intact and use 0.11.0 or later to read or purge the [new history format](../docs/manual.md#upgrading-chat-history). Before rolling back to **0.13.0**, save **Web: Off** in 0.14.0 first: 0.13.0 treats a saved Exa preference as unrecognized/Off and cannot edit or purge it, while a missing file defaults to DuckDuckGo on 0.13.0. Don't delete the preference file to reset it.
+**Back up history securely before upgrading.** Browsing an older chat doesn't convert it, but saving changes can. Rolling back the APK doesn't roll back chat files. Keep them intact and use 0.11.0 or later to read or purge the [new history format](../docs/manual.md#upgrading-chat-history). Before rolling back to **0.13.0**, save **Web: Off** in 0.14.1 first: 0.13.0 treats a saved Exa preference as unrecognized/Off and cannot edit or purge it, while a missing file defaults to DuckDuckGo on 0.13.0. Don't delete the preference file to reset it.
 
 Both APKs include `DocumentAccess.qml` and the `inkbot-pdf` helper. The helper uses the tablet's existing `/usr/lib/libpdfium.so` at runtime. No PDFium library, model, document or account settings are bundled. A missing or incompatible library makes PDF extraction unavailable; it does not trigger an upload of the file.
 
@@ -43,7 +43,7 @@ The recipe fetches the **pinned public commit**, not your working tree, and both
 
 Outputs:
 
-- `dist/aarch64/inkbot-0.14.0-r0.apk` and `dist/armv7/inkbot-0.14.0-r0.apk`
+- `dist/aarch64/inkbot-0.14.1-r0.apk` and `dist/armv7/inkbot-0.14.1-r0.apk`
 - `dist/inkbot-dev.rsa.pub` — **public** signing key. Override the basename at build time, e.g. `make vellum VBUILD_KEY_NAME=inkbot-lab`. An isolated test build may use a name such as `inkbot-local-<12 hex digits>.rsa.pub`. The filename must match the APK signature: **do not rename it**.
 
 vbuild creates or reuses the corresponding private key under `~/.config/vbuild/` and updates `abuild.conf`. Keep the private key there; never transfer, publish or commit it. Don't start another vbuild job using the same configuration during a build.
@@ -56,7 +56,7 @@ On your computer, pick the tablet architecture and the **matching public key**. 
 
 ```sh
 arch=aarch64                # or armv7
-apk=inkbot-0.14.0-r0.apk
+apk=inkbot-0.14.1-r0.apk
 pub=inkbot-dev.rsa.pub      # use your actual signer filename here and below
 sha256sum "dist/$arch/$apk" "dist/$pub"
 ssh root@10.11.99.1 'umask 077; mkdir /home/root/inkbot-stage' &&
@@ -67,7 +67,7 @@ In a tablet SSH shell:
 
 ```sh
 cd /home/root/inkbot-stage
-apk=inkbot-0.14.0-r0.apk
+apk=inkbot-0.14.1-r0.apk
 pub=inkbot-dev.rsa.pub
 sha256sum "$apk" "$pub"
 ```
@@ -105,7 +105,7 @@ cd /home/root && rmdir inkbot-stage
 
 Follow the [tablet guide](../docs/manual.md#a-vellum-or-remanager-locally-signed-package) to check the hashtable and explicitly select `start demo`. To connect an eligible ChatGPT plan, follow the [browser sign-in steps](../docs/manual.md#use-your-chatgpt-plan). For OpenAI API billing, OpenRouter or your own server, use [provider profiles](../docs/providers.md). Before uninstalling, run `/home/root/inkbot/inkbot.sh logout` to revoke the ChatGPT grant and revoke any unused API keys with their issuers.
 
-Upgrades and `vellum del inkbot` **keep** local chats, authorization, the Claude key, saved profiles, Document access and Web choices, and the [panel position and sizes](../docs/manual.md#open-and-position-the-panel). Use `vellum purge inkbot` **instead** to also remove recognized settings, including the private layout file, and chat history for **all** profiles. After reinstalling 0.14.0, missing document permissions default **on**; a missing Web preference stays off until you choose under **Sharing → Web: Choose**. Purge cannot revoke remote access. Check for warnings: InkBot leaves an unsafe or unfamiliar history store alone. To erase all chats without removing the app, [stop the bridge and run `history-purge`](../docs/manual.md#stop-roll-back-or-uninstall).
+Upgrades and `vellum del inkbot` **keep** local chats, authorization, the Claude key, saved profiles, Document access and Web choices, and the [panel position and sizes](../docs/manual.md#open-and-position-the-panel). Use `vellum purge inkbot` **instead** to also remove recognized settings, including the private layout file, and chat history for **all** profiles. After reinstalling 0.14.1, missing document permissions default **on**; a missing Web preference stays off until you choose under **Sharing → Web: Choose**. Purge cannot revoke remote access. Check for warnings: InkBot leaves an unsafe or unfamiliar history store alone. To erase all chats without removing the app, [stop the bridge and run `history-purge`](../docs/manual.md#stop-roll-back-or-uninstall).
 
 ## Verify or update the recipe
 
