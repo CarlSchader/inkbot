@@ -48,7 +48,9 @@ Rectangle {
     // of the saved chat size, dock and keyboard layout.
     Loader {
         active: button.inkChat
-        anchors.fill: parent
+        visible: active
+        width: active ? parent.width : 0
+        height: active ? parent.height : 0
         sourceComponent: Canvas {
             id: mark
             objectName: "inkChatMark"
@@ -106,12 +108,12 @@ Rectangle {
                     })
                 }
             }
-            onAvailableChanged: if (available) requestPaint()
-            onVisibleChanged: if (visible) requestPaint()
-            onWidthChanged: requestPaint()
-            onHeightChanged: requestPaint()
-            onBusyChanged: requestPaint()
-            onPressedChanged: requestPaint()
+            onAvailableChanged: if (available && visible) requestPaint()
+            onVisibleChanged: if (visible && available) requestPaint()
+            onWidthChanged: if (visible && available) requestPaint()
+            onHeightChanged: if (visible && available) requestPaint()
+            onBusyChanged: if (visible && available) requestPaint()
+            onPressedChanged: if (visible && available) requestPaint()
             onPaint: {
                 // Same 64-unit paths as docs/images/ink-chat.svg. A thin keyline
                 // keeps the edge visible over a dark drawing and when pressed.

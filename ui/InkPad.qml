@@ -17,7 +17,7 @@ Item {
     Timer {
         id: settle
         interval: 80
-        onTriggered: if (paper.archived < tip.serial) paper.requestPaint()
+        onTriggered: if (paper.visible && paper.archived < tip.serial) paper.requestPaint()
     }
     readonly property int inkWidth: 1440
     readonly property int inkHeight: 720
@@ -131,13 +131,14 @@ Item {
                 tip.retire(tip.serial)
             lastStroke = 0
             lastPoint = 0
-            requestPaint()
+            if (visible && available && width > 0 && height > 0)
+                requestPaint()
         }
 
-        onAvailableChanged: redraw()
-        onVisibleChanged: redraw()
-        onWidthChanged: redraw()
-        onHeightChanged: redraw()
+        onAvailableChanged: if (available && visible) redraw()
+        onVisibleChanged: if (visible) redraw()
+        onWidthChanged: if (visible) redraw()
+        onHeightChanged: if (visible) redraw()
         onPaint: {
             const ctx = getContext("2d")
             const lines = pad.preview ? pad.preview.strokes : pad.strokes

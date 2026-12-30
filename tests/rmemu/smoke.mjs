@@ -49,8 +49,10 @@ const mode = () => activeMode(dark);
 const bottomMode = () => activeMode(dark, bottomFooter);
 // Compare the Tools + label with the initial unarmed state on this firmware.
 // A disabled/pressed button or a sheet is not evidence of an attachment.
+const toolsRect = [762, 2055, 134, 50];
 let disarmed;
-const viewArmed = () => dark(762, 2055, 134, 50, disarmed) > 150 * scale * scale;
+const toolsVisible = () => dark(...toolsRect) > 150 * scale * scale;
+const viewArmed = () => dark(...toolsRect, disarmed) > 150 * scale * scale;
 const api = (path, headers) => fetch(`http://127.0.0.1:47831${path}`, {
   headers, redirect: 'error', signal: AbortSignal.timeout(3000),
 });
@@ -96,7 +98,7 @@ async function type(text) {
     assert(column >= 0);
     await gesture({ op: 'tap', x: 788 + column * 84.2, y: 1718 + row * 87 }, 150);
   }
-  assert(selected(footer.send, footer.y), 'Typing did not enable Send');
+  await until(() => selected(footer.send, footer.y), 'Typing did not enable Send');
 }
 
 async function draw(points, rect) {
@@ -114,7 +116,7 @@ async function send(text, page, strokes = 0, reviewed = false) {
   if (reviewed) await tap(1386, 2094); // Send once, separate from opening the preview
   else await tap(footer.send, footer.y);
   await until(() => mode() === 'read' && !selected(footer.send, footer.y), 'No reply: did not return to Read mode');
-  assert(!viewArmed(), 'View stayed armed');
+  await until(() => mode() === 'read' && toolsVisible() && !viewArmed(), 'View stayed armed');
   if (stock) return;
   const records = await observations();
   assert.equal(records.length, ++attempts, 'Expected one request per Send');
@@ -139,8 +141,13 @@ async function send(text, page, strokes = 0, reviewed = false) {
   return turn;
 }
 
-async function typedTurn(text, page) {
+async function openType() {
   await tap(footer.type, footer.y);
+  await until(() => mode() === 'type', 'Type mode did not open');
+}
+
+async function typedTurn(text, page) {
+  await openType();
   await type(text);
   return send(text, page);
 }
@@ -150,36 +157,38 @@ async function review() {
     await openTools();
     await tap(1167, 340); // Attach view
   }
-  assert(mode() === 'type' && viewArmed(), 'Attachment unavailable');
+  await until(() => mode() === 'type' && viewArmed() && selected(footer.send, footer.y), 'Attachment unavailable');
   await tap(footer.send, footer.y); // Review
   await until(() => selected(1386, 2094) && !mode(), 'Preview not ready');
+  await dev.waitIdle(450, 8000);
+  assert(selected(1386, 2094) && !mode(), 'Preview not ready');
   if (!stock) await noSubmission();
 }
 
 async function checkViews(zoomed) {
-  await tap(footer.type, footer.y);
+  await openType();
   await type('look');
   await review();
   save('review-blank');
   const blank = Buffer.from(dev.fb);
   await tap(947, 2094); // Cancel
-  await until(() => mode() === 'type', 'Cancel did not restore editor');
+  await until(() => mode() === 'type' && viewArmed() && selected(footer.send, footer.y), 'Cancel did not restore editor');
   await noSubmission();
 
   // Compare the same central preview region to exclude static toolbar pixels.
   await writeOnPage();
   await review();
+  await until(() => dark(1040, 800, 355, 440, blank) > 60, 'New writing missing from preview');
   save('review-marked');
-  assert(dark(1040, 800, 355, 440, blank) > 60, 'New writing missing from preview');
   await send('look', 2, 0, true);
   save('review-sent');
   await typedTurn('ok', 2); // One-shot; no image
 
-  await tap(footer.type, footer.y);
+  await openType();
   await type('see');
   await review();
   await gesture({ op: 'pinch', cx: 385, cy: 1170, r0: 245, r1: 65 }, 850);
-  await until(() => mode() === 'type', 'Stale preview was not dismissed');
+  await until(() => mode() === 'type' && viewArmed() && selected(footer.send, footer.y), 'Stale preview was not dismissed');
   await noSubmission();
   save('review-stale');
   await review(); // Retained draft, but a fresh capture is required
@@ -382,7 +391,8 @@ async function run() {
     await openMenu();
     await tap(1167, 207); // New chat
     await tap(1167, 207); // Clear this stale panel
-    await until(() => mode() === 'type', 'New chat did not restore the editor');
+    await until(() => mode() === 'type' && toolsVisible(), 'New chat did not restore the editor');
+    await dev.waitIdle(450, 8000);
     disarmed = Buffer.from(dev.fb);
     await type('ok');
     if (views) {
@@ -411,12 +421,13 @@ async function run() {
   const notebook = Buffer.from(dev.fb);
   const pad = [900, 1672, 470, 260];
   await openPanel();
-  assert.equal(mode(), 'type', 'InkBot did not open on Type');
+  await until(() => mode() === 'type' && toolsVisible(), 'InkBot did not open on Type');
+  await dev.waitIdle(450, 8000);
   disarmed = Buffer.from(dev.fb);
   await type('hello');
   save('02-typed');
   await tap(footer.ink, footer.y);
-  assert.equal(mode(), 'ink', 'Ink pad did not open');
+  await until(() => mode() === 'ink', 'Ink pad did not open');
   await gesture({ op: 'tap', tool: 'pen', x: 1020, y: 1702 });
   await draw([[925, 1792], [1040, 1902], [1340, 1702]], pad);
   await checkFullInk();
@@ -446,14 +457,15 @@ async function run() {
     assert(!mode(), 'Unavailable view action dismissed Tools');
     await tap(1504, 78); // Back
   }
-  assert(mode() === 'read' && !viewArmed(), 'Unexpectedly armed page capture');
+  await until(() => mode() === 'read' && toolsVisible(), 'Panel did not return to Read');
+  assert(!viewArmed(), 'Unexpectedly armed page capture');
   save('06-page');
   const zoomed = await typedTurn('page', 2);
   assert(zoomed.viewport.width < first.viewport.width * 0.9, 'Pinch did not narrow the viewport');
   if (views) await checkViews(zoomed);
   else await writeOnPage();
   await tap(1518, 66);
-  assert(launcher(), 'Closing the panel did not restore the launcher');
+  await until(launcher, 'Closing the panel did not restore the launcher');
   save('08-closed');
   await draw([[945, 1135], [1100, 1300], [1320, 1020]], [920, 1000, 430, 330]);
   save('09-notebook-pen');

@@ -5,7 +5,7 @@
 | Model | Desktop portrait size | InkBot firmware coverage |
 | --- | --- | --- |
 | reMarkable 1 | 1404×1872 | OS 3.27.1.0 stock notebook and pen only; InkBot unverified |
-| reMarkable 2 | 1404×1872 | InkBot 0.12.0 offline demo and long-chat checks passed on emulated OS 3.27.1.0 |
+| reMarkable 2 | 1404×1872 | InkBot 0.14.0 offline demo, full-screen ink and long-chat checks passed on emulated OS 3.27.1.0 |
 | Paper Pro | 1620×2160 | Verified in the 3.27.1.0 portrait emulator |
 | Paper Pro Move | 954×1696 | Desktop only; no verified stock UI emulator |
 | Paper Pure | 1404×1872 | Desktop only; proposed isolated emulator |
@@ -29,7 +29,7 @@ Inspect the 12 detail sheets and six overviews in `review/` alongside `review/me
 
 The experimental [rM1](https://github.com/katadelos/eink-emulator/blob/a991abe4/docs/remarkable-1.md) and [rM2](https://github.com/katadelos/eink-emulator/blob/a991abe4/docs/remarkable-2.md) boards have different display controllers. An ARMv7 build or a pass on one board does not verify the other. These were separate full-system QEMU runs on OS 3.27.1.0 with synthetic notebooks, not physical tablet tests.
 
-- **reMarkable 2:** With InkBot 0.11.0, long chats jumped to the end after a drag, replies showed through Side keyboard gaps and notebook strokes went missing above Bottom. With 0.12.0, older replies stayed in view after release in both docks and a reverse swipe returned to the latest reply. The keyboard gaps stayed clear and the pen strokes persisted after closing the panel. A first-sample offset occurred with the panel both open and closed; this is not a pen calibration test.
+- **reMarkable 2:** With InkBot 0.11.0, long chats jumped to the end after a drag, replies showed through Side keyboard gaps and notebook strokes went missing above Bottom. From 0.12.0 through 0.14.0, older replies stayed in view after release in both docks and a reverse swipe returned to the latest reply; the keyboard gaps stayed clear and the pen strokes persisted after closing the panel. The 0.14.0 run also passed full-screen ink (**Expand → Done → Undo** with zero pad bleed), dock switches and panel resizes in offline demo mode. A first-sample offset occurred with the panel both open and closed; this is not a pen calibration test.
 - **reMarkable 1:** The stock notebook and pen worked. During XOVI’s `rebuild_hashtable`, QEMU reported a watchdog event and the guest reset before InkBot was installed or run. The event does not distinguish watchdog expiry from a software reset. The [0.12.0 release](https://github.com/CarlSchader/inkbot/releases/tag/v0.12.0) flags InkBot as unverified on this model. This is not evidence of a hardware fault.
 
 ## Other firmware targets

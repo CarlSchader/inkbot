@@ -275,7 +275,8 @@ Item {
             compare(body.context.viewport, {x: -672, y: 60, width: 50, height: 60})
             compare(body.documents, {id: book, pageId: first, selection: true, sourcePages: true,
                                      library: false, images: row.tag === "image",
-                                     region: {left: 30 / 1404, top: 60 / 1872, right: 80 / 1404, bottom: 120 / 1872}})
+                                     region: {left: 30 / 1404, top: 60 / 1872, right: 80 / 1404, bottom: 120 / 1872},
+                                     pageAspect: 1872 / 1404})
             verify(!body.pageImage && !body.messages[0].includedSelection && !access.expanded)
             verify(!chat.needsSelection && !page.hasSelection && chat.turn.user.includedSelection)
             xhr.reply(citation)

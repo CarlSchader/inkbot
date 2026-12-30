@@ -10,13 +10,13 @@ Ask about a notebook, PDF or EPUB. Type a question or use the whole screen to sk
 
 **History is on by default** on supported tablets, even in demo. InkBot stores chat text, ink, activity times and page references locally, **without encryption**. Turning off saving in **Chats → Settings** deletes **all chats for this document and profile**. Ordinary live questions include available document details (title or path, page and position) and up to five recent exchanges, even with saving off. [How history works][history]
 
-**Before sending in [0.14.0](docs/manual.md#release-notes), tap Sharing.** In eligible live chats, **Saved text, Search library and Saved images default on**. For ordinary questions, the model can request excerpts from other files and images of one saved page, including scans or handwriting, without preview. Turn off **Sharing → Document access → Saved text** to block all three.
+**Before sending in [0.14.1](docs/manual.md#release-notes), tap Sharing.** In eligible live chats, **Saved text, Search library and Saved images default on**. For ordinary questions, the model can request excerpts from other files and images of one saved page, including scans or handwriting, without preview. Turn off **Sharing → Document access → Saved text** to block all three.
 
 **[Web search](docs/manual.md#web-search) is a separate choice.** Under **Sharing → Web: Choose**, tap **Use Exa** or **Keep Web off**. A previous **Off** stays off. Even with a local model, searches can reveal details from chat or notes to Exa. With Web on, OpenRouter requires tool support, which can change routes, prices and availability. Check reply notices before relying on current information. To opt out later, choose **Sharing → Web: On → Turn off**.
 
 ## Quick install from macOS or Linux
 
-Already using a standalone release from 0.6.0 through 0.13.0? [Update from the panel][updates] if eligible.
+Already using a standalone release from 0.6.0 through 0.14.0? [Update from the panel][updates] if eligible.
 For a new install, an upgrade from 0.4.0 or 0.5.0, or an unregistered official build, use the steps below. No Vellum or build tools needed. Setup offers XOVI if missing.
 
 1. **Back up first.** Enabling Developer Mode on a Paper Pro, Move or Pure **factory-resets it and erases local data**.
@@ -28,7 +28,7 @@ For a new install, an upgrade from 0.4.0 or 0.5.0, or an unregistered official b
 
    ```sh
    curl -qfsSL --proto '=https' --proto-redir '=https' \
-     https://github.com/CarlSchader/inkbot/releases/download/v0.14.0/inkbot-setup \
+     https://github.com/CarlSchader/inkbot/releases/download/v0.14.1/inkbot-setup \
      -o inkbot-setup && bash inkbot-setup
    ```
 

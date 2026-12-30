@@ -195,7 +195,7 @@ func (b *savedBook) review(ctx context.Context, src contextSource, count int) (r
 	}
 	// The selection reader never falls back to the whole page or to the
 	// notebook's unlocatable typed text, even when the crop is empty.
-	e, err := b.selection(ctx, src.Page, src.Image, src.focus(), src.Viewport)
+	e, err := b.selection(ctx, src.Page, src.Image, src.focus(), src.Viewport, src.aspect())
 	if err == errSelectionImage {
 		return empty, &problem{422, "No readable saved text in this area. Try Crop image for handwriting or a scan."}
 	}

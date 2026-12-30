@@ -47,7 +47,7 @@ func testContextPanel(t *testing.T, web string) {
 			return nil, errors.New("invalid payload")
 		}
 		wire := string(data)
-		for _, forbidden := range []string{"PRIVATE", "OLD_PAIR", "Book", "Current notebook location", `"tools"`, `"ticket"`, "stamp", "viewport", "webSearch", "webEngine", "search_web"} {
+		for _, forbidden := range []string{"PRIVATE", "OLD_PAIR", "Book", "Current notebook location", `"tools"`, `"ticket"`, "stamp", "viewport", "pageAspect", "webSearch", "webEngine", "search_web"} {
 			if strings.Contains(wire, forbidden) {
 				t.Error("widened review grant or leaked history")
 			}

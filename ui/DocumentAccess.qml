@@ -177,6 +177,19 @@ Item {
         choosing = false
     }
 
+    function syncLayout() {
+        if (editing) choices.forceLayout()
+        if (choosing) {
+            instructions.forceLayout()
+            quickButtons.forceLayout()
+        }
+        if (memory.editing) {
+            filters.forceLayout()
+            sourceDetails.forceLayout()
+            detailText.forceLayout()
+        }
+    }
+
     onPreferenceSessionChanged: ++grantRevision
     onEditingChanged: ++grantRevision
     onImagesChanged: ++grantRevision
@@ -673,6 +686,7 @@ Item {
             }
         }
         Column {
+            id: quickButtons
             width: language.width
             anchors.right: parent.right
             y: access.wide ? instructions.y : instructions.y + instructions.height + 2 * access.gap
@@ -1234,6 +1248,7 @@ Item {
                     if (rows && rows.length && selected && result.current === selected.current
                             && result.document === body.document && result.thread === body.thread && result.revision === body.revision) {
                         preview = rows
+                        sourceDetails.forceLayout()
                         previewLoader.active = true
                         return
                     }

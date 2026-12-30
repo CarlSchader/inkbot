@@ -13,18 +13,20 @@ var errSceneSelection = errors.New("Could not match this area to visible saved h
 type sceneSelection struct {
 	left, top, right, bottom float64
 	region                   pdfRegion
+	pageAspect               float64
 }
 
 // The caller has checked the current page identity and obtained a one-turn
 // image grant. Only the scene-space box is used for clipping, never the bounds
 // of all the ink (which can extend well beyond the displayed page).
-func readSceneSelection(ctx context.Context, f *os.File, box *viewport, region *pdfRegion) ([]byte, error) {
+func readSceneSelection(ctx context.Context, f *os.File, box *viewport, region *pdfRegion, pageAspect float64) ([]byte, error) {
 	if box == nil || box.X == nil || box.Y == nil || region == nil ||
 		!(0 <= region.Left && region.Left < region.Right && region.Right <= 1 &&
-			0 <= region.Top && region.Top < region.Bottom && region.Bottom <= 1) {
+			0 <= region.Top && region.Top < region.Bottom && region.Bottom <= 1) ||
+		!(pageAspect >= 0 && pageAspect <= 1e6) {
 		return nil, errSceneSelection
 	}
-	area := sceneSelection{*box.X, *box.Y, *box.X + box.Width, *box.Y + box.Height, *region}
+	area := sceneSelection{*box.X, *box.Y, *box.X + box.Width, *box.Y + box.Height, *region, pageAspect}
 	if !(area.left < area.right && area.top < area.bottom) {
 		return nil, errSceneSelection
 	}
@@ -42,6 +44,10 @@ func readSceneSelection(ctx context.Context, f *os.File, box *viewport, region *
 // uses a top-center origin, unlike the top-left normalized view rectangle.
 // Require independent agreement on all four edges; don't infer a scale from
 // the device type, visible ink, guessed paper size, or text layout.
+// Continuous vertical scroll expands pageBorderRect.height while SceneInfo
+// keeps the nominal single-page size: when an isotropic view reports
+// pageAspect = border.height / border.width, allow vertical expansion only
+// (hEff = w * pageAspect >= h) while still requiring exact four-edge agreement.
 func (s *sceneSelection) matchesPaper(data []byte) bool {
 	if len(data) != 8 {
 		return false
@@ -49,10 +55,19 @@ func (s *sceneSelection) matchesPaper(data []byte) bool {
 	w := float64(binary.LittleEndian.Uint32(data))
 	h := float64(binary.LittleEndian.Uint32(data[4:]))
 	const tolerance = 0.01 // scene units, for floating point view conversions only
+	if !(w > 0 && w <= 1e6 && h > 0 && h <= 1e6) {
+		return false
+	}
+	hEff := h
+	if s.pageAspect > 0 {
+		hEff = w * s.pageAspect
+		if !(hEff >= h-tolerance && hEff <= 1e6) {
+			return false
+		}
+	}
 	r := s.region
-	return w > 0 && w <= 1e6 && h > 0 && h <= 1e6 &&
-		math.Abs(s.left-(r.Left-0.5)*w) <= tolerance && math.Abs(s.right-(r.Right-0.5)*w) <= tolerance &&
-		math.Abs(s.top-r.Top*h) <= tolerance && math.Abs(s.bottom-r.Bottom*h) <= tolerance
+	return math.Abs(s.left-(r.Left-0.5)*w) <= tolerance && math.Abs(s.right-(r.Right-0.5)*w) <= tolerance &&
+		math.Abs(s.top-r.Top*hEff) <= tolerance && math.Abs(s.bottom-r.Bottom*hEff) <= tolerance
 }
 
 type scenePoint struct{ x, y float64 }

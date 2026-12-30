@@ -142,12 +142,12 @@ Item {
     }
 
     // pageBorderRect and the exposed rectangle are both in VIEW pixels,
-    // not scene coordinates. Unknown or rotated mappings need page fallback.
+    // not scene coordinates. Unknown, rotated or anisotropic mappings need page fallback.
     function pageRegion(bounds, rect) {
         if (!bounds || ![bounds.x, bounds.y, bounds.width, bounds.height].every(Number.isFinite)
                 || bounds.width <= 0 || bounds.height <= 0)
             return null
-        if (!aligned(rect.corners))
+        if (!aligned(rect.corners) || !isotropic(rect))
             return null
         const left = Math.max(0, (rect.left - bounds.x) / bounds.width)
         const top = Math.max(0, (rect.top - bounds.y) / bounds.height)
@@ -297,6 +297,17 @@ Item {
                 && Math.abs(c[2] - c[4]) <= 0.001 && Math.abs(c[5] - c[7]) <= 0.001
     }
 
+    function isotropic(rect) {
+        const c = rect && rect.corners
+        const vw = rect ? rect.right - rect.left : 0
+        const vh = rect ? rect.bottom - rect.top : 0
+        if (!c || !(vw > 0 && vh > 0))
+            return false
+        const sx = (c[2] - c[0]) / vw, sy = (c[7] - c[1]) / vh
+        return Number.isFinite(sx) && Number.isFinite(sy) && sx > 0 && sy > 0
+                && Math.abs(sx - sy) <= 0.001 * Math.max(sx, sy)
+    }
+
     function mapBox(from, to, left, top, right, bottom) {
         const a = from.mapToItem(to, left, top)
         const b = from.mapToItem(to, right, top)
@@ -377,11 +388,15 @@ Item {
     // Use the same measured rectangle for PDF coordinates (view pixels
     // relative to pageBorderRect) and notebook ink (actual scene units).
     function paperCrop(view, rect) {
+        const border = view.pageBorderRect
         const box = viewport(view, rect)
-        const region = box && pageRegion(view.pageBorderRect, rect)
+        const region = box && pageRegion(border, rect)
         if (!region || region.right - region.left <= 0.000002 || region.bottom - region.top <= 0.000002)
             return null
-        return {viewport: box, region}
+        const pageAspect = border.height / border.width
+        if (!Number.isFinite(pageAspect) || pageAspect <= 0 || pageAspect > 1e6)
+            return null
+        return {viewport: box, region, pageAspect}
     }
 
     function cropSelection(job) {
@@ -1071,7 +1086,7 @@ Item {
                 return
             }
             const request = {id: documentId, selection: true, library: false,
-                             images: access.images === true, region: crop.region}
+                             images: access.images === true, region: crop.region, pageAspect: crop.pageAspect}
             if (selectionFrame.pageId)
                 request.pageId = selectionFrame.pageId
             job.context.viewport = crop.viewport

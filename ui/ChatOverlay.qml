@@ -157,7 +157,7 @@ Item {
         visible: chat.sheet === sourceSheet && offered
         property string detail
         property string detailName
-        readonly property int fontSize: chatPanel.menuEm
+        readonly property int fontSize: options.em
         readonly property color inkColor: pressed ? "white" : visuallyEnabled ? "black" : "#666666"
         width: parent.width
         height: Math.round(fontSize * 3.7)
@@ -203,8 +203,7 @@ Item {
     }
 
     // Reserve room for provider, permissions and a multi-line error in landscape.
-    readonly property int em: bottomDocked ? chatPanel.bottomEm :
-        Math.max(11, Math.round(Math.min(chatPanel.width / 25.5, height / 36)))
+    readonly property int em: chatPanel.metrics.em
     readonly property int gap: Math.round(em * 0.55)
     readonly property int buttonHeight: Math.round(em * 2.25)
     readonly property int navHeight: Math.round(em * 2.4)
@@ -1531,34 +1530,84 @@ Item {
         // presented dimensions; never overwrite the user's requested size.
         property real widthRatio: 0
         property real heightRatio: 0
-        readonly property int maximumHeight: Math.round(chat.height * 0.77)
-        readonly property int minimumHeight: Math.min(maximumHeight,
-            Math.max(Math.round(chat.height * 0.24), chat.width >= 576 ? 242 : 396))
-        readonly property int defaultHeight: Math.max(minimumHeight, Math.round(chat.height / 3))
-        height: !chat.bottomDocked ? chat.height : heightRatio ? boundedHeight(chat.height * heightRatio) : defaultHeight
-        readonly property int maximumWidth: Math.round(Math.min(chat.width * 0.77, chat.height * 1.04))
-        readonly property int defaultWidth: Math.min(maximumWidth, Math.round(Math.max(352,
-            chat.width * (chat.width > chat.height ? 0.46 : chat.width < 1050 ? 0.66 : 0.56))))
-        readonly property int minimumWidth: Math.min(defaultWidth, Math.max(320,
-            Math.round(Math.min(chat.width, chat.height) * 0.4)))
+        // Compute panel geometry and scale atomically so dock switches never
+        // cascade through intermediate widths, heights or font sizes.
+        readonly property var metrics: {
+            const cw = chat.width, ch = chat.height, bottom = chat.bottomDocked
+            const maxH = Math.round(ch * 0.77)
+            const minH = Math.min(maxH, Math.max(Math.round(ch * 0.24), cw >= 576 ? 242 : 396))
+            const defH = Math.max(minH, Math.round(ch / 3))
+            const maxW = Math.round(Math.min(cw * 0.77, ch * 1.04))
+            const defW = Math.min(maxW, Math.round(Math.max(352,
+                cw * (cw > ch ? 0.46 : cw < 1050 ? 0.66 : 0.56))))
+            const minW = Math.min(defW, Math.max(320, Math.round(Math.min(cw, ch) * 0.4)))
+            const w = bottom ? cw : widthRatio ? Math.max(minW, Math.min(maxW, Math.round(cw * widthRatio))) : defW
+            const h = !bottom ? ch : heightRatio ? Math.max(minH, Math.min(maxH, Math.round(ch * heightRatio))) : defH
+            const isSplit = bottom && w >= 576 && h < w * 0.81
+            const isPanoramic = isSplit && w >= 79 * Math.max(11, Math.floor(h / 18.5))
+            const bEm = !isSplit ? Math.max(10, Math.floor(Math.min(w / 25.5, h / 36))) :
+                isPanoramic ? Math.max(11, Math.floor(h / 18.5)) : Math.max(11, Math.floor(Math.min(w / 52, h / 22)))
+            const scale = bottom ? bEm : Math.max(11, Math.round(Math.min(w / 25.5, ch / 36)))
+            const pad = h < scale * 38 ? Math.round(scale * 0.7) : scale
+            const inner = w - pad * 2
+            const colW = !isSplit ? inner : isPanoramic ? Math.round(scale * 26) : Math.round((inner - pad * 2) / 2)
+            const inW = !isSplit ? inner : isPanoramic ? Math.round(scale * 27) : colW
+            const mEm = isSplit ? Math.max(10, Math.min(scale, Math.floor((h - 2 * pad) / 20))) : scale
+            return {maxH, minH, defH, maxW, defW, minW, w, h, split: isSplit, panoramic: isPanoramic,
+                    bottomEm: bEm, em: scale, margin: pad, innerWidth: inner, columnWidth: colW,
+                    inputWidth: inW, inputX: w - pad - inW, menuEm: mEm}
+        }
+        readonly property int maximumHeight: metrics.maxH
+        readonly property int minimumHeight: metrics.minH
+        readonly property int defaultHeight: metrics.defH
+        height: metrics.h
+        readonly property int maximumWidth: metrics.maxW
+        readonly property int defaultWidth: metrics.defW
+        readonly property int minimumWidth: metrics.minW
         readonly property bool resizing: resizeHandle.pressed
-        width: chat.bottomDocked ? chat.width : widthRatio ? boundedWidth(chat.width * widthRatio) : defaultWidth
+        width: metrics.w
         color: "white"
         // A short dock puts the editor beside the controls and conversation.
         // Very wide landscapes have room for an independent transcript lane.
-        readonly property bool split: chat.bottomDocked && width >= 576 && height < width * 0.81
-        readonly property bool panoramic: split && width >= 79 * Math.max(11, Math.floor(height / 18.5))
-        readonly property int bottomEm: !split ? Math.max(10, Math.floor(Math.min(width / 25.5, height / 36))) :
-            panoramic ? Math.max(11, Math.floor(height / 18.5)) : Math.max(11, Math.floor(Math.min(width / 52, height / 22)))
+        readonly property bool split: metrics.split
+        readonly property bool panoramic: metrics.panoramic
+        readonly property int bottomEm: metrics.bottomEm
         // Keep the compact vertical padding on height-limited layouts.
-        readonly property int margin: height < chat.em * 38 ? Math.round(chat.em * 0.7) : chat.em
-        readonly property real innerWidth: width - margin * 2
-        readonly property int columnWidth: !split ? innerWidth : panoramic ? Math.round(chat.em * 26) :
-            Math.round((innerWidth - margin * 2) / 2)
-        readonly property real inputWidth: !split ? innerWidth : panoramic ? Math.round(chat.em * 27) : columnWidth
-        readonly property real inputX: width - margin - inputWidth
+        readonly property int margin: metrics.margin
+        readonly property real innerWidth: metrics.innerWidth
+        readonly property int columnWidth: metrics.columnWidth
+        readonly property real inputWidth: metrics.inputWidth
+        readonly property real inputX: metrics.inputX
         readonly property bool spread: split && chat.mode === "read" && !panoramic
-        readonly property int menuEm: split ? Math.max(10, Math.min(chat.em, Math.floor((height - 2 * margin) / 20))) : chat.em
+        readonly property int menuEm: metrics.menuEm
+
+        // Bind a full-panel sheet's geometry and scale only while visible so
+        // dock switches and resizes do not relayout hidden subtrees.
+        component SheetLayout: Item {
+            id: sync
+            visible: false
+            required property Item target
+            property bool bindEm: false
+            property bool bindWide: false
+            readonly property bool on: target.visible
+            function apply() {
+                if (!on) return
+                const m = chatPanel.metrics
+                target.x = m.margin
+                target.y = m.margin
+                target.width = m.innerWidth
+                target.height = m.h - 2 * m.margin
+                if (bindEm) target.em = m.menuEm
+                if (bindWide) target.wide = m.split
+                if (typeof target.syncLayout === "function") target.syncLayout()
+            }
+            onOnChanged: apply()
+            Component.onCompleted: apply()
+            Connections {
+                target: sync.on ? chatPanel : null
+                function onMetricsChanged() { sync.apply() }
+            }
+        }
 
         function boundedWidth(value) {
             return Math.max(minimumWidth, Math.min(maximumWidth, Math.round(value)))
@@ -1645,8 +1694,10 @@ Item {
             onReleased: function(mouse) {
                 measure(mouse)
                 if (moving && targetSize !== (chat.bottomDocked ? chatPanel.height : chatPanel.width)) {
-                    if (chat.bottomDocked) chatPanel.heightRatio = targetSize / chat.height
-                    else chatPanel.widthRatio = targetSize / chat.width
+                    transcript.batchReflow(() => {
+                        if (chat.bottomDocked) chatPanel.heightRatio = targetSize / chat.height
+                        else chatPanel.widthRatio = targetSize / chat.width
+                    })
                     placement.remember()
                 }
                 cancelGesture()
@@ -1657,8 +1708,10 @@ Item {
                 cancelGesture()
                 if (!(chat.bottomDocked ? chatPanel.heightRatio : chatPanel.widthRatio) && !chat.layoutError)
                     return
-                if (chat.bottomDocked) chatPanel.heightRatio = 0
-                else chatPanel.widthRatio = 0
+                transcript.batchReflow(() => {
+                    if (chat.bottomDocked) chatPanel.heightRatio = 0
+                    else chatPanel.widthRatio = 0
+                })
                 placement.remember()
             }
 
@@ -1710,26 +1763,25 @@ Item {
 
         Updates {
             id: updates
-            anchors.fill: parent
-            anchors.margins: chatPanel.margin
-            em: chatPanel.menuEm
+            x: 20; y: 20; width: 400; height: 400
+            em: 20
             active: chat.opened
             makeRequest: () => chat.createRequest()
             onStaleSession: chat.bridgeChanged()
             onRecheck: chat.checkHealth()
             onInstallingChanged: if (installing) chat.disarmView()
         }
+        SheetLayout { target: updates; bindEm: true }
 
         DocumentAccess {
             id: access
-            anchors.fill: parent
-            anchors.margins: chatPanel.margin
+            x: 20; y: 20; width: 400; height: 400
             visible: editing || choosing || history.editing || web.editing
             canChangeSettings: chat.actionsAvailable && !chat.penDown
             readScope: () => chat.tapScope()
             checkOwner: () => chat.verifyDocument()
-            em: chatPanel.menuEm
-            wide: chatPanel.split
+            em: 20
+            wide: false
             assistant: chat.assistant
             selectionOnly: chat.needsSelection
             hasSelection: pageContext.hasSelection
@@ -1778,11 +1830,12 @@ Item {
                 }
             }
         }
+        SheetLayout { target: access; bindEm: true; bindWide: true }
 
         Item {
+            id: modelSheet
             visible: chat.showModel
-            anchors.fill: parent
-            anchors.margins: chatPanel.margin
+            x: 20; y: 20; width: 400; height: 400
             Text {
                 height: chat.buttonHeight
                 verticalAlignment: Text.AlignVCenter
@@ -1821,6 +1874,7 @@ Item {
                 }
             }
         }
+        SheetLayout { target: modelSheet }
 
         Loader {
             id: reviewSheet
@@ -1840,8 +1894,7 @@ Item {
         Item {
             id: review
             visible: chat.reviewingView
-            anchors.fill: parent
-            anchors.margins: chatPanel.margin
+            x: 20; y: 20; width: 400; height: 400
             Text {
                 id: reviewTitle
                 text: "Review page image"
@@ -1899,6 +1952,7 @@ Item {
                 onClicked: pageContext.confirmView()
             }
         }
+        SheetLayout { target: review }
 
         Item {
             id: header
@@ -2133,9 +2187,10 @@ Item {
         Item {
             id: options
             visible: !!chat.sheet
-            anchors.fill: parent
-            anchors.margins: chatPanel.margin
-            readonly property int em: chatPanel.menuEm
+            x: 20; y: 20; width: 400; height: 400
+            property int em: 20
+            readonly property int gap: Math.round(em * 0.55)
+            function syncLayout() { optionsColumn.forceLayout() }
             Text {
                 objectName: "sheetTitle"
                 height: back.height
@@ -2155,8 +2210,9 @@ Item {
                 onActivated: chat.leaveSheet()
             }
             Column {
+                id: optionsColumn
                 width: parent.width
-                y: back.height + chat.gap
+                y: back.height + options.gap
                 SheetAction {
                     objectName: "newChat"
                     sourceSheet: "menu"
@@ -2182,9 +2238,11 @@ Item {
                     text: chat.bottomDocked ? "Side" : "Bottom"
                     detail: chat.bottomDocked ? "Move chat to the right side" : "Move chat below the page"
                     onActivated: {
-                        chat.leaveSheet()
                         chat.actionNote = ""
-                        chat.bottomDocked = !chat.bottomDocked
+                        transcript.batchReflow(() => {
+                            chat.leaveSheet()
+                            chat.bottomDocked = !chat.bottomDocked
+                        })
                         placement.remember()
                     }
                 }
@@ -2306,7 +2364,7 @@ Item {
                 Text {
                     visible: chat.sheet === "sharing"
                     width: parent.width
-                    topPadding: chat.gap
+                    topPadding: options.gap
                     text: (chat.reviewOnly ? "This review omits location data and earlier messages.\n" :
                            "Normal chat includes title, page and position when available.\n") + pageContext.label
                     textFormat: Text.PlainText
@@ -2317,6 +2375,7 @@ Item {
                 }
             }
         }
+        SheetLayout { target: options; bindEm: true }
         // Keep separate columns in typing and handwriting modes. Read uses
         // the freed space for the answer rather than leaving a blank editor.
         readonly property bool separateEditor: split && chat.mode !== "read"
@@ -2537,9 +2596,13 @@ Item {
                 id: keyboard
                 pressScope: () => chat.tapScope()
                 visible: chat.mode === "type"
-                width: parent.width
-                height: chat.mode === "type" ? parent.height : implicitHeight
-                em: chat.em
+                width: 400
+                height: implicitHeight
+                em: 20
+                readonly property bool layoutActive: chat.opened && chat.composing && chat.mode === "type"
+                Binding { when: keyboard.layoutActive; target: keyboard; property: "width"; value: editorArea.width; restoreMode: Binding.RestoreNone }
+                Binding { when: keyboard.layoutActive; target: keyboard; property: "height"; value: editorArea.height; restoreMode: Binding.RestoreNone }
+                Binding { when: keyboard.layoutActive; target: keyboard; property: "em"; value: chat.em; restoreMode: Binding.RestoreNone }
                 placeholder: chat.provider === "demo" ? "Try the offline demo…" :
                              chat.provider ? "Message " + chat.assistant + "…" : "Write a message…"
             }
@@ -2640,7 +2703,8 @@ Item {
                     id: ink
                     objectName: "inkSurface"
                     parent: inkSheet.visible ? largeSlot : inkSlot
-                    width: parent.width
+                    width: 400
+                    Binding { when: ink.visible; target: ink; property: "width"; value: ink.parent.width; restoreMode: Binding.RestoreNone }
                     onPointCountChanged: if (!chat.busy && !chat.changed) chat.errorText = ""
                 }
             }

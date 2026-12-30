@@ -29,7 +29,7 @@ func TestSceneSelectionGeometryAndPrivacy(t *testing.T) {
 		center := float32(h) / 2
 		valid := v6Join(paper, v6Node(-1, 1), v6Group(-1, -11, -13, 1),
 			v6Line(2, -11, 70, 15, 0, 0, center))
-		cropped, err := readSceneSelection(ctx, v6File(t, valid), box, region)
+		cropped, err := readSceneSelection(ctx, v6File(t, valid), box, region, 0)
 		if err != nil || len(cropped) > 512<<10 {
 			t.Fatalf("%dx%d: no bounded crop: %v", w, h, err)
 		}
@@ -51,9 +51,13 @@ func TestSceneSelectionGeometryAndPrivacy(t *testing.T) {
 			v6Group(-1, -20, -21, 0), v6Line(2, -20, 73, 15, 0, 100, center),
 			v6Line(2, -30, 74, 15, 0, 150, center),
 			v6Line(2, -11, 75, 15, 0, 200, center), v6Object(8, 1, -11, 75, 1, nil))
-		mixed, err := readSceneSelection(ctx, v6File(t, valid, private), box, region)
+		mixed, err := readSceneSelection(ctx, v6File(t, valid, private), box, region, 0)
 		if err != nil || !bytes.Equal(cropped, mixed) {
 			t.Fatalf("unselected content changed crop: %v", err)
+		}
+		withAspect, err := readSceneSelection(ctx, v6File(t, valid, private), box, region, float64(h)/float64(w))
+		if err != nil || !bytes.Equal(cropped, withAspect) {
+			t.Fatalf("nominal pageAspect changed crop: %v", err)
 		}
 	}
 }
@@ -65,7 +69,7 @@ func TestSceneSelectionClipsWithoutJoining(t *testing.T) {
 	region := &pdfRegion{Left: 652.0 / 1404, Top: 100.0 / 1872, Right: 752.0 / 1404, Bottom: 180.0 / 1872}
 	crop := func(lines ...[]byte) []byte {
 		t.Helper()
-		data, err := readSceneSelection(ctx, v6File(t, selectionPaper(1404, 1872), v6Join(lines...)), box, region)
+		data, err := readSceneSelection(ctx, v6File(t, selectionPaper(1404, 1872), v6Join(lines...)), box, region, 0)
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -110,10 +114,148 @@ func TestSceneSelectionNeverWidensForRounding(t *testing.T) {
 	paper := selectionPaper(1404, 1872)
 	for _, x := range []float32{0, 1} {
 		f := v6File(t, paper, v6Line(2, -1, 50, 15, 0, x, 600))
-		img, err := readSceneSelection(ctx, f, box, r)
+		img, err := readSceneSelection(ctx, f, box, r, 0)
 		if x == 0 && (err == nil || img != nil) || x == 1 && (err != nil || len(img) == 0) {
 			t.Fatal("selection changed to accommodate rounding")
 		}
+	}
+}
+
+func TestSceneSelectionScrolledPage(t *testing.T) {
+	ctx := context.Background()
+	const scroll = 1399.469387755102
+	for _, size := range [][2]uint32{{1404, 1872}, {1620, 2160}} {
+		w, h := float64(size[0]), float64(size[1])
+		hEff := h + scroll
+		aspect := hEff / w
+		paper := selectionPaper(size[0], size[1])
+		// One dot in the upper page and one dot below the nominal single-page height.
+		upperY := float32(h / 2)
+		lowerY := float32(h + 600)
+		scene := v6Join(paper, v6Node(-1, 1), v6Group(-1, -11, -13, 1),
+			v6Line(2, -11, 70, 15, 0, 0, upperY),
+			v6Line(2, -11, 71, 15, 0, 0, lowerY))
+		file := v6File(t, scene)
+
+		// Upper visible area on a vertically scrolled page: region normalized by hEff.
+		upperBox := selectionBox(-w/4, h/4, w/2, h/2)
+		upperRegion := &pdfRegion{Left: 0.25, Top: (h / 4) / hEff, Right: 0.75, Bottom: (3 * h / 4) / hEff}
+		if img, err := readSceneSelection(ctx, file, upperBox, upperRegion, 0); err == nil || img != nil {
+			t.Fatalf("%dx%d: scrolled page without pageAspect should fail closed", size[0], size[1])
+		}
+		upperPNG, err := readSceneSelection(ctx, file, upperBox, upperRegion, aspect)
+		if err != nil || len(upperPNG) == 0 {
+			t.Fatalf("%dx%d: scrolled upper crop failed: %v", size[0], size[1], err)
+		}
+		upperImg, err := png.Decode(bytes.NewReader(upperPNG))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if red, _, _, _ := upperImg.At(upperImg.Bounds().Dx()/2, upperImg.Bounds().Dy()/2).RGBA(); red != 0 {
+			t.Fatalf("%dx%d: upper scrolled dot not centered", size[0], size[1])
+		}
+
+		// Lower scrolled area entirely below y = h: only lower dot may appear.
+		lowerTop, lowerH := h+200, 800.0
+		lowerBox := selectionBox(-w/4, lowerTop, w/2, lowerH)
+		lowerRegion := &pdfRegion{Left: 0.25, Top: lowerTop / hEff, Right: 0.75, Bottom: (lowerTop + lowerH) / hEff}
+		lowerPNG, err := readSceneSelection(ctx, file, lowerBox, lowerRegion, aspect)
+		if err != nil || len(lowerPNG) == 0 {
+			t.Fatalf("%dx%d: scrolled lower crop failed: %v", size[0], size[1], err)
+		}
+		lowerImg, err := png.Decode(bytes.NewReader(lowerPNG))
+		if err != nil {
+			t.Fatal(err)
+		}
+		if red, _, _, _ := lowerImg.At(lowerImg.Bounds().Dx()/2, lowerImg.Bounds().Dy()/2).RGBA(); red != 0 {
+			t.Fatalf("%dx%d: lower scrolled dot not centered", size[0], size[1])
+		}
+		// Upper dot outside the lower crop must not change the PNG bytes.
+		lowerOnly := v6Join(paper, v6Node(-1, 1), v6Group(-1, -11, -13, 1),
+			v6Line(2, -11, 71, 15, 0, 0, lowerY))
+		cleanPNG, err := readSceneSelection(ctx, v6File(t, lowerOnly), lowerBox, lowerRegion, aspect)
+		if err != nil || !bytes.Equal(lowerPNG, cleanPNG) {
+			t.Fatalf("%dx%d: upper stroke affected lower scrolled crop: %v", size[0], size[1], err)
+		}
+	}
+
+	// Fail-closed rejections even with pageAspect present.
+	proPaper := selectionPaper(1620, 2160)
+	rm2Paper := selectionPaper(1404, 1872)
+	proLine := v6Line(2, -1, 50, 15, 0, -300, 800, 0, 800)
+	rm2Line := v6Line(2, -1, 50, 15, 0, -300, 800, 0, 800)
+	for name, tc := range map[string]struct {
+		data   []byte
+		box    *viewport
+		region *pdfRegion
+		aspect float64
+	}{
+		"transposed rmemu 2160x1620": {
+			data:   v6Join(proPaper, proLine),
+			box:    selectionBox(-702, 0, 618, 1620),
+			region: &pdfRegion{Left: 378.0 / 2160, Top: 0, Right: 996.0 / 2160, Bottom: 1},
+			aspect: 1620.0 / 2160,
+		},
+		"transposed physical 2160x1620": {
+			data:   v6Join(proPaper, proLine),
+			box:    selectionBox(-810, 0, 713, 1620),
+			region: &pdfRegion{Left: 270.0 / 2160, Top: 0, Right: 983.0 / 2160, Bottom: 1},
+			aspect: 1620.0 / 2160,
+		},
+		"rmemu 1404 view vs 1620 scene": {
+			data:   v6Join(proPaper, proLine),
+			box:    selectionBox(-702, 0, 618, 1872),
+			region: &pdfRegion{Left: 0, Top: 0, Right: 618.0 / 1404, Bottom: 1},
+			aspect: 1872.0 / 1404,
+		},
+		"non-isotropic vertical stretch": {
+			data:   v6Join(rm2Paper, rm2Line),
+			box:    selectionBox(-351, 936, 702, 936), // sy = 2*sx on unscrolled 1404x1872
+			region: &pdfRegion{Left: 0.25, Top: 0.25, Right: 0.75, Bottom: 0.5},
+			aspect: 1872.0 / 1404,
+		},
+		"shrunk border height": {
+			data:   v6Join(rm2Paper, rm2Line),
+			box:    selectionBox(-351, 450, 702, 900),
+			region: &pdfRegion{Left: 0.25, Top: 0.25, Right: 0.75, Bottom: 0.75},
+			aspect: 1800.0 / 1404,
+		},
+		"shifted y origin": {
+			data:   v6Join(rm2Paper, rm2Line),
+			box:    selectionBox(-351, 850, 702, 800), // Sy0 = +50 on hEff = 3200
+			region: &pdfRegion{Left: 0.25, Top: 0.25, Right: 0.75, Bottom: 0.5},
+			aspect: 3200.0 / 1404,
+		},
+		"negative aspect": {
+			data:   v6Join(rm2Paper, rm2Line),
+			box:    selectionBox(-351, 468, 702, 936),
+			region: &pdfRegion{Left: 0.25, Top: 0.25, Right: 0.75, Bottom: 0.75},
+			aspect: -1,
+		},
+		"NaN aspect": {
+			data:   v6Join(rm2Paper, rm2Line),
+			box:    selectionBox(-351, 468, 702, 936),
+			region: &pdfRegion{Left: 0.25, Top: 0.25, Right: 0.75, Bottom: 0.75},
+			aspect: math.NaN(),
+		},
+		"Inf aspect": {
+			data:   v6Join(rm2Paper, rm2Line),
+			box:    selectionBox(-351, 468, 702, 936),
+			region: &pdfRegion{Left: 0.25, Top: 0.25, Right: 0.75, Bottom: 0.75},
+			aspect: math.Inf(1),
+		},
+		"huge hEff overflow": {
+			data:   v6Join(rm2Paper, rm2Line),
+			box:    selectionBox(-351, 0, 702, 1000),
+			region: &pdfRegion{Left: 0.25, Top: 0, Right: 0.75, Bottom: 1000.0 / (1404 * 1000)},
+			aspect: 1000, // w * aspect = 1,404,000 > 1e6
+		},
+	} {
+		t.Run(name, func(t *testing.T) {
+			if img, err := readSceneSelection(ctx, v6File(t, tc.data), tc.box, tc.region, tc.aspect); err == nil || img != nil {
+				t.Fatalf("%s unexpectedly accepted", name)
+			}
+		})
 	}
 }
 
@@ -127,13 +269,13 @@ func TestSceneSelectionRefusesAmbiguity(t *testing.T) {
 	for _, bad := range []*viewport{nil, {}, selectionBox(-351, 468, 0, 936), selectionBox(-351, 468, 702, -936),
 		selectionBox(-350, 468, 702, 936), selectionBox(-351, 468, 701, 936), selectionBox(-351, 468, 702, 935),
 		selectionBox(math.NaN(), 468, 702, 936), selectionBox(-351, 468, 702, math.Inf(1))} {
-		if img, err := readSceneSelection(ctx, file, bad, r); err == nil || img != nil {
+		if img, err := readSceneSelection(ctx, file, bad, r, 0); err == nil || img != nil {
 			t.Fatal("invalid or mismatched scene viewport accepted")
 		}
 	}
 	for _, bad := range []*pdfRegion{nil, {}, {Left: .25, Top: .24, Right: .75, Bottom: .75},
 		{Left: -1, Top: .25, Right: .75, Bottom: .75}, {Left: .25, Top: .25, Right: math.NaN(), Bottom: .75}} {
-		if img, err := readSceneSelection(ctx, file, box, bad); err == nil || img != nil {
+		if img, err := readSceneSelection(ctx, file, box, bad, 0); err == nil || img != nil {
 			t.Fatal("invalid or mismatched page-relative selection accepted")
 		}
 	}
@@ -157,7 +299,7 @@ func TestSceneSelectionRefusesAmbiguity(t *testing.T) {
 		"NaN":               v6Join(paper, line, v6Line(2, -1, 51, 15, 0, float32(math.NaN()), 0)),
 	} {
 		t.Run(name, func(t *testing.T) {
-			img, err := readSceneSelection(ctx, v6File(t, data), box, r)
+			img, err := readSceneSelection(ctx, v6File(t, data), box, r, 0)
 			if err == nil || img != nil || strings.Contains(err.Error(), "PRIVATE") {
 				t.Fatal("ambiguous scene returned data")
 			}
@@ -165,7 +307,7 @@ func TestSceneSelectionRefusesAmbiguity(t *testing.T) {
 	}
 	canceled, cancel := context.WithCancel(ctx)
 	cancel()
-	if img, err := readSceneSelection(canceled, file, box, r); !errors.Is(err, context.Canceled) || img != nil {
+	if img, err := readSceneSelection(canceled, file, box, r, 0); !errors.Is(err, context.Canceled) || img != nil {
 		t.Fatal("cancellation ignored")
 	}
 	var zigzag []float32
@@ -173,7 +315,7 @@ func TestSceneSelectionRefusesAmbiguity(t *testing.T) {
 		zigzag = append(zigzag, -500, 936, 500, 936)
 	}
 	large := v6File(t, paper, v6Line(2, -1, 52, 15, 0, zigzag...))
-	if img, err := readSceneSelection(ctx, large, box, r); !errors.Is(err, errSceneLimit) || img != nil {
+	if img, err := readSceneSelection(ctx, large, box, r, 0); !errors.Is(err, errSceneLimit) || img != nil {
 		t.Fatal("drawing work limit ignored")
 	}
 }
