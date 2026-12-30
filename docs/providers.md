@@ -38,9 +38,10 @@ Even with a local model, an eligible standalone install can contact GitHub for [
 
 Tap the active **provider name → Connections**. This option requires a matching InkBot panel and verified standalone or Vellum service. If it's missing, use your original setup method. Home Manager and directly launched bridges keep their own provider configuration.
 
-- **Switch:** Choose a saved provider or **Offline demo**. Review the destination, model when shown, tool access and billing. Scroll through the notice, then tap the confirmation button, for example **Use OpenRouter**. No test question is sent. A successful switch starts a new session, clears the previous draft and any prepared saved-content review, and opens the selected profile’s history. Copy unsaved replies or drafts first. **Cancel** keeps the current chat. Finish any pending update or history save before switching.
+- **Switch:** Choose a saved provider or **Offline demo**. Review the destination, model when shown, tool access, any custom timeout or token limit, and billing. Scroll through the notice, then tap the confirmation button, for example **Use OpenRouter**. No test question is sent. A successful switch starts a new session, clears the previous draft and any prepared saved-content review, and opens the selected profile’s history, queued drafts and study deck. Copy unsaved replies or drafts first. **Cancel** keeps the current chat. Finish any pending update or history save before switching.
+- **Test connection (non-sending):** Tap **Test connection** on the review or active connection screen to run a bounded, read-only `GET /models` reachability check against that saved profile (offline demo and ChatGPT plan are checked locally only). No prompt is sent, no inference is billed, redirects are not followed, and API keys are never echoed. Testing does not activate a profile or invalidate a pending review.
 - **ChatGPT plan:** Only an existing sign-in can be reused. For a new sign-in, use the computer wizard or [setup over SSH](setup.md#use-the-wizard-without-the-installer). Never type a ChatGPT token into an API key field.
-- **First API profile:** Choose Claude API, OpenAI API, OpenRouter or Custom server, then **Create profile**. Enter the model ID, not a key. For a custom server enter its trusted API base URL first. The tablet editor restricts unencrypted HTTP to approved private, loopback or Tailscale IPv4 literals with separate consent. Use computer setup for IPv6. **Tools** starts off where offered; enabling it still respects your Sharing settings and does not grant Exa Web access. Use only that provider’s own key in the **hidden** key field. A custom server can be keyless.
+- **First API profile & named custom presets:** Choose Claude API, OpenAI API, OpenRouter or Custom server, then **Create profile**. Under **Custom server**, you can also save up to **8 named custom presets** (for example `spark` or `ollama`), each with its own isolated chat history, queued drafts and study decks, plus optional bounded **timeout** (`30`–`600` seconds; default `95`s) and **max tokens** (`256`–`16384`; default `1024`) for slower local reasoning models. Inactive named custom presets can be deleted from Connections without affecting chat history. Enter the model ID, not a key. For a custom server enter its trusted API base URL first. The tablet editor restricts unencrypted HTTP to approved private, loopback or Tailscale IPv4 literals with separate consent. Use computer setup for IPv6. **Tools** starts off where offered; enabling it still respects your Sharing settings and does not grant Exa Web access. Use only that provider’s own key in the **hidden** key field. A custom server can be keyless.
 - **Save profile only** stores the new settings locally without encryption. It does not switch connections. Tap **Review profile**, then explicitly choose **Use** to switch. To replace an existing profile, use computer setup. Canceling, leaving the editor or losing focus before saving discards the entry. After leaving the form, tap **Type** before using a hardware keyboard in chat again. This keeps stray key presses out of your draft.
 
 If saving or switching is interrupted, reopen InkBot and check the active provider before trying again. A missing confirmation doesn’t prove nothing changed. Don't repeat a live question just to test settings; **Send** may cost money. Switching doesn't revoke credentials. Check **Sharing** and **Chats** before sending.
@@ -160,14 +161,39 @@ Reopen InkBot. If it reports a changed connection, [reset the stale panel](manua
 
 A custom server need not be local and can log or forward data. As with other live modes, ordinary requests can include recent history, ink and available title, page and position. When enabled, document tools can share the logical notebook path and return excerpts on demand. Unlike 0.7.1 and 0.8.0, **Search library** and **Saved images** now start on when available and follow your saved preferences. Set `tools` to `false` to disable both document tools and web search for this profile. Tool rounds can cause multiple billable model requests. Review [what leaves the tablet](manual.md#using-the-panel-and-what-leaves-the-tablet) before using sensitive material.
 
+### Tailscale / DGX Spark local companion recipe
+
+To pair InkBot with a local OpenAI-compatible server (such as vLLM, llama.cpp or Ollama on a DGX Spark or workstation over Tailscale):
+
+1. Start your server on the companion machine bound to its Tailscale interface (for example `100.64.0.12:8000` exposing `/v1/models` and `/v1/chat/completions`), and verify the tablet can reach it over Tailscale.
+2. On the tablet, open **provider name → Connections → Custom server → Add custom profile**, or create `/home/root/.config/inkbot-custom/spark.json` (`0700` dir, `0600` file):
+
+   ```json
+   {
+     "model": "qwen3-32b",
+     "base_url": "http://100.64.0.12:8000/v1",
+     "allow_http": true,
+     "tools": true,
+     "timeout_seconds": 300,
+     "max_tokens": 4096
+   }
+   ```
+
+   Use HTTPS when serving with a trusted Tailscale/TLS certificate (omit `allow_http`). Set `timeout_seconds` (`30`–`600`) and `max_tokens` (`256`–`16384`) higher if your local reasoning model needs longer thinking budgets; existing profiles keep the `95`s / `1024`-token defaults so cloud APIs never incur surprise billing.
+3. Tap **Test connection** to verify `GET /v1/models` reachability and confirm your model ID is listed (zero prompt sent), then tap **Use** to activate the preset.
+4. **For strictly local-only usage (zero external internet requests):**
+   - Turn **Daily checks** off under **Menu → Updates** so standalone InkBot does not contact GitHub on panel open.
+   - Keep **Sharing → Web** set to **Off** (or set `"tools": false` in the preset) so InkBot never sends search queries to Exa.
+
 ## Private files and offline validation
 
-Chat requests never supply keys or server addresses. The separate Connections form can submit a new API profile to the local bridge, but it never receives saved keys. The bridge reads the selected profile at startup or when you explicitly review and switch. Generated mode files contain only the provider flag. The three profile files are separate from Claude's `inkbot.env` and the ChatGPT sign-in directory:
+Chat requests never supply keys or server addresses. The separate Connections form can submit a new API profile to the local bridge, but it never receives saved keys. The bridge reads the selected profile at startup or when you explicitly review and switch. Generated mode files contain only the provider flag. The profile files are separate from Claude's `inkbot.env` and the ChatGPT sign-in directory:
 
 ```text
 /home/root/.config/inkbot-providers/openai.json
 /home/root/.config/inkbot-providers/openrouter.json
 /home/root/.config/inkbot-providers/custom.json
+/home/root/.config/inkbot-custom/<name>.json
 ```
 
 The hidden prompt requires an interactive terminal and `stty` (use `ssh -t` for a remote command). Alternatively, create just the file you need using a private editor over SSH. Use a **root-owned directory, mode `0700`**, and **root-owned regular files, mode `0600` from creation**. Don't use links, shared writable parents, editor backups or a synced folder. Anyone with root access can read the settings. On a computer the same paths are relative to your own home directory, owned by your user.
@@ -193,7 +219,9 @@ Use one JSON object, at most 16 KiB, with unique, case-sensitive fields:
 | `base_url` | Required only for `custom`. Do not set for public API profiles. |
 | `allow_http` | `custom` only: must be `true` to acknowledge plaintext HTTP. Omit for HTTPS. |
 | `disable_streaming` | `custom` only: set `true` for a server that requires non-streaming requests. Default `false`. |
+| `timeout_seconds` | `custom` only: optional integer `30`–`600` seconds for slower local or reasoning models. Default `95`. |
+| `max_tokens` | `custom` only: optional integer `256`–`16384` output token budget. Default `1024`. |
 
-To validate without starting the bridge or contacting a provider, run e.g. `/home/root/inkbot/inkbot -provider custom -check-profile`. Success is silent. The equivalent standalone setup and run flags are `-provider custom -configure` and `-provider custom`.
+To validate without starting the bridge or contacting a provider, run e.g. `/home/root/inkbot/inkbot -provider custom -check-profile` (or `-provider custom:spark -check-profile`). Success is silent. The equivalent standalone setup and run flags are `-provider custom -configure` and `-provider custom`.
 
-**Removal:** `stop`, manual uninstall and normal Vellum removal preserve profiles and local chat history. Before removing an API profile, use **Chats** in the original documents to delete any chats you don’t want to keep while that profile is still active. Then stop the bridge and remove its JSON file. Deleting the file alone does **not** erase chats. To delete saved chats for every profile, [erase all histories](manual.md#stop-roll-back-or-uninstall) before uninstalling. `vellum purge inkbot` also removes recognized local chats, private profiles, the Claude key and local ChatGPT settings. Ordinary removal and upgrades preserve Web and Document access preferences. An explicit Vellum purge clears recognized preferences. After reinstalling 0.15.0, missing document permissions default on; a missing Web preference requires a new choice. Deleting a local file doesn't revoke a key or plan grant. Revoke unused API keys with their issuers and use `inkbot.sh logout` for ChatGPT before uninstalling.
+**Removal & rollback:** `stop`, manual uninstall and normal Vellum removal preserve profiles, custom presets, local chat history, queued drafts and study decks. Older InkBot versions (`0.15.0` and earlier) safely ignore `/home/root/.config/inkbot-custom/`, `inkbot-drafts/` and `inkbot-study/` on rollback (omit `timeout_seconds` and `max_tokens` from default `custom.json` if rolling back directly to `0.15.0` with `custom` active). Before removing an API profile, use **Chats** in the original documents to delete any chats you don’t want to keep while that profile is still active. Then stop the bridge and remove its JSON file. Deleting the file alone does **not** erase chats. To delete saved chats, queued drafts and study decks for every profile, [erase all local data](manual.md#stop-roll-back-or-uninstall) before uninstalling. `vellum purge inkbot` also removes recognized local chats, queued drafts, study decks, private profiles, custom presets, the Claude key and local ChatGPT settings. Ordinary removal and upgrades preserve Web and Document access preferences. An explicit Vellum purge clears recognized preferences. After reinstalling, missing document permissions default on; a missing Web preference requires a new choice. Deleting a local file doesn't revoke a key or plan grant. Revoke unused API keys with their issuers and use `inkbot.sh logout` for ChatGPT before uninstalling.

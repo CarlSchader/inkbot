@@ -21,8 +21,11 @@ let
       ../tests/tst_Streaming.qml
       ../tests/tst_actions.qml
       ../tests/tst_connections.qml
+      (pkgs.lib.fileset.maybeMissing ../tests/tst_custom_profiles.qml)
+      (pkgs.lib.fileset.maybeMissing ../tests/tst_drafts.qml)
       ../tests/tst_history.qml
       ../tests/tst_context.qml
+      (pkgs.lib.fileset.maybeMissing ../tests/tst_study.qml)
       ../tests/tst_update.qml
       (pkgs.lib.fileset.fileFilter (file: file.hasExt "qml") ../ui/tests)
     ];

@@ -234,6 +234,14 @@ Tap **Chats** to browse the current profile’s chats, newest first. To go strai
 
 Each document and profile can keep up to 32 chats sharing 2 MiB. A chat keeps up to 20 recent exchanges; older pairs in the active chat can drop off sooner to fit the byte limit. Up to 1,024 page references per chat remain searchable even after earlier exchanges drop off. Across profiles, the limit is 512 records (including opt-outs) and 64 MiB. InkBot won’t delete a different chat to make room. If you see **Not saved** or a [save error](#troubleshooting-and-development), treat changes as temporary.
 
+### Offline draft queue
+
+When writing without internet access — or whenever you want to park a question for later — save your current typed or ink draft into the local **Drafts** queue (from **Tools → Drafts** or the **Save draft for later** option after an offline send error).
+
+- **Local and explicit-Send only:** InkBot **never auto-sends** queued drafts when Wi-Fi returns. Loading a queued draft places its text and ink back into the composer so you can check **Sharing** and explicitly tap **Send**.
+- **Storage and limits:** Up to **8 queued drafts per document and provider profile** are stored locally without encryption in root-only `0600` files under `/home/root/.config/inkbot-drafts/` (max 1 MiB per document, 16 MiB total). Queued drafts survive sleep, document switches and reboots, and stay strictly isolated by document and provider profile. Page images, selections, review tickets and one-turn grants are not stored in drafts.
+- **Cleanup and rollback:** Delete individual drafts from the queue, or clear all drafts for a document. `inkbot history-purge` and `vellum purge inkbot` validate and remove recognized drafts alongside local chats. Older InkBot versions ignore `/home/root/.config/inkbot-drafts/` safely on rollback.
+
 ### Upgrading chat history
 
 Back up the private history directory securely before upgrading. Versions 0.11.0 through 0.15.0 use the same multi-chat format. A pre-0.11.0 chat opens as one conversation. Older files didn’t record pages: **Page unknown** means no page was recorded. Any date for an older file is its file date, not a verified message time. Existing opt-outs stay off.
@@ -274,6 +282,14 @@ To ask one question without including the rest of the chat, save the document an
 **Cancel or retry:** **Cancel** keeps your draft. A prepared review expires after two minutes. A focus, page, layout or permission change can invalidate it sooner. After a canceled preview or failed request, use **Review** in the footer or **Tools + → Review saved content** to start again. If the bridge is unavailable, reconnect and reopen InkBot first. A fresh **Send once** can cost extra. To return to ordinary chat, choose **Leave review · restore normal sharing**. This sends nothing and remains available if you erase the draft or turn off Saved text. Check **Sharing** before your next send.
 
 **History still applies.** With saving on, InkBot stores the completed question and reply locally without encryption, not the preview as a separate attachment. The reply may quote reviewed material. A later ordinary question can include that exchange, even with saving off. [Manage saved chats](#local-chat-history)
+
+### Study mode (Quiz me and Flashcards)
+
+In a live chat with document tools and **Sharing → Document access → Saved text** on, open **Tools → Study** to generate concise **Quiz me** Q/A items or **Flashcards** grounded in the open saved page, a circled selection or an EPUB chapter.
+
+- **Strict permissions:** Study generation is disabled in demo mode, when profile tools are off, and whenever **Saved text** is turned off. Generation reads **text only** from the authorized page, selection or chapter (no library search, no web search, no page images and no prior chat history are sent to the model).
+- **Local deck storage:** Each document and provider profile keeps one bounded deck (up to **12 cards**, front ≤ 512 bytes, back ≤ 1,024 bytes) stored locally without encryption in root-only `0600` files under `/home/root/.config/inkbot-study/`. Use **Show answer**, **Next / Prev** and explicit **Clear deck** inside the Study view. Viewing or clearing an already saved deck works locally even if **Saved text** is later turned off.
+- **Cleanup and rollback:** `inkbot history-purge` and `vellum purge inkbot` validate and remove recognized study decks alongside local chats and drafts. Older InkBot versions ignore `/home/root/.config/inkbot-study/` safely on rollback.
 
 ### Circle and ask
 
@@ -376,17 +392,17 @@ Save your work first. Run on the tablet:
 
 reManager's **Start without mods** is equivalent to `xovi/stock`. Stopping the bridge alone doesn't unload the QMD. **Manual uninstall and normal Vellum removal preserve chat history, API profiles and ChatGPT authorization.** Run `/home/root/inkbot/inkbot.sh logout` before uninstalling to revoke ChatGPT access.
 
-**Optional: erase all local chats.** On a standalone, manual or Vellum tablet installation, after stopping InkBot and **before uninstalling**, run this in the tablet SSH shell only if you intend to erase **chat history for all documents and profiles**, including old accounts and demo:
+**Optional: erase all local chats, queued drafts and study decks.** On a standalone, manual or Vellum tablet installation, after stopping InkBot and **before uninstalling**, run this in the tablet SSH shell only if you intend to erase **chat history, queued drafts and study decks for all documents and profiles**, including old accounts and demo:
 
 ```sh
 HOME=/home/root /home/root/inkbot/inkbot history-purge
 ```
 
-This also removes History opt-outs, so saving defaults to on next time. It doesn't revoke credentials or delete notebooks. If the command fails, don't assume everything was erased. Check for [interrupted saves](#troubleshooting-and-development) before retrying.
+This also removes History opt-outs, so saving defaults to on next time. It doesn't revoke credentials or delete notebooks. If the command fails, don't assume everything was erased. Check `/home/root/.config/inkbot-{history,drafts,study}` for [interrupted saves](#troubleshooting-and-development) before retrying.
 
 To remove InkBot or migrate to the other method:
 
-- **Vellum / reManager:** `vellum del inkbot` removes the package and its generated links, keeping the key. Use `vellum purge inkbot` **instead** to also remove recognized local chats, saved profiles, the key and ChatGPT settings. Purge also removes recognized layout, Web and Document access preferences. After reinstalling 0.15.0, missing document permissions default on. A missing Web preference requires a new choice. Check any warning about files left behind. Purge cannot revoke remote access. Review dependent package removals first: uninstalling XOVI can affect other mods. The manual uninstaller refuses a Vellum-managed app.
+- **Vellum / reManager:** `vellum del inkbot` removes the package and its generated links, keeping the key. Use `vellum purge inkbot` **instead** to also remove recognized local chats, queued drafts, study decks, saved profiles, custom presets, the key and ChatGPT settings. Purge also removes recognized layout, Web and Document access preferences. After reinstalling, missing document permissions default on. A missing Web preference requires a new choice. Check any warning about files left behind. Purge cannot revoke remote access. Review dependent package removals first: uninstalling XOVI can affect other mods. The manual uninstaller refuses a Vellum-managed app.
 - **Manual:** `/home/root/inkbot/inkbot.sh uninstall` removes app files and the QMD link. It keeps the key. If no longer needed, delete `/home/root/.config/inkbot.env` separately. Removing a local key doesn't revoke it with Anthropic.
 - **Collision on install:** Vellum may have unpacked private files even if a conflicting manual install blocked activation. If `vellum info -e inkbot` reports it installed, remove the failed package with `vellum del inkbot`, then remove the manual install and retry. Don't force-overwrite files or symlinks.
 

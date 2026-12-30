@@ -11,11 +11,13 @@ import (
 // Only this projection is suitable for a review. Never marshal a provider's
 // settings, a plan registration, the URL path or a credential fingerprint.
 type connectionLabel struct {
-	Provider  string `json:"provider"`
-	Model     string `json:"model,omitempty"`
-	Authority string `json:"authority,omitempty"`
-	HTTP      bool   `json:"insecureHTTP,omitempty"`
-	Tools     bool   `json:"tools"`
+	Provider       string `json:"provider"`
+	Model          string `json:"model,omitempty"`
+	Authority      string `json:"authority,omitempty"`
+	HTTP           bool   `json:"insecureHTTP,omitempty"`
+	Tools          bool   `json:"tools"`
+	TimeoutSeconds int    `json:"timeoutSeconds,omitempty"`
+	MaxTokens      int    `json:"maxTokens,omitempty"`
 }
 
 var (
@@ -120,12 +122,48 @@ func savedConnection(provider string) (*bridge, connectionLabel) {
 		l.model(s.Model, s.Tokens.Access, s.Tokens.Refresh, s.Tokens.ID, s.Active, s.account(s.Active).Subject)
 	default:
 		p, err := loadProviderProfile(provider)
-		if err != nil || provider == "custom" && !l.custom(p) {
+		if err != nil || isCustomProvider(provider) && !l.custom(p) {
 			return nil, connectionLabel{}
 		}
 		b.completions = newCompletionsClient(p)
 		l.Tools = p.Tools
+		l.TimeoutSeconds = p.TimeoutSeconds
+		l.MaxTokens = p.MaxTokens
 		l.model(p.Model, p.APIKey)
 	}
 	return b, l
+}
+
+type customPresetSummary struct {
+	Provider       string `json:"provider"`
+	Name           string `json:"name"`
+	Model          string `json:"model,omitempty"`
+	Authority      string `json:"authority"`
+	HTTP           bool   `json:"insecureHTTP,omitempty"`
+	Tools          bool   `json:"tools"`
+	Streaming      bool   `json:"streaming"`
+	TimeoutSeconds int    `json:"timeoutSeconds,omitempty"`
+	MaxTokens      int    `json:"maxTokens,omitempty"`
+}
+
+func customPresetProjection(p providerProfile) (customPresetSummary, bool) {
+	if p.Provider != "custom" || p.CustomName == "" {
+		return customPresetSummary{}, false
+	}
+	label := connectionLabel{Provider: "custom:" + p.CustomName, Tools: p.Tools}
+	if !label.custom(p) {
+		return customPresetSummary{}, false
+	}
+	label.model(p.Model, p.APIKey)
+	return customPresetSummary{
+		Provider:       label.Provider,
+		Name:           p.CustomName,
+		Model:          label.Model,
+		Authority:      label.Authority,
+		HTTP:           label.HTTP,
+		Tools:          p.Tools,
+		Streaming:      !p.DisableStreaming,
+		TimeoutSeconds: p.TimeoutSeconds,
+		MaxTokens:      p.MaxTokens,
+	}, true
 }

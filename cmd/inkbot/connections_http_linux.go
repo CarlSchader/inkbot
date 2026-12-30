@@ -90,9 +90,7 @@ func (c *connectionSwitch) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusRequestEntityTooLarge, "Invalid connection request size.")
 		return
 	}
-	ctx, cancel := context.WithTimeout(r.Context(), 5*time.Second)
-	defer cancel()
-	result, issue := c.action(ctx, raw)
+	result, issue := c.action(r.Context(), raw)
 	if issue != nil {
 		connectionFailure(w, issue)
 		return
@@ -109,7 +107,7 @@ func connectionFailure(w http.ResponseWriter, p *problem) {
 
 // Only the write-only Save step accepts settings. It cannot name a provider:
 // the previous Create binds that decision. Never echo a submitted field.
-func (c *connectionSwitch) action(ctx context.Context, raw []byte) (any, *problem) {
+func (c *connectionSwitch) action(parent context.Context, raw []byte) (any, *problem) {
 	var session, action, provider, ticket string
 	var settings json.RawMessage
 	fields := map[string]any{"session": &session, "action": &action, "provider": &provider, "ticket": &ticket, "settings": &settings}
@@ -117,13 +115,28 @@ func (c *connectionSwitch) action(ctx context.Context, raw []byte) (any, *proble
 	if !utf8.Valid(raw) || readChatObject(d, fields) != nil || len(bytes.TrimSpace(raw[d.InputOffset():])) != 0 || !validRequestID(session) {
 		return nil, connectionInvalid
 	}
-	if len(fields) == 2 && (provider == "demo" || provider == "chatgpt" || provider == "anthropic" || validProfileName(provider)) {
+	timeout := 5 * time.Second
+	if action == "test" {
+		timeout = 8 * time.Second
+	}
+	ctx, cancel := context.WithTimeout(parent, timeout)
+	defer cancel()
+	if action == "list_custom" && len(fields) == 3 {
+		return c.listCustom(ctx, session)
+	}
+	if len(fields) == 2 && validConnectionTarget(provider) {
 		switch action {
 		case "review":
 			return c.review(ctx, session, provider)
 		case "create":
 			id, issue := c.beginCreate(ctx, session, provider)
 			return map[string]string{"ticket": id}, issue
+		case "test":
+			return c.testConnection(ctx, session, provider)
+		case "delete_custom":
+			if _, ok := parseCustomPreset(provider); ok {
+				return map[string]bool{"ok": true}, c.deleteCustom(ctx, session, provider)
+			}
 		}
 	}
 	if validRequestID(ticket) {

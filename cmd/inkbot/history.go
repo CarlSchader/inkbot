@@ -73,7 +73,10 @@ func (b *bridge) historyScope() (string, error) {
 		if !validProfileName(p.Provider) || p.Endpoint == "" || p.Model == "" || (p.APIKey == "" && p.Provider != "custom") {
 			return "", errLogin
 		}
-		return historyDigest(p.Provider, p.Endpoint, p.Model, p.APIKey, strconv.FormatBool(p.Tools), strconv.FormatBool(p.DisableStreaming)), nil
+		if p.CustomName == "" && p.TimeoutSeconds == 0 && p.MaxTokens == 0 {
+			return historyDigest(p.Provider, p.Endpoint, p.Model, p.APIKey, strconv.FormatBool(p.Tools), strconv.FormatBool(p.DisableStreaming)), nil
+		}
+		return historyDigest(p.Provider, p.Endpoint, p.Model, p.APIKey, strconv.FormatBool(p.Tools), strconv.FormatBool(p.DisableStreaming), p.CustomName, strconv.Itoa(p.TimeoutSeconds), strconv.Itoa(p.MaxTokens)), nil
 	case b.api.key != "" && b.api.model != "" && b.api.endpoint != "":
 		return historyDigest("anthropic", b.api.endpoint, b.api.model, b.api.key), nil
 	}
@@ -147,7 +150,9 @@ func runHistoryPurge() bool {
 	if err != nil {
 		return false
 	}
-	return purgeHistory(filepath.Join(config, historyDirName)) == nil
+	return purgeHistory(filepath.Join(config, historyDirName)) == nil &&
+		purgeDrafts(filepath.Join(config, draftsDirName)) == nil &&
+		purgeStudy(filepath.Join(config, studyDirName)) == nil
 }
 
 type historyMessages []message

@@ -37,6 +37,8 @@ type bridge struct {
 	reviews     contextTickets
 	updates     *updateManager
 	history     *historyStore
+	drafts      *draftStore
+	study       *studyStore
 	layout      layoutSettings
 	access      documentSettings
 	web         webSettings
@@ -60,6 +62,20 @@ func (b *bridge) provider() string {
 	return "anthropic"
 }
 
+func (b *bridge) activeConnection() string {
+	if b.completions != nil && b.completions.profile.CustomName != "" {
+		return "custom:" + b.completions.profile.CustomName
+	}
+	return b.provider()
+}
+
+func (b *bridge) chatTimeout() time.Duration {
+	if b.completions != nil && b.completions.profile.TimeoutSeconds > 0 {
+		return time.Duration(b.completions.profile.TimeoutSeconds) * time.Second
+	}
+	return defaultChatTimeout * time.Second
+}
+
 // Report the actual running model, not an on-disk replacement or a catalog
 // guess. A manually configured credential or URL is not a public model ID.
 func (b *bridge) runningOpenRouterModel() string {
@@ -68,6 +84,17 @@ func (b *bridge) runningOpenRouterModel() string {
 	}
 	p := b.completions.profile
 	if !validOpenRouterID(p.Model) || (p.APIKey != "" && strings.Contains(p.Model, p.APIKey)) {
+		return ""
+	}
+	return p.Model
+}
+
+func (b *bridge) runningCustomModel() string {
+	if b.provider() != "custom" || b.completions == nil {
+		return ""
+	}
+	p := b.completions.profile
+	if !validOpenRouterID(p.Model) || !publicConnectionValue(p.Model, p.APIKey) {
 		return ""
 	}
 	return p.Model
@@ -195,6 +222,25 @@ func (b *bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if v := r.Header.Values("X-InkBot-Connections"); b.connections && len(v) == 1 && v[0] == "1" {
 			health["connections"] = true
 		}
+		if v := r.Header.Values("X-InkBot-Custom"); len(v) == 1 && v[0] == "1" {
+			if b.connections {
+				health["customProfiles"] = true
+			}
+			if b.completions != nil && b.completions.profile.Provider == "custom" {
+				if b.completions.profile.CustomName != "" {
+					health["customName"] = b.completions.profile.CustomName
+				}
+				if id := b.runningCustomModel(); id != "" {
+					health["customModel"] = id
+				}
+				if b.completions.profile.TimeoutSeconds > 0 {
+					health["chatTimeoutSeconds"] = b.completions.profile.TimeoutSeconds
+				}
+			}
+		}
+		if v := r.Header.Values("X-InkBot-Drafts"); len(v) == 1 && v[0] == "1" && b.drafts != nil {
+			health["drafts"] = true
+		}
 		if v := r.Header.Values("X-InkBot-Updates"); len(v) == 1 && v[0] == "1" {
 			health["version"], health["updates"] = appVersion, b.updates != nil
 		}
@@ -237,6 +283,9 @@ func (b *bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if v := r.Header.Values("X-InkBot-Context"); len(v) == 1 && v[0] == "1" {
 				health["documentPreview"] = true
 			}
+			if v := r.Header.Values("X-InkBot-Study"); len(v) == 1 && v[0] == "1" && b.study != nil {
+				health["study"] = true
+			}
 		}
 		writeJSON(w, http.StatusOK, health)
 	case "/v1/view/reserve", "/v1/view/claim", "/v1/view/discard":
@@ -251,6 +300,10 @@ func (b *bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		b.serveWeb(w, r)
 	case "/v1/history":
 		b.serveHistory(w, r)
+	case "/v1/drafts":
+		b.serveDrafts(w, r)
+	case "/v1/study":
+		b.serveStudy(w, r)
 	case "/v1/update":
 		b.update(w, r)
 	case "/v1/chat/cancel":
@@ -339,7 +392,11 @@ func (b *bridge) chat(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	// A single deadline covers the entire question, not each tool round.
-	ctx, cancel := context.WithTimeout(r.Context(), 95*time.Second)
+	timeout := b.chatTimeout()
+	if timeout > defaultChatTimeout*time.Second {
+		_ = http.NewResponseController(w).SetWriteDeadline(time.Now().Add(timeout + 20*time.Second))
+	}
+	ctx, cancel := context.WithTimeout(r.Context(), timeout)
 	defer cancel()
 	slot.id, slot.cancel = chat.RequestID, cancel
 	close(slot.accepted)

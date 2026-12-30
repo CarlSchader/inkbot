@@ -239,16 +239,44 @@ private_parents() {
     done
 }
 
-# The Go helper validates every record before deleting any history. Invoke
-# only on explicit Vellum purge, after stopping the package's own bridge.
+# The Go helper validates every record before deleting any local history,
+# queued drafts or study decks. Invoke only on explicit Vellum purge, after
+# stopping the package's own bridge.
 purge_history() {
-    dir=$HOME/.config/inkbot-history
-    if [ ! -L "$HOME/.config" ] && ! exists "$dir"; then return 0; fi
+    if [ -L "$HOME/.config" ]; then return 1; fi
+    found=0
+    for name in inkbot-history inkbot-drafts inkbot-study; do
+        if exists "$HOME/.config/$name"; then
+            found=1
+        fi
+    done
+    if [ "$found" -eq 0 ]; then return 0; fi
     private_parents "$HOME" "$HOME/.config" "$HOME/.vellum" "$HOME/.vellum/share" "$base" || return 1
-    [ ! -L "$dir" ] && [ -d "$dir" ] && [ "$(stat -c '%u:%a' "$dir")" = 0:700 ] || return 1
+    for name in inkbot-history inkbot-drafts inkbot-study; do
+        dir=$HOME/.config/$name
+        if exists "$dir"; then
+            [ ! -L "$dir" ] && [ -d "$dir" ] && [ "$(stat -c '%u:%a' "$dir")" = 0:700 ] || return 1
+        fi
+    done
     if exists "$unit" || ! regular "$base/inkbot"; then return 1; fi
     case "$(stat -c '%u:%a:%h' "$base/inkbot")" in 0:700:1|0:755:1) ;; *) return 1 ;; esac
     "$base/inkbot" history-purge >/dev/null 2>&1
+}
+
+purge_custom_profiles() {
+    dir=$HOME/.config/inkbot-custom
+    private_parents "$HOME" "$HOME/.config" || return 0
+    if [ ! -L "$dir" ] && [ -d "$dir" ] && [ "$(stat -c '%u:%a' "$dir")" = 0:700 ]; then
+        for file in "$dir"/*.json; do
+            [ -e "$file" ] || continue
+            base_name=$(basename "$file")
+            if printf '%s\n' "$base_name" | LC_ALL=C grep -Eq '^(_active|[a-z0-9][a-z0-9_-]{0,31})\.json$' &&
+                regular "$file" && [ "$(stat -c '%u:%a:%h' "$file")" = 0:600:1 ]; then
+                rm "$file"
+            fi
+        done
+        rmdir "$dir" 2>/dev/null || :
+    fi
 }
 
 # Legacy booleans allow an optional LF. Named Exa consent requires one.
@@ -322,13 +350,14 @@ case "$1" in
                 if [ ! -L "$HOME/.config" ] && regular "$config"; then rm "$config"; fi
                 purge_profiles inkbot-chatgpt config.json
                 purge_profiles inkbot-providers openai.json openrouter.json custom.json
+                purge_custom_profiles
                 if ! exists "$unit"; then
                     purge_profiles inkbot-web settings.json
                     purge_profiles inkbot-access settings.json
                     purge_profiles inkbot-layout settings.json
                 fi
                 if ! purge_history; then
-                    echo 'InkBot: Could not safely clear all chats. Check /home/root/.config/inkbot-history before removing anything.' >&2
+                    echo 'InkBot: Could not safely clear all chats, drafts or study decks. Check /home/root/.config/inkbot-{history,drafts,study} before removing anything.' >&2
                 fi
             elif [ ! -L "$HOME/.config" ] && [ ! -L "$HOME/.config/inkbot-history" ] && [ -d "$HOME/.config/inkbot-history" ]; then
                 echo 'InkBot: Kept saved chats in /home/root/.config/inkbot-history.'
@@ -459,7 +488,7 @@ case "$1" in
         for name in $ui_files; do rm -f "$app/ui/$name.qml"; done
         rm -f "$app/inkbot" "$app/inkbot-pdf" "$service" "$pin" "$app/inkbot.sh" "$app/demo.env" "$app/LICENSE" "$marker"
         rmdir "$app/ui" "$app"
-        echo 'Removed InkBot. Kept saved chats in /home/root/.config/inkbot-history, Document access and Web settings, panel layout, provider profiles, Claude key and ChatGPT authorization.'
+        echo 'Removed InkBot. Kept saved chats, queued drafts and study decks in /home/root/.config/inkbot-{history,drafts,study}, Document access and Web settings, panel layout, provider profiles, custom presets, Claude key and ChatGPT authorization.'
         ;;
     *) usage ;;
 esac
