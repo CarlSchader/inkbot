@@ -187,19 +187,19 @@ func inspectUpdateApp(dir, version, firmware string) (updateInventory, error) {
 	return state, nil
 }
 
-func (t updateTarget) tablet() (updateInventory, error) {
+func (t updateTarget) tabletFirmware() string {
 	machine, err := os.ReadFile(t.path("/sys/devices/soc0/machine"))
 	if err != nil {
-		return updateInventory{}, errUpdateInstall
+		return ""
 	}
 	model := strings.TrimSpace(string(machine))
 	if !(t.arch == "armv7" && (strings.Contains(model, "reMarkable 1.0") || strings.Contains(model, "reMarkable 2.0")) ||
 		t.arch == "arm64" && (strings.Contains(model, "Ferrari") || strings.Contains(model, "Chiappa") || strings.Contains(model, "Tatsu"))) {
-		return updateInventory{}, errUpdateInstall
+		return ""
 	}
 	release, err := os.ReadFile(t.path("/etc/os-release"))
 	if err != nil {
-		return updateInventory{}, errUpdateInstall
+		return ""
 	}
 	var fw string
 	for _, line := range strings.Split(string(release), "\n") {
@@ -208,6 +208,14 @@ func (t updateTarget) tablet() (updateInventory, error) {
 		}
 	}
 	if !firmwareVersion.MatchString(fw) {
+		return ""
+	}
+	return fw
+}
+
+func (t updateTarget) tablet() (updateInventory, error) {
+	fw := t.tabletFirmware()
+	if fw == "" {
 		return updateInventory{}, errUpdateInstall
 	}
 	for _, path := range []string{updateHome, updateXovi, updateXovi + "/extensions.d", updateXovi + "/exthome", updateQRR, "/run/systemd/system"} {

@@ -29,6 +29,8 @@ type bridge struct {
 	plan        *chatGPTClient
 	completions *completionsClient
 	session     string // random instance ID, not an OAuth credential
+	connections bool   // verified tablet service; settings still require explicit review
+	switched    bool   // no sessionless legacy chat after a connection change
 	active      atomic.Pointer[activeChat]
 	handles     chatHandles
 	views       *viewServer
@@ -190,6 +192,9 @@ func (b *bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				health["streaming"] = true
 			}
 		}
+		if v := r.Header.Values("X-InkBot-Connections"); b.connections && len(v) == 1 && v[0] == "1" {
+			health["connections"] = true
+		}
 		if v := r.Header.Values("X-InkBot-Updates"); len(v) == 1 && v[0] == "1" {
 			health["version"], health["updates"] = appVersion, b.updates != nil
 		}
@@ -324,7 +329,7 @@ func (b *bridge) chat(w http.ResponseWriter, r *http.Request) {
 		fail(w, http.StatusBadRequest, "Invalid request identifier.")
 		return
 	}
-	needsSession := chat.WebSearch || b.plan != nil || b.completions != nil || ((chat.Documents != nil || chat.RequestID != "") && !b.demo)
+	needsSession := b.switched || chat.WebSearch || b.plan != nil || b.completions != nil || ((chat.Documents != nil || chat.RequestID != "") && !b.demo)
 	if (chat.Session != "" && chat.Session != b.session) || (needsSession && chat.Session == "") {
 		fail(w, http.StatusConflict, "InkBot changed. Reopen the panel and start a new chat.")
 		return

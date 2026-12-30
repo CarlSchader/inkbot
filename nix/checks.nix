@@ -20,6 +20,7 @@ let
       ../tests/tst_Chat.qml
       ../tests/tst_Streaming.qml
       ../tests/tst_actions.qml
+      ../tests/tst_connections.qml
       ../tests/tst_history.qml
       ../tests/tst_context.qml
       ../tests/tst_update.qml

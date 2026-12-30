@@ -1,6 +1,6 @@
 # Choose an InkBot provider
 
-Start with the **offline demo** in [quick install](../README.md#quick-install-from-macos-or-linux). To change provider later, save any draft you need, close the panel and run **one** of these commands on your computer using the `inkbot-setup` script for the installed version:
+Start with the **offline demo** in [quick install](../README.md#quick-install-from-macos-or-linux). On a supported tablet, tap the **provider name → [Connections](#connections-on-the-tablet)** to switch later. To use the computer wizard instead, save any draft you need, close the panel and run **one** of these commands on your computer using the `inkbot-setup` script for the installed standalone version:
 
 ```sh
 bash inkbot-setup --login        # browser wizard
@@ -34,6 +34,17 @@ Even with a local model, an eligible standalone install can contact GitHub for [
 - Selecting a provider is not a live model test. Return to the terminal for startup status, reopen InkBot and [check the connection](manual.md#choose-a-provider). If canceled or interrupted, check the running mode before sending anything.
 - **Check Sharing after switching.** Look at the history status and permissions for the new profile. Changing the account, model, key, endpoint or profile options, or signing in to ChatGPT again, can start a separate history with saving on. Earlier chats aren't erased or copied to the new profile. Return to the same profile and original document to continue an earlier chat. **All chats** never combines profiles.
 
+## Connections on the tablet
+
+Tap the active **provider name → Connections**. This option requires a matching InkBot panel and verified standalone or Vellum service. If it's missing, use your original setup method. Home Manager and directly launched bridges keep their own provider configuration.
+
+- **Switch:** Choose a saved provider or **Offline demo**. Review the destination, model when shown, tool access and billing. Scroll through the notice, then tap the confirmation button, for example **Use OpenRouter**. No test question is sent. A successful switch starts a new session, clears the previous draft and any prepared saved-content review, and opens the selected profile’s history. Copy unsaved replies or drafts first. **Cancel** keeps the current chat. Finish any pending update or history save before switching.
+- **ChatGPT plan:** Only an existing sign-in can be reused. For a new sign-in, use the computer wizard or [setup over SSH](setup.md#use-the-wizard-without-the-installer). Never type a ChatGPT token into an API key field.
+- **First API profile:** Choose Claude API, OpenAI API, OpenRouter or Custom server, then **Create profile**. Enter the model ID, not a key. For a custom server enter its trusted API base URL first. The tablet editor restricts unencrypted HTTP to approved private, loopback or Tailscale IPv4 literals with separate consent. Use computer setup for IPv6. **Tools** starts off where offered; enabling it still respects your Sharing settings and does not grant Exa Web access. Use only that provider’s own key in the **hidden** key field. A custom server can be keyless.
+- **Save profile only** stores the new settings locally without encryption. It does not switch connections. Tap **Review profile**, then explicitly choose **Use** to switch. To replace an existing profile, use computer setup. Canceling, leaving the editor or losing focus before saving discards the entry. After leaving the form, tap **Type** before using a hardware keyboard in chat again. This keeps stray key presses out of your draft.
+
+If saving or switching is interrupted, reopen InkBot and check the active provider before trying again. A missing confirmation doesn’t prove nothing changed. Don't repeat a live question just to test settings; **Send** may cost money. Switching doesn't revoke credentials. Check **Sharing** and **Chats** before sending.
+
 ## Choose an OpenRouter model
 
 Choose **OpenRouter** in the setup wizard. For a new profile, search the list or enter the exact model ID, usually `vendor/model`. If you already have a profile, **Use saved OpenRouter** skips the picker; **Replace saved settings** opens it.
@@ -42,7 +53,7 @@ Choose **OpenRouter** in the setup wizard. For a new profile, search the list or
 - **Terminal:** Choose `4` in `setup --cli`, or use `./inkbot.sh configure openrouter`. Type to filter, then press ↑/↓ and Enter to select. Press Tab to enter an exact ID instead. If the catalog is unavailable, enter the ID at the prompt. Esc or Ctrl+C cancels the picker without saving.
 - **Before saving:** Check the full ID. **Images** indicates image input for ink, scans and attachments; **Tools** indicates function calling for document and web tools. A missing or unknown badge doesn’t confirm support. Check the model’s pricing and routing, then enter your OpenRouter key only in the masked field or at the hidden prompt. Confirm the save explicitly.
 
-The tablet fetches OpenRouter’s [public catalog](https://openrouter.ai/api/v1/models) over HTTPS when choosing a new model. That request includes no API key, filter text, chats or notes. InkBot matches locally and never picks a substitute if the list is unavailable or nothing matches. Manual entry works offline; live questions still need a connection.
+When you use the computer wizard or CLI to choose a new model, the tablet fetches OpenRouter’s [public catalog](https://openrouter.ai/api/v1/models) over HTTPS. The tablet’s Connections form instead accepts a manually entered ID. That request includes no API key, filter text, chats or notes. InkBot matches locally and never picks a substitute if the list is unavailable or nothing matches. Manual entry works offline; live questions still need a connection.
 
 **Check what’s running:** Reopen InkBot and tap **OpenRouter** or the abbreviated ID at the top. Look for **Active model ID or alias**, even if tools are off. Tap **Back** to return. It shows the running bridge’s configured ID or alias (for example, `openrouter/auto`), not a later edit on disk or the downstream model chosen by an alias. This display makes no catalog request. InkBot omits values that look like secrets. Never put an API key in the model field.
 
@@ -151,7 +162,7 @@ A custom server need not be local and can log or forward data. As with other liv
 
 ## Private files and offline validation
 
-Neither QML nor a local chat request supplies keys or server addresses. The bridge reads the selected profile once at startup. The helper's generated mode file contains only the provider flag. The three profile files are separate from Claude's `inkbot.env` and the ChatGPT sign-in directory:
+Chat requests never supply keys or server addresses. The separate Connections form can submit a new API profile to the local bridge, but it never receives saved keys. The bridge reads the selected profile at startup or when you explicitly review and switch. Generated mode files contain only the provider flag. The three profile files are separate from Claude's `inkbot.env` and the ChatGPT sign-in directory:
 
 ```text
 /home/root/.config/inkbot-providers/openai.json
@@ -185,4 +196,4 @@ Use one JSON object, at most 16 KiB, with unique, case-sensitive fields:
 
 To validate without starting the bridge or contacting a provider, run e.g. `/home/root/inkbot/inkbot -provider custom -check-profile`. Success is silent. The equivalent standalone setup and run flags are `-provider custom -configure` and `-provider custom`.
 
-**Removal:** `stop`, manual uninstall and normal Vellum removal preserve profiles and local chat history. Before removing an API profile, use **Chats** in the original documents to delete any chats you don’t want to keep while that profile is still active. Then stop the bridge and remove its JSON file. Deleting the file alone does **not** erase chats. To delete saved chats for every profile, [erase all histories](manual.md#stop-roll-back-or-uninstall) before uninstalling. `vellum purge inkbot` also removes recognized local chats, private profiles, the Claude key and local ChatGPT settings. Ordinary removal and upgrades preserve Web and Document access preferences. An explicit Vellum purge clears recognized preferences. After reinstalling 0.14.1, missing document permissions default on; a missing Web preference requires a new choice. Deleting a local file doesn't revoke a key or plan grant. Revoke unused API keys with their issuers and use `inkbot.sh logout` for ChatGPT before uninstalling.
+**Removal:** `stop`, manual uninstall and normal Vellum removal preserve profiles and local chat history. Before removing an API profile, use **Chats** in the original documents to delete any chats you don’t want to keep while that profile is still active. Then stop the bridge and remove its JSON file. Deleting the file alone does **not** erase chats. To delete saved chats for every profile, [erase all histories](manual.md#stop-roll-back-or-uninstall) before uninstalling. `vellum purge inkbot` also removes recognized local chats, private profiles, the Claude key and local ChatGPT settings. Ordinary removal and upgrades preserve Web and Document access preferences. An explicit Vellum purge clears recognized preferences. After reinstalling 0.15.0, missing document permissions default on; a missing Web preference requires a new choice. Deleting a local file doesn't revoke a key or plan grant. Revoke unused API keys with their issuers and use `inkbot.sh logout` for ChatGPT before uninstalling.

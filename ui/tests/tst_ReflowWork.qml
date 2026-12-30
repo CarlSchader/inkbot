@@ -197,10 +197,11 @@ Rectangle {
                 const overlayThread = overlayList.parent
                 const access = panel.children.find(c => c instanceof DocumentAccess)
                 const updates = findChild(chat, "updatePanel")
+                const providerPanel = findChild(chat, "providerPanel")
                 const keyQ = findChild(chat, "key_q")
                 const pad = findChild(chat, "inkSurface")
                 const inkCanvas = pad.children.find(c => c instanceof Canvas)
-                verify(!!panel && !!access && !!updates && !!keyQ && !!inkCanvas)
+                verify(!!panel && !!access && !!updates && !!providerPanel && !!keyQ && !!inkCanvas)
 
                 chat.opened = true
                 chat.sent.shift().reply({ok: true, session: "a".repeat(32), demo: false, provider: "openrouter",
@@ -224,13 +225,14 @@ Rectangle {
 
                 const rows = overlayList.contentItem.children[0].children.filter(c => !!c.modelData)
                 compare(rows.length, 18)
-                let emChanges = 0, menuEmChanges = 0, accessEmChanges = 0, updatesEmChanges = 0
+                let emChanges = 0, menuEmChanges = 0, accessEmChanges = 0, updatesEmChanges = 0, providerEmChanges = 0
                 let keyWChanges = 0, inkPaints = 0, runAdds = 0
                 const layoutCounts = rows.map(() => 0)
                 chat.emChanged.connect(() => ++emChanges)
                 panel.menuEmChanged.connect(() => ++menuEmChanges)
                 access.emChanged.connect(() => ++accessEmChanges)
                 updates.emChanged.connect(() => ++updatesEmChanges)
+                providerPanel.emChanged.connect(() => ++providerEmChanges)
                 keyQ.widthChanged.connect(() => ++keyWChanges)
                 inkCanvas.painted.connect(() => ++inkPaints)
                 rows.forEach((b, i) => {
@@ -242,7 +244,7 @@ Rectangle {
                     }
                 })
                 function resetCounters() {
-                    emChanges = menuEmChanges = accessEmChanges = updatesEmChanges = keyWChanges = inkPaints = runAdds = 0
+                    emChanges = menuEmChanges = accessEmChanges = updatesEmChanges = providerEmChanges = keyWChanges = inkPaints = runAdds = 0
                     for (let i = 0; i < layoutCounts.length; ++i) layoutCounts[i] = 0
                 }
                 function expectedNearbyRuns() {
@@ -266,6 +268,7 @@ Rectangle {
                     compare(menuEmChanges, 1, "Intermediate menu scale thrash on dock switch")
                     compare(accessEmChanges, 0, "Hidden DocumentAccess relaid out during dock switch")
                     compare(updatesEmChanges, 0, "Hidden Updates relaid out during dock switch")
+                    compare(providerEmChanges, 0, "Hidden ProviderPanel relaid out during dock switch")
                     compare(keyWChanges, 0, "Hidden TextKeyboard relaid out during Read dock switch")
                     compare(inkPaints, 0, "Hidden InkPad Canvas painted during Read dock switch")
                     compare(runAdds, expectedNearbyRuns(), "Mid-reflow bubble delegate churn on dock switch")
@@ -287,6 +290,7 @@ Rectangle {
                 compare(emChanges, 1)
                 compare(accessEmChanges, 0)
                 compare(updatesEmChanges, 0)
+                compare(providerEmChanges, 0)
                 compare(keyWChanges, 0)
                 compare(inkPaints, 0)
                 compare(runAdds, expectedNearbyRuns(), "Mid-reflow bubble delegate churn on resize")

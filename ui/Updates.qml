@@ -469,4 +469,539 @@ Item {
             }
         }
     }
+
+    // Separate from the updater: a Vellum tablet can switch without OTA.
+    component ProviderPanel: Item {
+        id: chooser
+        objectName: "providerPanel"
+        required property int em
+        required property bool active
+        required property string session
+        required property string provider
+        required property string currentModel
+        required property var makeRequest
+        required property var checkOwner
+        required property var readScope
+        required property bool unsaved
+        signal switched(string provider, string session)
+        signal uncertain()
+        visible: step !== ""
+        property bool opening: false
+        property string step: ""
+        property string owner: ""
+        property string scope: ""
+        property string target: ""
+        property string notice: ""
+        property string ticket: ""
+        property string operation: ""
+        property var request: null
+        property var review: null
+        property int revision: 0
+        property string model: ""
+        property string address: ""
+        property bool tools: false
+        property bool allowHTTP: false
+        property bool streaming: true
+        property int page: 0
+        property bool shifted: false
+        property int length: 0
+        property var typeSecret: null
+        // Keep any trailing hardware input out of chat after exiting a form,
+        // including delayed key repeats after Escape or an automatic timeout.
+        property bool guardKeyboard: false
+        readonly property bool pending: !!request
+        readonly property string observedScope: step && active ? readScope() : ""
+        readonly property bool typing: step === "model" || step === "address" || step === "key"
+        readonly property bool custom: target === "custom"
+        readonly property bool plainHTTP: custom && address.startsWith("http://")
+        readonly property int gap: Math.max(3, Math.round(em * 0.45))
+        readonly property int button: Math.round(em * 2.45)
+        readonly property int lineWidth: Math.min(width, em * 42)
+        readonly property var names: ({demo: "Offline demo", chatgpt: "ChatGPT plan", anthropic: "Claude API",
+                                       openai: "OpenAI API", openrouter: "OpenRouter", custom: "Custom server"})
+        readonly property string billing: target === "demo" ? "No model requests." :
+            target === "chatgpt" ? "Uses your saved ChatGPT plan, not API billing." :
+            target === "openai" ? "OpenAI API charges are separate from a ChatGPT plan." :
+            custom ? "This server may charge, log or forward your messages." :
+            target === "openrouter" ? "OpenRouter bills separately and can route data to other providers." : "Claude API usage is billed separately."
+        readonly property string warning: "Unencrypted HTTP: others on the network could read or change messages and the key. Only use a protected route."
+
+        function syncLayout() {
+            heading.forceLayout()
+            form.forceLayout()
+        }
+        function open() {
+            if (!active || !checkOwner() || step) return
+            owner = session
+            scope = readScope()
+            opening = true
+            try {
+                step = "pick"
+            } finally {
+                opening = false
+            }
+        }
+        function valid() {
+            if (visible && active && owner === session && checkOwner() && scope === readScope()) return true
+            invalidate()
+            return false
+        }
+        function invalidate() {
+            ++revision
+            if (typing || step === "options") {
+                // Keep swallowing hardware keys after an interrupted entry;
+                // don't let the rest of an API key land in the chat draft.
+                failed("The view changed. Entry canceled and the key discarded. Go back to try again.")
+            } else if (step && step !== "error" && operation !== "save" && operation !== "confirm") dismiss()
+        }
+        function pressScope() {
+            return [owner, readScope(), revision, step, target, page, shifted, tools, allowHTTP, streaming].join(":")
+        }
+        function wipe() {
+            if (typeSecret) typeSecret("Clear")
+            typeSecret = null
+            model = address = ""
+            tools = allowHTTP = false
+            streaming = true
+            shifted = false
+            page = length = 0
+            ++revision
+        }
+        function detach() {
+            timeout.stop()
+            const xhr = request
+            request = null
+            operation = ""
+            if (xhr && xhr.readyState !== XMLHttpRequest.DONE) xhr.abort()
+        }
+        function forget() {
+            expiry.stop()
+            const id = ticket
+            ticket = ""
+            if (!id || !owner) return
+            try {
+                const xhr = makeRequest()
+                start(xhr)
+                xhr.send(JSON.stringify({session: owner, action: "cancel", ticket: id}))
+            } catch (e) { /* A lost cancellation never confirms a choice. */ }
+        }
+        function dismiss() {
+            if (!step) return
+            const interrupted = operation === "confirm"
+            step = ""
+            detach()
+            forget()
+            wipe()
+            review = null
+            owner = scope = notice = target = ""
+            if (interrupted) uncertain()
+        }
+        function failed(message) {
+            forget()
+            wipe()
+            notice = message
+            step = "error"
+        }
+        function start(xhr) {
+            xhr.open("POST", "http://127.0.0.1:47831/v1/connections")
+            xhr.setRequestHeader("Content-Type", "application/json")
+            xhr.setRequestHeader("X-InkBot-Connections", "1")
+        }
+        function watch(xhr) {
+            xhr.onreadystatechange = function() {
+                if (xhr === request && xhr.readyState === XMLHttpRequest.DONE)
+                    finish(xhr.status, xhr.responseText)
+            }
+        }
+        function post(action, settings) {
+            if (pending || !valid()) { dismiss(); return }
+            const data = {session: owner, action: action}
+            if (action === "review" || action === "create") data.provider = target
+            else {
+                data.ticket = ticket
+                ticket = ""
+                expiry.stop()
+            }
+            if (action === "save") data.settings = settings
+            notice = ""
+            operation = action
+            const xhr = makeRequest()
+            request = xhr
+            timeout.restart()
+            watch(xhr)
+            try {
+                start(xhr)
+                xhr.send(JSON.stringify(data))
+            } catch (e) { finish(0, "") }
+        }
+        function token(value) { return typeof value === "string" && /^[0-9a-f]{32}$/.test(value) }
+        function finish(status, text) {
+            const action = operation
+            if (!valid()) { dismiss(); return }
+            detach()
+            let result = null
+            if (status === 200) {
+                try { result = JSON.parse(text) } catch (e) { /* Never echo remote messages. */ }
+            }
+            if (action === "confirm" && (status === 200 || !status || status >= 500 || status === 409)) {
+                const selected = target, previous = owner
+                dismiss()
+                if (result && Object.keys(result).length === 1 && token(result.session) && result.session !== previous)
+                    switched(selected, result.session)
+                else uncertain()
+                return
+            }
+            if (action === "review" && status === 404) {
+                if (target === "chatgpt") failed("Sign in with the computer wizard first. Use bash inkbot-setup --login for standalone or setup over SSH for Vellum. Sign in only on OpenAI’s site.")
+                else if (target !== "demo") step = "missing"
+                else failed("Demo unavailable. Check the bridge.")
+                return
+            }
+            if (action === "save" && result && result.saved === true && Object.keys(result).length === 1) {
+                step = "saved"
+                return
+            }
+            if (result && token(result.ticket) && (action === "review" || action === "create")) {
+                ticket = result.ticket
+                if (action === "create" && Object.keys(result).length === 1) {
+                    guardKeyboard = true
+                    step = custom ? "address" : "model"
+                    expiry.start()
+                    return
+                }
+                if (action === "review" && result.provider === target && typeof result.tools === "boolean"
+                    && Object.keys(result).every(k => ["provider", "model", "authority", "tools", "insecureHTTP", "ticket"].includes(k))
+                    && (result.model === undefined || safeModel(result.model))
+                    && (!custom ? !result.authority && !result.insecureHTTP : typeof result.authority === "string"
+                        && /^[a-zA-Z0-9.[\]:-]{1,128}$/.test(result.authority) && (result.insecureHTTP === undefined || result.insecureHTTP === true))) {
+                    review = result
+                    step = "review"
+                    expiry.start()
+                    return
+                }
+            }
+            failed(status === 423 ? "Finish the current request or update before trying again." :
+                   status === 410 ? "This choice expired. Open Connections again." :
+                   status === 400 ? "Check the model, key and server options. Nothing was saved." :
+                   action === "save" ? "Could not confirm saving. Check the saved connection before trying again." :
+                   "Connection unavailable or changed. Check InkBot setup on your computer.")
+        }
+        function safeModel(value) {
+            return typeof value === "string" && /^[A-Za-z0-9_@./:+~-]{1,128}$/.test(value)
+                && !value.split("/").some(part => !part || /^([.:]|sk[-_]|gh[pousr]_|github_pat_|https?:|file:|data:)/i.test(part))
+        }
+        function validAddress() {
+            // This editor permits only private IPv4 literals for HTTP. Use
+            // computer setup for IPv6. Reject credentials and ambiguous names.
+            const m = /^(https?):\/\/([a-zA-Z0-9.-]+)(?::([1-9][0-9]{0,4}))?((?:\/[a-zA-Z0-9_.~-]+)*)\/?$/.exec(address)
+            if (!m || m[2].length > 120 || Number(m[3]) > 65535 || m[4].endsWith("/chat/completions")
+                || m[4].split("/").some(s => s === "." || s === "..") || /(^|[./:-])(sk[-_]|gh[pousr]_|github_pat_|xn--)/i.test(address)) return false
+            const labels = m[2].split(".")
+            if (labels.length === 4 && labels.every(s => /^(0|[1-9][0-9]{0,2})$/.test(s) && Number(s) < 256)) {
+                const a = Number(labels[0]), b = Number(labels[1])
+                return !plainHTTP || a === 127 || a === 10 || (a === 192 && b === 168)
+                    || (a === 172 && b >= 16 && b <= 31) || (a === 100 && b >= 64 && b <= 127)
+            }
+            return !plainHTTP && !/^[0-9]/.test(labels[labels.length - 1])
+                && labels.every(s => /^[A-Za-z0-9]([A-Za-z0-9-]{0,61}[A-Za-z0-9])?$/.test(s))
+        }
+
+        // Never put a key in chat, Qt's text/undo state, accessibility or
+        // the clipboard. The only displayed value is a run of mask characters.
+        function beginKey() {
+            let value = ""
+            typeSecret = function(key) {
+                if (key === "Save") {
+                    const settings = {model: model, api_key: value}
+                    if (target !== "anthropic") settings.tools = tools
+                    if (custom) {
+                        settings.base_url = address
+                        settings.allow_http = allowHTTP
+                        settings.disable_streaming = !streaming
+                    }
+                    value = ""
+                    wipe()
+                    step = "saving"
+                    post("save", settings)
+                    settings.api_key = ""
+                    return
+                }
+                value = edit(value, key, 4096)
+                length = value.length
+            }
+            step = "key"
+        }
+        function edit(value, key, max) {
+            if (key === "Clear") return ""
+            if (key === "Back") return value.slice(0, -1)
+            return value.length < max && /^[!-~]$/.test(key) ? value + key : value
+        }
+        function press(key) {
+            if (!typing || pending || !valid()) return
+            ++revision
+            if (key === "Shift") { shifted = !shifted; return }
+            if (key === "123" || key === "ABC" || key === "#+=") {
+                page = key === "123" ? 1 : key === "#+=" ? 2 : 0
+                shifted = false
+                return
+            }
+            if (step === "key") typeSecret(key)
+            else if (step === "address") address = edit(address, key, 2048)
+            else model = edit(model, key, 128)
+            shifted = false
+        }
+        function hardwareKey(event) {
+            if (event.key === Qt.Key_Escape && !event.isAutoRepeat) {
+                if (operation !== "save" && operation !== "confirm") dismiss()
+                return
+            }
+            if (event.modifiers & (Qt.ControlModifier | Qt.MetaModifier | Qt.AltModifier)) return
+            if (event.key === Qt.Key_Backspace) press("Back")
+            else if (/^[!-~]$/.test(event.text)) press(event.text)
+        }
+        function advance() {
+            if (pending || !proceed.enabled || !valid()) return
+            ++revision
+            if (step === "missing") post("create")
+            else if (step === "saved") post("review")
+            else if (step === "address" && validAddress()) step = "model"
+            else if (step === "model" && (safeModel(model) || (target === "anthropic" && !model))) step = "options"
+            else if (step === "options" && (!plainHTTP || allowHTTP)) beginKey()
+            else if (step === "key" && (length || custom)) typeSecret("Save")
+            else if (step === "review" && review && ticket) post("confirm")
+        }
+        onActiveChanged: if (!active) dismiss()
+        onSessionChanged: if (step && session !== owner) dismiss()
+        onHeightChanged: if (step && !opening) invalidate()
+        onWidthChanged: if (step && !opening) invalidate()
+        onObservedScopeChanged: {
+            if (!step || observedScope === scope) return
+            // Revoke synchronously even for an away-and-back change. Do not
+            // change step from inside its own observation binding.
+            scope = ""
+            Qt.callLater(() => { if (step && !scope) invalidate() })
+        }
+        onAllowHTTPChanged: ++revision
+        onUnsavedChanged: ++revision
+        onStreamingChanged: ++revision
+        onToolsChanged: ++revision
+        onStepChanged: {
+            ++revision
+            page = 0
+            shifted = false
+            if (body) body.contentY = 0
+        }
+        Component.onDestruction: { detach(); wipe() }
+        Timer { id: timeout; interval: 8000; onTriggered: chooser.finish(0, "") }
+        Timer {
+            id: expiry
+            objectName: "connectionExpiry"
+            interval: chooser.step === "review" ? 85000 : 295000
+            onTriggered: chooser.failed("This choice expired. Open Connections again.")
+        }
+        Item {
+            width: chooser.lineWidth
+            // Keep controls together instead of separating the action from
+            // its explanation by an entire tall, otherwise empty sidebar.
+            height: Math.min(parent.height, chooser.typing ? chooser.em * 24 :
+                             Math.max(chooser.em * 16, form.height + 2 * chooser.button + 5 * chooser.gap))
+            anchors.horizontalCenter: parent.horizontalCenter
+            Row {
+                id: heading
+                spacing: chooser.gap
+                Text {
+                    width: chooser.lineWidth - done.width - chooser.gap
+                    height: chooser.button
+                    text: chooser.target ? chooser.names[chooser.target] : "Connections"
+                    textFormat: Text.PlainText
+                    font.pixelSize: Math.round(chooser.em * 1.25)
+                    font.weight: Font.DemiBold
+                    verticalAlignment: Text.AlignVCenter
+                }
+                KeyButton {
+                    id: done
+                    objectName: "connectionBack"
+                    width: chooser.em * 6
+                    height: chooser.button
+                    text: ["pick", "saved", "error"].includes(chooser.step) ? "Back" : "Cancel"
+                    enabled: chooser.operation !== "save" && chooser.operation !== "confirm"
+                    pressScope: () => chooser.pressScope()
+                    onClicked: chooser.dismiss()
+                }
+            }
+            Flickable {
+                id: body
+                objectName: "connectionBody"
+                anchors.top: heading.bottom
+                anchors.topMargin: chooser.gap
+                anchors.bottom: chooser.typing ? field.top : proceed.visible ? proceed.top : parent.bottom
+                anchors.bottomMargin: chooser.gap
+                width: parent.width
+                contentWidth: width
+                contentHeight: form.height
+                onContentYChanged: ++chooser.revision
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                Column {
+                    id: form
+                    width: body.width
+                    spacing: chooser.gap
+                    Text {
+                        objectName: "connectionInfo"
+                        width: parent.width
+                        font.pixelSize: chooser.em
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        text: chooser.pending ? (chooser.operation === "save" ? "Saving locally…" : chooser.operation === "confirm" ? "Switching…" : "Checking saved settings…") :
+                              chooser.step === "pick" ? "Active: " + chooser.names[chooser.provider] + (chooser.currentModel ? " · " + chooser.currentModel : "") + "\nChoose a connection to review. No test request is sent." :
+                              chooser.step === "missing" ? "No saved connection. Create a private profile on this tablet. The key is stored locally without encryption.\n\n" + chooser.billing :
+                              chooser.step === "address" ? "Trusted API base URL, e.g. https://server.example/v1. No key or /chat/completions." :
+                              chooser.step === "model" ? (chooser.target === "anthropic" ? "Claude model ID. Leave blank for the default." : "Model ID" + (chooser.target === "openrouter" ? ", e.g. vendor/model" : "") + ". Do not type a key here.") :
+                              chooser.step === "options" ? chooser.billing + (chooser.custom ? "\n" + chooser.address : "") + (chooser.plainHTTP ? "\n" + chooser.warning : "") +
+                                (chooser.target === "anthropic" ? "\nUses your Document access and Web controls." : "\nTools can share saved content, send searches to Exa and add API costs. Tablet permissions still apply.") :
+                              chooser.step === "key" ? "API key · hidden" + (chooser.custom ? " (optional)" : "") + ". This provider only. Saved locally, unencrypted." :
+                              chooser.step === "saved" ? "Saved locally. Your active connection has not changed. Review the saved profile before switching." :
+                              chooser.step === "review" && chooser.review ? chooser.billing + (chooser.review.model ? "\nModel: " + chooser.review.model : "") +
+                                (chooser.custom ? "\nServer: " + (chooser.review.insecureHTTP ? "http://" : "https://") + chooser.review.authority : "") +
+                                (chooser.review.insecureHTTP ? "\n" + chooser.warning : "") +
+                                (chooser.review.tools ? "\nReview Document access and Web before sending. Tools can share saved content and add costs." : "\nDocument tools and Web unavailable.") +
+                                "\n\nSwitching replaces this conversation with the selected profile’s history. Saving defaults on, unencrypted." +
+                                (chooser.unsaved ? " Drafts and unsaved replies here will be lost." : "") : chooser.notice
+                    }
+                    Grid {
+                        visible: chooser.step === "pick" && !chooser.pending
+                        columns: 2
+                        spacing: chooser.gap
+                        Repeater {
+                            model: ["demo", "chatgpt", "anthropic", "openai", "openrouter", "custom"]
+                            delegate: KeyButton {
+                                required property string modelData
+                                objectName: "connection_" + modelData
+                                width: Math.floor((body.width - chooser.gap) / 2)
+                                height: chooser.button
+                                text: chooser.names[modelData]
+                                enabled: chooser.provider !== modelData
+                                pressScope: () => chooser.pressScope()
+                                onClicked: {
+                                    chooser.target = modelData
+                                    chooser.post("review")
+                                }
+                            }
+                        }
+                    }
+                    KeyButton {
+                        objectName: "connectionHTTP"
+                        visible: chooser.step === "options" && chooser.plainHTTP
+                        width: parent.width; height: chooser.button
+                        text: "Allow unencrypted HTTP: " + (chooser.allowHTTP ? "On" : "Off")
+                        selected: chooser.allowHTTP
+                        pressScope: () => chooser.pressScope()
+                        onClicked: chooser.allowHTTP = !chooser.allowHTTP
+                    }
+                    Row {
+                        visible: chooser.step === "options" && chooser.target !== "anthropic"
+                        spacing: chooser.gap
+                        KeyButton {
+                            objectName: "connectionTools"
+                            width: Math.floor((body.width - chooser.gap) / 2); height: chooser.button
+                            text: "Tools: " + (chooser.tools ? "On" : "Off")
+                            selected: chooser.tools
+                            pressScope: () => chooser.pressScope()
+                            onClicked: chooser.tools = !chooser.tools
+                        }
+                        KeyButton {
+                            objectName: "connectionStreaming"
+                            visible: chooser.custom
+                            width: Math.floor((body.width - chooser.gap) / 2); height: chooser.button
+                            text: "Streaming: " + (chooser.streaming ? "On" : "Off")
+                            selected: chooser.streaming
+                            pressScope: () => chooser.pressScope()
+                            onClicked: chooser.streaming = !chooser.streaming
+                        }
+                    }
+                }
+            }
+            Rectangle {
+                id: field
+                visible: chooser.typing
+                width: parent.width
+                height: chooser.button
+                border.width: 1
+                anchors.bottom: keypad.top
+                anchors.bottomMargin: keypad.spacing
+                TextInput {
+                    objectName: "connectionField"
+                    anchors.fill: parent
+                    anchors.margins: chooser.gap
+                    verticalAlignment: TextInput.AlignVCenter
+                    horizontalAlignment: contentWidth > width ? TextInput.AlignRight : TextInput.AlignLeft
+                    font.pixelSize: chooser.em
+                    clip: true
+                    readOnly: true
+                    activeFocusOnPress: false
+                    selectByMouse: false
+                    cursorVisible: false
+                    // Some embedded Qt builds omit the Accessible type.
+                    Component.onCompleted: if (typeof Accessible !== "undefined")
+                        Accessible.ignored = true
+                    inputMethodHints: Qt.ImhHiddenText | Qt.ImhSensitiveData | Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
+                    echoMode: chooser.step === "key" ? TextInput.Password : TextInput.Normal
+                    passwordMaskDelay: 0
+                    text: chooser.step === "key" ? "•".repeat(chooser.length) : chooser.step === "address" ? chooser.address : chooser.model
+                }
+            }
+            Column {
+                id: keypad
+                visible: chooser.typing
+                width: parent.width
+                anchors.bottom: proceed.top
+                anchors.bottomMargin: chooser.gap
+                spacing: Math.max(2, Math.round(chooser.em * 0.2))
+                readonly property var pages: ["qwertyuiopasdfghjkl-zxcvbnm_./", "1234567890!@#$%^&*()-_+=:/?.~,", "[]{}<>|\\\"';:`!@#$%^&1234567890"]
+                Repeater {
+                    model: chooser.typing ? 4 : 0
+                    delegate: Row {
+                        id: keyRow
+                        required property int index
+                        spacing: keypad.spacing
+                        readonly property bool special: index === 3
+                        Repeater {
+                            model: keyRow.special ? 5 : 10
+                            delegate: KeyButton {
+                                required property int index
+                                readonly property string letter: keyRow.special ? ["Shift", chooser.page ? "ABC" : "123", "#+=", "Back", "Clear"][index] : keypad.pages[chooser.page][keyRow.index * 10 + index]
+                                objectName: "privateKey" + (keyRow.index * 10 + index)
+                                width: (keypad.width + keypad.spacing) / (keyRow.special ? 5 : 10) - keypad.spacing
+                                height: Math.round(chooser.em * 2.1)
+                                text: !keyRow.special && chooser.shifted ? letter.toUpperCase() : letter
+                                shaded: keyRow.special
+                                pressScope: () => chooser.pressScope()
+                                onClicked: chooser.press(text)
+                            }
+                        }
+                    }
+                }
+            }
+            KeyButton {
+                id: proceed
+                objectName: "connectionNext"
+                visible: !!chooser.step && !["pick", "error"].includes(chooser.step) && !chooser.pending
+                // A second tap on Review must not hit the Use confirmation.
+                anchors.bottom: parent.bottom
+                x: chooser.step === "review" ? parent.width - width : 0
+                width: chooser.step === "review" || chooser.step === "saved" ?
+                       (parent.width - chooser.gap) / 2 : parent.width
+                height: chooser.button
+                readonly property bool scrollFirst: body.moving || (body.contentHeight > body.height && !body.atYEnd)
+                text: scrollFirst ? "Scroll to review" : chooser.step === "review" ? "Use " + chooser.names[chooser.target] :
+                      chooser.step === "missing" ? "Create profile" : chooser.step === "saved" ? "Review profile" :
+                      chooser.step === "key" ? "Save profile only" : chooser.step === "options" ? "Next · API key" : "Next"
+                enabled: !scrollFirst && (chooser.step === "address" ? chooser.validAddress() : chooser.step === "model" ?
+                    chooser.safeModel(chooser.model) || (chooser.target === "anthropic" && !chooser.model) :
+                    chooser.step === "key" ? chooser.custom || chooser.length > 0 : chooser.step !== "options" || !chooser.plainHTTP || chooser.allowHTTP)
+                pressScope: () => chooser.pressScope()
+                onClicked: chooser.advance()
+            }
+        }
+    }
 }
