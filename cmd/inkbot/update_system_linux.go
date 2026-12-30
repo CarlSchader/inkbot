@@ -103,6 +103,10 @@ func (t updateTarget) property(ctx context.Context, unit, field string) string {
 }
 
 func (t updateTarget) servicePID(ctx context.Context, unit string) string {
+	return t.servicePIDAt(ctx, unit, updateApp+"/inkbot")
+}
+
+func (t updateTarget) servicePIDAt(ctx context.Context, unit, exe string) string {
 	out, err := t.system.command(ctx, updateCtl, "show", unit, "--all", "--property=ActiveState,MainPID,NRestarts,NeedDaemonReload,FragmentPath,DropInPaths")
 	if err != nil {
 		return ""
@@ -121,7 +125,6 @@ func (t updateTarget) servicePID(ctx context.Context, unit string) string {
 	if err != nil || n <= 1 || strconv.Itoa(n) != pid || !found || p["ActiveState"] != "active" || p["NRestarts"] != "0" || p["NeedDaemonReload"] != "no" {
 		return ""
 	}
-	exe := updateApp + "/inkbot"
 	if unit == bridgeUnit {
 		if p["FragmentPath"] != updateUnit || paths != "" {
 			return ""

@@ -55,22 +55,38 @@ func validateClaudeSettings(key, model string) error {
 }
 
 func recognizedClaudeSettings(data []byte) bool {
-	var key, model string
+	_, ok := decodeClaudeSettings(data)
+	return ok
+}
+
+func decodeClaudeSettings(data []byte) (providerSettings, bool) {
+	var s providerSettings
 	for _, line := range strings.Split(strings.TrimSuffix(string(data), "\n"), "\n") {
 		name, value, ok := strings.Cut(line, "=")
 		if !ok || value == "" {
-			return false
+			return providerSettings{}, false
 		}
 		switch {
-		case name == "ANTHROPIC_API_KEY" && key == "":
-			key = value
-		case name == "ANTHROPIC_MODEL" && model == "":
-			model = value
+		case name == "ANTHROPIC_API_KEY" && s.APIKey == "":
+			s.APIKey = value
+		case name == "ANTHROPIC_MODEL" && s.Model == "":
+			s.Model = value
 		default:
-			return false
+			return providerSettings{}, false
 		}
 	}
-	return validateClaudeSettings(key, model) == nil
+	return s, validateClaudeSettings(s.APIKey, s.Model) == nil
+}
+
+func encodeClaudeSettings(s providerSettings) ([]byte, error) {
+	if err := validateClaudeSettings(s.APIKey, s.Model); err != nil {
+		return nil, err
+	}
+	data := "ANTHROPIC_API_KEY=" + s.APIKey + "\n"
+	if s.Model != "" {
+		data += "ANTHROPIC_MODEL=" + s.Model + "\n"
+	}
+	return []byte(data), nil
 }
 
 func saveSetupProfile(mode string, s providerSettings) error {
@@ -80,16 +96,13 @@ func saveSetupProfile(mode string, s providerSettings) error {
 	if mode != "live" || s.BaseURL != "" || s.AllowHTTP || s.Tools || s.DisableStreaming {
 		return errors.New("unexpected settings for this provider")
 	}
-	if err := validateClaudeSettings(s.APIKey, s.Model); err != nil {
+	data, err := encodeClaudeSettings(s)
+	if err != nil {
 		return err
 	}
 	dir, err := profileConfigDir(true)
 	if err != nil {
 		return err
 	}
-	data := "ANTHROPIC_API_KEY=" + s.APIKey + "\n"
-	if s.Model != "" {
-		data += "ANTHROPIC_MODEL=" + s.Model + "\n"
-	}
-	return savePrivateProfile(filepath.Join(dir, "inkbot.env"), []byte(data), recognizedClaudeSettings)
+	return savePrivateProfile(filepath.Join(dir, "inkbot.env"), data, recognizedClaudeSettings)
 }

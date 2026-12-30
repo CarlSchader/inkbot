@@ -71,9 +71,10 @@ func main() {
 	handler.updates = localUpdateManager()
 	handler.history = localHistory(handler)
 	handler.search = searchExa
+	active, closeActive := connectionHandler(handler)
 	server := http.Server{
 		Addr:              listenAddr,
-		Handler:           handler,
+		Handler:           active,
 		ReadHeaderTimeout: 5 * time.Second,
 		ReadTimeout:       15 * time.Second,
 		WriteTimeout:      115 * time.Second,
@@ -82,12 +83,17 @@ func main() {
 	}
 	log.Printf("InkBot listening on %s (demo=%t, provider=%s)", listenAddr, *demo, handler.provider())
 	err = serve(&server)
-	handler.history.close()
-	handler.updates.close()
-	handler.views.close()
+	closeActive()
 	if err != nil {
 		log.Fatal(err)
 	}
+}
+
+func (b *bridge) close() {
+	b.reviews.invalidate()
+	b.history.close()
+	b.updates.close()
+	b.views.close()
 }
 
 // Return normally on systemd stop so any pending attachment is discarded.
