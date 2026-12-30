@@ -1682,4 +1682,607 @@ Item {
             }
         }
     }
+
+    // Per-document local offline draft queue. Loading restores a draft into the
+    // composer so the user reviews Sharing and explicitly taps Send; never auto-sends.
+    component DraftsPanel: Item {
+        id: queue
+        objectName: "draftsPanel"
+        required property int em
+        required property bool active
+        required property string session
+        required property string documentId
+        required property int pageNumber
+        required property bool hasComposerDraft
+        required property bool composerTooLong
+        required property var makeRequest
+        required property var checkOwner
+        required property var readScope
+        required property var readComposerDraft
+        signal staleSession()
+        signal draftSaved(int count, int limit)
+        signal saveFailed(string message)
+        signal draftLoaded(var draft)
+
+        property bool editing: false
+        visible: editing
+        property int count: 0
+        property int limit: 8
+        property var items: []
+        property bool loaded: false
+        property string ownerSession: ""
+        property string ownerDoc: ""
+        property var request: null
+        property string action: ""
+        property bool fromComposer: false
+        property string error: ""
+        property string notice: ""
+        property string confirmReplaceId: ""
+        property bool confirmClearAll: false
+        readonly property bool pending: request !== null
+        readonly property bool canStore: active && !!session && !!documentId
+        readonly property int gap: Math.max(4, Math.round(em * 0.5))
+        readonly property int buttonHeight: Math.round(em * 2.25)
+
+        function syncLayout() {
+            draftHeader.forceLayout()
+            draftTop.forceLayout()
+        }
+
+        function validId(value) {
+            return typeof value === "string" && /^[0-9a-f]{32}$/.test(value)
+        }
+
+        function plain(text, maxLen = 180) {
+            return typeof text === "string" ? text.slice(0, maxLen)
+                .replace(/[\x00-\x09\x0b-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g, " ").trim() : ""
+        }
+
+        function dateLabel(stamp) {
+            return stamp ? Qt.formatDateTime(new Date(stamp), "yyyy-MM-dd HH:mm") : "Saved"
+        }
+
+        function validInk(inkObj) {
+            if (!inkObj || inkObj.width !== 1440 || inkObj.height !== 720
+                    || !Array.isArray(inkObj.strokes) || !inkObj.strokes.length || inkObj.strokes.length > 1024)
+                return false
+            let points = 0
+            for (const line of inkObj.strokes) {
+                if (!Array.isArray(line) || !line.length || (points += line.length) > 16384)
+                    return false
+                for (const p of line) {
+                    if (!Array.isArray(p) || p.length !== 2 || !Number.isInteger(p[0]) || !Number.isInteger(p[1])
+                            || p[0] < 0 || p[0] > 1440 || p[1] < 0 || p[1] > 720)
+                        return false
+                }
+            }
+            return true
+        }
+
+        function validItem(row) {
+            return !!row && validId(row.draftId) && typeof row.preview === "string" && row.preview.length <= 512
+                && (row.mode === "type" || row.mode === "ink")
+                && typeof row.hasText === "boolean" && typeof row.hasInk === "boolean"
+                && (row.hasText || row.hasInk)
+                && Number.isInteger(row.page) && row.page >= 0 && row.page <= 10000000
+                && Number.isSafeInteger(row.savedAt) && row.savedAt >= 0 && row.savedAt <= 8640000000000000
+        }
+
+        function validFullDraft(d) {
+            return !!d && validId(d.draftId) && typeof d.text === "string" && d.text.length <= 4096
+                && (d.mode === "type" || d.mode === "ink")
+                && typeof d.hasText === "boolean" && typeof d.hasInk === "boolean"
+                && (d.hasText || d.hasInk)
+                && (d.hasInk ? validInk(d.ink) : d.ink === undefined || d.ink === null)
+                && (d.page === undefined || (Number.isInteger(d.page) && d.page >= 0 && d.page <= 10000000))
+                && (d.savedAt === undefined || (Number.isSafeInteger(d.savedAt) && d.savedAt >= 0))
+        }
+
+        function pressScope() {
+            return [readScope ? readScope() : "", session, documentId, count, confirmReplaceId, confirmClearAll, width, height].join(":")
+        }
+
+        function detach() {
+            deadline.stop()
+            const xhr = request
+            request = null
+            action = ""
+            fromComposer = false
+            if (xhr && xhr.readyState !== XMLHttpRequest.DONE)
+                xhr.abort()
+        }
+
+        function hide() {
+            editing = false
+            confirmReplaceId = ""
+            confirmClearAll = false
+            error = ""
+            notice = ""
+            if (pending && (action === "list" || action === "load"))
+                detach()
+        }
+
+        function reset() {
+            detach()
+            editing = false
+            loaded = false
+            count = 0
+            limit = 8
+            items = []
+            error = ""
+            notice = ""
+            confirmReplaceId = ""
+            confirmClearAll = false
+            ownerSession = ""
+            ownerDoc = ""
+        }
+
+        function open() {
+            if (!canStore || !checkOwner())
+                return
+            editing = true
+            error = ""
+            notice = ""
+            confirmReplaceId = ""
+            confirmClearAll = false
+            if (!pending)
+                post("list", {})
+        }
+
+        function refreshCount() {
+            if (!canStore || pending || !checkOwner())
+                return
+            post("list", {})
+        }
+
+        function saveCurrent(inlineComposer = false) {
+            if (!canStore || pending || !hasComposerDraft || composerTooLong || !checkOwner())
+                return
+            const payload = readComposerDraft ? readComposerDraft() : null
+            if (!payload || (!payload.text && !payload.ink))
+                return
+            error = ""
+            notice = ""
+            confirmReplaceId = ""
+            confirmClearAll = false
+            const extra = {
+                text: payload.text || "",
+                mode: payload.mode === "ink" ? "ink" : "type"
+            }
+            if (payload.ink)
+                extra.ink = payload.ink
+            if (Number.isInteger(pageNumber) && pageNumber > 0)
+                extra.page = pageNumber
+            fromComposer = inlineComposer
+            post("save", extra)
+        }
+
+        function requestLoad(draftId) {
+            if (!canStore || pending || !validId(draftId) || !checkOwner())
+                return
+            error = ""
+            notice = ""
+            confirmClearAll = false
+            if (hasComposerDraft && confirmReplaceId !== draftId) {
+                confirmReplaceId = draftId
+                return
+            }
+            confirmReplaceId = ""
+            post("load", {draftId: draftId})
+        }
+
+        function deleteDraft(draftId) {
+            if (!canStore || pending || !validId(draftId) || !checkOwner())
+                return
+            error = ""
+            notice = ""
+            confirmClearAll = false
+            if (confirmReplaceId === draftId)
+                confirmReplaceId = ""
+            post("delete", {draftId: draftId})
+        }
+
+        function clearAll() {
+            if (!canStore || pending || !items.length || !checkOwner())
+                return
+            error = ""
+            notice = ""
+            confirmReplaceId = ""
+            if (!confirmClearAll) {
+                confirmClearAll = true
+                return
+            }
+            confirmClearAll = false
+            post("clear", {})
+        }
+
+        function back() {
+            if (confirmReplaceId) {
+                confirmReplaceId = ""
+                return
+            }
+            if (confirmClearAll) {
+                confirmClearAll = false
+                return
+            }
+            hide()
+        }
+
+        function post(op, extra) {
+            if (!canStore || pending || !checkOwner())
+                return
+            const body = Object.assign({session: session, id: documentId, action: op}, extra || {})
+            ownerSession = session
+            ownerDoc = documentId
+            action = op
+            const xhr = makeRequest()
+            request = xhr
+            deadline.restart()
+            xhr.onreadystatechange = function() {
+                if (xhr === request && xhr.readyState === XMLHttpRequest.DONE)
+                    finish(op, body, xhr.status, xhr.responseText)
+            }
+            try {
+                xhr.open("POST", "http://127.0.0.1:47831/v1/drafts")
+                xhr.setRequestHeader("Content-Type", "application/json")
+                xhr.setRequestHeader("X-InkBot-Drafts", "1")
+                xhr.send(JSON.stringify(body))
+            } catch (e) {
+                finish(op, body, 0, "")
+            }
+        }
+
+        function finish(op, body, status, text) {
+            const inline = fromComposer
+            const expectedSession = ownerSession
+            const expectedDoc = ownerDoc
+            detach()
+            if (!active || expectedSession !== session || expectedDoc !== documentId || !checkOwner())
+                return
+            if (status === 409) {
+                reset()
+                staleSession()
+                return
+            }
+            let result = null
+            if (status === 200) {
+                try { result = JSON.parse(text) } catch (e) { /* invalid response */ }
+            }
+            if (op === "list") {
+                if (result && Number.isInteger(result.count) && result.count >= 0
+                        && Number.isInteger(result.limit) && result.limit >= 1 && result.limit <= 32
+                        && Array.isArray(result.items) && result.items.length === result.count
+                        && result.items.length <= result.limit && result.items.every(validItem)) {
+                    count = result.count
+                    limit = result.limit
+                    items = result.items
+                    loaded = true
+                    error = ""
+                } else if (editing) {
+                    error = "Could not read saved drafts. Check the local bridge."
+                }
+                return
+            }
+            if (op === "save") {
+                if (status === 200 && result && validItem(result.draft)
+                        && Number.isInteger(result.count) && result.count >= 1
+                        && Number.isInteger(result.limit) && result.limit >= 1 && result.limit <= 32
+                        && result.count <= result.limit) {
+                    count = result.count
+                    limit = result.limit
+                    const filtered = items.filter(it => it.draftId !== result.draft.draftId)
+                    items = [result.draft].concat(filtered).slice(0, limit)
+                    loaded = true
+                    error = ""
+                    notice = "Draft saved locally (" + count + "/" + limit + ")."
+                    draftSaved(count, limit)
+                    return
+                }
+                const msg = status === 507 ? "Draft queue is full (" + limit + "/" + limit + "). Delete an older draft in Tools › Saved drafts." :
+                            "Could not save draft locally. Check the bridge and free space."
+                error = msg
+                if (inline)
+                    saveFailed(msg)
+                return
+            }
+            if (op === "load") {
+                if (status === 200 && result && validFullDraft(result.draft)) {
+                    editing = false
+                    confirmReplaceId = ""
+                    error = ""
+                    notice = ""
+                    draftLoaded(result.draft)
+                    return
+                }
+                error = status === 404 ? "This draft is no longer saved. Refreshing list." :
+                        "Could not load saved draft."
+                if (status === 404)
+                    post("list", {})
+                return
+            }
+            if (op === "delete") {
+                if (status === 200 && result && result.ok === true
+                        && Number.isInteger(result.count) && result.count >= 0
+                        && Number.isInteger(result.limit) && result.limit >= 1 && result.limit <= 32) {
+                    count = result.count
+                    limit = result.limit
+                    items = items.filter(it => it.draftId !== body.draftId)
+                    error = ""
+                    notice = "Draft deleted."
+                    return
+                }
+                error = status === 404 ? "Draft already removed." : "Could not delete draft."
+                if (status === 404)
+                    post("list", {})
+                return
+            }
+            if (op === "clear") {
+                if (status === 200 && result && result.ok === true && result.count === 0) {
+                    count = 0
+                    items = []
+                    loaded = true
+                    error = ""
+                    notice = "Saved drafts cleared."
+                    return
+                }
+                error = "Could not clear saved drafts."
+            }
+        }
+
+        onActiveChanged: if (!active) reset()
+        onSessionChanged: if (ownerSession && session !== ownerSession) reset()
+        onDocumentIdChanged: if (ownerDoc && documentId !== ownerDoc) reset()
+        Component.onDestruction: detach()
+        Timer {
+            id: deadline
+            interval: 5000
+            onTriggered: if (queue.pending) queue.finish(queue.action, {}, 0, "")
+        }
+
+        Row {
+            id: draftHeader
+            width: parent.width
+            spacing: queue.gap
+            Text {
+                width: parent.width - draftBackBtn.width - queue.gap
+                height: queue.buttonHeight
+                verticalAlignment: Text.AlignVCenter
+                text: queue.loaded ? "Saved drafts (" + queue.count + "/" + queue.limit + ")" : "Saved drafts"
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                font.pixelSize: Math.round(queue.em * 1.22)
+                font.weight: Font.DemiBold
+            }
+            KeyButton {
+                id: draftBackBtn
+                objectName: "draftsBack"
+                width: Math.round(queue.em * 4.5)
+                height: queue.buttonHeight
+                text: "Back"
+                enabled: !queue.pending || queue.action === "list"
+                pressScope: () => queue.pressScope()
+                onClicked: queue.back()
+            }
+        }
+
+        Column {
+            id: draftTop
+            anchors.top: draftHeader.bottom
+            anchors.topMargin: queue.gap
+            width: parent.width
+            spacing: queue.gap
+            Text {
+                objectName: "draftsInfo"
+                width: parent.width
+                text: "Stored locally on this tablet (unencrypted). Loading restores a draft to the composer — review Sharing and tap Send. Never sends automatically."
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                font.pixelSize: Math.round(queue.em * 0.86)
+                color: "#333333"
+            }
+            Text {
+                objectName: "draftsStatus"
+                visible: !!text
+                width: parent.width
+                text: queue.pending && queue.action !== "list" ? "Updating saved drafts…" : (queue.error || queue.notice)
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                font.pixelSize: Math.round(queue.em * 0.92)
+                font.weight: Font.DemiBold
+            }
+            Column {
+                visible: !!queue.confirmReplaceId
+                width: parent.width
+                spacing: queue.gap
+                Text {
+                    width: parent.width
+                    text: "Replace your current unsent draft in the composer? Nothing will be sent."
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    font.pixelSize: Math.round(queue.em * 0.94)
+                    font.weight: Font.DemiBold
+                }
+                Row {
+                    width: parent.width
+                    spacing: queue.gap
+                    KeyButton {
+                        objectName: "draftsReplaceCancel"
+                        width: Math.floor((parent.width - queue.gap) / 2)
+                        height: queue.buttonHeight
+                        text: "Cancel"
+                        enabled: !queue.pending
+                        pressScope: () => queue.pressScope()
+                        onClicked: queue.confirmReplaceId = ""
+                    }
+                    KeyButton {
+                        objectName: "draftsReplaceConfirm"
+                        width: parent.width - Math.floor((parent.width - queue.gap) / 2) - queue.gap
+                        height: queue.buttonHeight
+                        selected: true
+                        text: "Load draft"
+                        enabled: !queue.pending
+                        pressScope: () => queue.pressScope()
+                        onClicked: queue.requestLoad(queue.confirmReplaceId)
+                    }
+                }
+            }
+            Column {
+                visible: queue.confirmClearAll
+                width: parent.width
+                spacing: queue.gap
+                Text {
+                    width: parent.width
+                    text: "Delete all saved drafts for this document? This can’t be undone."
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    font.pixelSize: Math.round(queue.em * 0.94)
+                    font.weight: Font.DemiBold
+                }
+                Row {
+                    width: parent.width
+                    spacing: queue.gap
+                    KeyButton {
+                        objectName: "draftsClearCancel"
+                        width: Math.floor((parent.width - queue.gap) / 2)
+                        height: queue.buttonHeight
+                        text: "Cancel"
+                        enabled: !queue.pending
+                        pressScope: () => queue.pressScope()
+                        onClicked: queue.confirmClearAll = false
+                    }
+                    KeyButton {
+                        objectName: "draftsClearConfirm"
+                        width: parent.width - Math.floor((parent.width - queue.gap) / 2) - queue.gap
+                        height: queue.buttonHeight
+                        selected: true
+                        text: "Clear all"
+                        enabled: !queue.pending
+                        pressScope: () => queue.pressScope()
+                        onClicked: queue.clearAll()
+                    }
+                }
+            }
+            Row {
+                visible: !queue.confirmReplaceId && !queue.confirmClearAll
+                width: parent.width
+                spacing: queue.gap
+                KeyButton {
+                    objectName: "draftsSaveCurrent"
+                    width: draftsClearAllBtn.visible ? parent.width - draftsClearAllBtn.width - queue.gap : parent.width
+                    height: queue.buttonHeight
+                    selected: true
+                    text: queue.count >= queue.limit ? "Queue full (" + queue.limit + "/" + queue.limit + ")" : "Save current draft"
+                    enabled: queue.canStore && !queue.pending && queue.hasComposerDraft && !queue.composerTooLong && queue.count < queue.limit
+                    pressScope: () => queue.pressScope()
+                    onClicked: queue.saveCurrent(false)
+                }
+                KeyButton {
+                    id: draftsClearAllBtn
+                    objectName: "draftsClearAll"
+                    visible: queue.items.length > 0
+                    width: Math.round(queue.em * 6.2)
+                    height: queue.buttonHeight
+                    text: "Clear all"
+                    enabled: queue.canStore && !queue.pending
+                    pressScope: () => queue.pressScope()
+                    onClicked: queue.clearAll()
+                }
+            }
+        }
+
+        ListView {
+            id: draftsList
+            objectName: "draftsList"
+            anchors.top: draftTop.bottom
+            anchors.topMargin: queue.gap
+            anchors.bottom: parent.bottom
+            width: parent.width
+            model: queue.items
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            flickDeceleration: 6500
+            maximumFlickVelocity: queue.em * 45
+            pixelAligned: true
+            delegate: Rectangle {
+                id: draftRow
+                required property var modelData
+                required property int index
+                objectName: "draftRow"
+                width: draftsList.width
+                height: Math.round(queue.em * 4.4)
+                color: "white"
+                readonly property int loadW: Math.round(queue.em * 4.2)
+                readonly property int delW: Math.round(queue.em * 4.8)
+                Rectangle { width: parent.width; height: 1; color: "#888888" }
+                Column {
+                    anchors.left: parent.left
+                    anchors.right: rowBtns.left
+                    anchors.rightMargin: queue.gap
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: Math.round(queue.em * 0.15)
+                    Text {
+                        objectName: "draftPreview_" + draftRow.index
+                        width: parent.width
+                        text: queue.plain(draftRow.modelData.preview, 180) || (draftRow.modelData.hasInk ? "Ink sketch" : "Draft")
+                        textFormat: Text.PlainText
+                        font.pixelSize: queue.em
+                        font.weight: Font.DemiBold
+                        elide: Text.ElideRight
+                        maximumLineCount: 1
+                    }
+                    Text {
+                        width: parent.width
+                        text: (draftRow.modelData.hasText && draftRow.modelData.hasInk ? "Text + ink" :
+                               draftRow.modelData.hasInk ? "Ink sketch" : "Text") +
+                              (draftRow.modelData.page > 0 ? " · p. " + draftRow.modelData.page : "") +
+                              " · " + queue.dateLabel(draftRow.modelData.savedAt)
+                        textFormat: Text.PlainText
+                        color: "#444444"
+                        font.pixelSize: Math.round(queue.em * 0.84)
+                        elide: Text.ElideRight
+                        maximumLineCount: 1
+                    }
+                }
+                Row {
+                    id: rowBtns
+                    anchors.right: parent.right
+                    anchors.verticalCenter: parent.verticalCenter
+                    spacing: Math.max(3, Math.round(queue.gap * 0.6))
+                    KeyButton {
+                        objectName: "draftLoad_" + draftRow.index
+                        width: draftRow.loadW
+                        height: queue.buttonHeight
+                        text: "Load"
+                        selected: true
+                        enabled: queue.canStore && !queue.pending
+                        pressScope: () => queue.pressScope()
+                        onClicked: queue.requestLoad(draftRow.modelData.draftId)
+                    }
+                    KeyButton {
+                        objectName: "draftDelete_" + draftRow.index
+                        width: draftRow.delW
+                        height: queue.buttonHeight
+                        text: "Delete"
+                        enabled: queue.canStore && !queue.pending
+                        pressScope: () => queue.pressScope()
+                        onClicked: queue.deleteDraft(draftRow.modelData.draftId)
+                    }
+                }
+            }
+            Text {
+                objectName: "draftsEmpty"
+                anchors.centerIn: parent
+                width: parent.width
+                visible: !draftsList.count
+                horizontalAlignment: Text.AlignHCenter
+                wrapMode: Text.Wrap
+                textFormat: Text.PlainText
+                font.pixelSize: queue.em
+                color: "#444444"
+                text: !queue.documentId ? "Open a saved document to queue drafts." :
+                      queue.pending && !queue.loaded ? "Reading saved drafts…" :
+                      "No saved drafts for this document."
+            }
+        }
+    }
 }

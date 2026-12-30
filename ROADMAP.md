@@ -4,6 +4,7 @@
 
 | Version | What changed |
 | --- | --- |
+| [0.16.0](https://github.com/CarlSchader/inkbot/releases/tag/v0.16.0) | [Offline draft queue](docs/manual.md#offline-draft-queue) (**Tools → Saved drafts**: save up to 8 typed/ink drafts per document and profile and reload for explicit **Send**, never auto-sends), [named custom server profiles with optional timeout, token cap and non-sending `/models` connection test](docs/providers.md#connections-on-the-tablet), and [Study mode](docs/manual.md#study-mode-quiz-me-and-flashcards) (**Tools → Study**: **Quiz me** and **Flashcards** over saved text). |
 | [0.15.0](https://github.com/CarlSchader/inkbot/releases/tag/v0.15.0) | [Switch saved providers and save API profiles on the tablet](docs/providers.md#connections-on-the-tablet) without restarting the notebook UI. Tap the active provider name → **Connections** to review and switch saved profiles or **Offline demo**, or save a first Claude, OpenAI, OpenRouter or custom API profile using masked key input. Fresh ChatGPT sign-in still uses the computer wizard. |
 | [0.14.1](https://github.com/CarlSchader/inkbot/releases/tag/v0.14.1) | Fix dock-switch and resize layout stalls, harden OpenRouter streaming for trailing usage chunks, mid-stream errors and reasoning-token limits, and fix saved notebook crops on vertically scrolled pages. |
 | [0.14.0](https://github.com/CarlSchader/inkbot/releases/tag/v0.14.0) | [Review saved content](docs/manual.md#review-saved-content) locally before **Send once**. Choose whole text within limits, the visible area or a drawn box. The reviewed question leaves out earlier messages, automatic location details, Web and document tools. Ordinary [Web search](docs/manual.md#web-search) now uses Exa only with your approval. Existing opt-outs stay off. Local LaTeX rendering adds aligned equations, boxed answers, indexed roots, small matrices and cases. |
@@ -23,7 +24,7 @@
 - **MINOR** increases for any backward-compatible feature, however small. Reset PATCH to zero (0.9.1 → 0.10.0).
 - **MAJOR** increases for a backward-incompatible public API change. Reset MINOR and PATCH to zero (0.10.0 → 1.0.0).
 
-**Still to verify on a physical Paper Pro:** inline and full-screen ink, streaming and **Stop**, upgrades and rollback from 0.6.0 through 0.14.1, on-tablet Connections, browsing and restoring multiple chats, formatted replies, launcher placement, switching and resizing both docks, saved-content review, selection accuracy and page jumps. Desktop previews don't establish hardware compatibility.
+**Still to verify on a physical Paper Pro:** inline and full-screen ink, streaming and **Stop**, upgrades and rollback from 0.6.0 through 0.15.0, on-tablet Connections and named custom profiles, offline draft queue, Study mode, browsing and restoring multiple chats, formatted replies, launcher placement, switching and resizing both docks, saved-content review, selection accuracy and page jumps. Desktop previews don't establish hardware compatibility.
 
 ## Request decisions
 
@@ -42,7 +43,6 @@ The ideas below are tentative. No release dates or version numbers are assigned.
 ## Writing and study
 
 - Insert a reply into a notebook only after preview and explicit confirmation.
-- Add a study mode with quizzes and flashcards.
 
 ## Reliability and compatibility
 
@@ -51,6 +51,4 @@ Improve everyday reliability, test across tablet models and firmware versions, a
 ## Unscheduled ideas
 
 - Opt-in semantic search across the library.
-- A private AI companion running on your own computer, such as a DGX Spark over Tailscale.
 - Optional startup after reboot with a safe recovery path.
-- An offline queue that waits for you to press **Send** after reconnecting.

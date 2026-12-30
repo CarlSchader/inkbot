@@ -45,7 +45,7 @@ func newProfilePrompt(loader openRouterLoader) (profilePrompts, error) {
 }
 
 func configureProviderProfile(name string) error {
-	if !validProfileName(name) {
+	if !validProfileTarget(name) {
 		return errProfileName
 	}
 	prompts, err := newProfilePrompt(openRouterCatalog)
@@ -64,6 +64,9 @@ func configureProviderProfile(name string) error {
 	}
 	if err := saveProviderProfile(name, settings); err != nil {
 		return err
+	}
+	if name == "custom" {
+		_ = clearCustomActive()
 	}
 	fmt.Printf("Saved %s settings locally. To use them, run inkbot.sh start %s.\n", name, name)
 	return nil
@@ -108,7 +111,7 @@ Choose n to disable both. Choosing y respects your tablet’s Document access an
 		return s, err
 	}
 	label := "Provider API key (hidden): "
-	if name == "custom" {
+	if isCustomProvider(name) {
 		s.BaseURL, err = ask("Trusted API base URL including any /v1 prefix, without credentials: ", false)
 		if err != nil {
 			return s, err

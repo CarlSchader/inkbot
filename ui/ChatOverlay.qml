@@ -40,10 +40,19 @@ Item {
     property string openRouterModel: ""
     property bool showModel: false
     property bool connectionsSupported: false
+    property bool draftsSupported: false
+    property bool customProfilesSupported: false
+    property string customName: ""
+    property string customModel: ""
+    property int chatTimeoutMs: 120000
+    property bool studySupported: false
     property string sheet: ""
     onSheetChanged: {
         ++draftRevision
         confirmClear = false
+        optionsScroll.contentY = 0
+        if (sheet === "tools" && draftsAvailable && !draftsPanel.loaded && !draftsPanel.pending)
+            draftsPanel.refreshCount()
     }
     onOpenRouterModelChanged: {
         showModel = false
@@ -86,9 +95,13 @@ Item {
     readonly property string assistant: provider ? providers[provider].name : "InkBot"
     readonly property bool busy: preparing || request !== null || cancelRequest !== null || updates.installing
                                  || history.pending || web.pending || access.saving
+                                 || studyPanel.pending || (draftsPanel.pending && draftsPanel.action !== "list")
     readonly property bool reviewingView: opened && preparing && !!pageContext.viewPreview
     readonly property bool composing: !reviewingView && !reviewSheet.active && !access.editing && !access.choosing && !updates.editing
                                       && !history.editing && !web.editing && !showModel && !sheet && !providerPanel.visible
+                                      && !draftsPanel.visible && !studyPanel.visible
+    readonly property bool draftsAvailable: opened && draftsSupported && bridgeState === "ready" && !changed && !staleDocument && !!documentId()
+    readonly property bool canSaveDraft: draftsAvailable && actionsAvailable && !tooLong && (hasText || hasInk) && !draftsPanel.pending
     // Reserve at most two drafts. If a failed turn is already parked, the
     // next submission can still be stopped without overwriting either draft.
     // New/Continue can replace the editor on acknowledgement. Do not let a
@@ -384,7 +397,8 @@ Item {
     function openConnections() {
         if (!connectionsSupported || !composing || !actionsAvailable || penDown || pageContext.selecting || !verifyDocument())
             return
-        if (history.unsaved || updates.ready || updates.preparing || updates.pending || layoutSaving) {
+        if (history.unsaved || updates.ready || updates.preparing || updates.pending || layoutSaving
+                || draftsPanel.pending || studyPanel.pending) {
             errorText = history.unsaved ? "Resolve the unsaved reply in Chats before switching." : "Finish saving or cancel the update first."
             return
         }
@@ -398,12 +412,20 @@ Item {
     function resetBridge(nextProvider, nextSession) {
         updates.reset()
         history.reset()
+        draftsPanel.reset()
+        studyPanel.reset()
         web.identify(null)
         historySupported = historyThreads = false
         streamingAvailable = false
         documentActions = false
         contextSupported = false
         connectionsSupported = false
+        draftsSupported = false
+        customProfilesSupported = false
+        customName = ""
+        customModel = ""
+        chatTimeoutMs = 120000
+        studySupported = false
         provider = nextProvider
         openRouterModel = ""
         session = nextSession
@@ -458,6 +480,8 @@ Item {
             return
         conversationKey = key
         providerPanel.dismiss()
+        draftsPanel.reset()
+        studyPanel.reset()
         showModel = false
         // Do this synchronously even when the tab is hidden. Neither a late
         // model answer nor a previous visit's local write may reach this view.
@@ -632,6 +656,9 @@ Item {
             xhr.setRequestHeader("X-InkBot-Layout", "1")
             xhr.setRequestHeader("X-InkBot-Connections", "1")
             xhr.setRequestHeader("X-InkBot-Web", "2")
+            xhr.setRequestHeader("X-InkBot-Drafts", "1")
+            xhr.setRequestHeader("X-InkBot-Custom", "1")
+            xhr.setRequestHeader("X-InkBot-Study", "1")
             if (preparing)
                 xhr.setRequestHeader("X-InkBot-Cancel", "1")
             else
@@ -670,6 +697,14 @@ Item {
             const reviewedSubmit = preparing && submission && submission.review
             bridgeState = "offline"
             connectionsSupported = false
+            draftsSupported = false
+            customProfilesSupported = false
+            customName = ""
+            customModel = ""
+            chatTimeoutMs = 120000
+            studySupported = false
+            draftsPanel.reset()
+            studyPanel.reset()
             contextSupported = false
             placement.disconnect()
             openRouterModel = ""
@@ -706,6 +741,14 @@ Item {
         const hadDocuments = documentsAvailable
         provider = info.provider
         connectionsSupported = info.connections === true
+        draftsSupported = info.drafts === true
+        customProfilesSupported = info.connections === true && info.customProfiles === true
+        customName = info.provider === "custom" && typeof info.customName === "string"
+                     && /^[a-z0-9][a-z0-9_-]{0,31}$/.test(info.customName) ? info.customName : ""
+        customModel = info.provider === "custom" && providerPanel.safeModel(info.customModel) ? info.customModel : ""
+        chatTimeoutMs = Number.isInteger(info.chatTimeoutSeconds) && info.chatTimeoutSeconds >= 30
+                        && info.chatTimeoutSeconds <= 600 ? Math.max(45000, (info.chatTimeoutSeconds + 15) * 1000) : 120000
+        studySupported = !info.demo && info.study === true
         openRouterModel = runningModel(info)
         session = info.session
         bridgeState = "ready"
@@ -765,10 +808,18 @@ Item {
     function bridgeChanged() {
         updates.reset()
         history.reset()
+        draftsPanel.reset()
+        studyPanel.reset()
         web.identify(null)
         historySupported = historyThreads = false
         bridgeState = "changed"
         connectionsSupported = false
+        draftsSupported = false
+        customProfilesSupported = false
+        customName = ""
+        customModel = ""
+        chatTimeoutMs = 120000
+        studySupported = false
         contextSupported = false
         placement.disconnect()
         openRouterModel = ""
@@ -837,8 +888,16 @@ Item {
             }
             if (disconnected && !changed) {
                 updates.reset()
+                draftsPanel.reset()
+                studyPanel.reset()
                 bridgeState = "offline"
                 connectionsSupported = false
+                draftsSupported = false
+                customProfilesSupported = false
+                customName = ""
+                customModel = ""
+                chatTimeoutMs = 120000
+                studySupported = false
                 contextSupported = false
                 placement.disconnect()
                 openRouterModel = ""
@@ -1376,6 +1435,8 @@ Item {
             cancelHealth()
             history.hide()
             web.hide()
+            draftsPanel.hide()
+            studyPanel.hide()
             disarmView()
         }
     }
@@ -1444,6 +1505,16 @@ Item {
                 history.back()
             return
         }
+        if (draftsPanel.visible) {
+            if (event.key === Qt.Key_Escape && !event.isAutoRepeat)
+                draftsPanel.back()
+            return
+        }
+        if (studyPanel.visible) {
+            if (event.key === Qt.Key_Escape && !event.isAutoRepeat)
+                studyPanel.back()
+            return
+        }
         if (updates.editing) {
             if (event.key === Qt.Key_Escape && !event.isAutoRepeat)
                 updates.back()
@@ -1505,7 +1576,7 @@ Item {
     }
     Timer {
         id: timeout
-        interval: 120000
+        interval: chat.chatTimeoutMs
         onTriggered: chat.fail("Request timed out. Check the connection before retrying.")
     }
     Timer {
@@ -1822,9 +1893,13 @@ Item {
             em: 20
             active: chat.opened && chat.connectionsSupported && chat.bridgeState === "ready" && !chat.staleDocument
                     && !inkSheet.visible && !reviewSheet.active && !chat.sheet && !chat.showModel
+                    && !draftsPanel.visible && !studyPanel.visible
             provider: chat.provider
             session: chat.session
             currentModel: chat.openRouterModel
+            customProfilesSupported: chat.customProfilesSupported
+            activeCustomName: chat.customName
+            activeCustomModel: chat.customModel
             // A stale append, or a later turn after a failed save, can leave
             // local-only replies even when no single retryable pair remains.
             unsaved: !!chat.draft.length || chat.hasInk || !!chat.otherDraft || chat.reviewDraft || chat.reviewOnly || chat.attachView || chat.needsSelection
@@ -1840,6 +1915,90 @@ Item {
             }
         }
         SheetLayout { target: providerPanel; bindEm: true }
+
+        DocumentAccess.DraftsPanel {
+            id: draftsPanel
+            x: 20; y: 20; width: 400; height: 400
+            em: 20
+            active: chat.opened && chat.draftsSupported && chat.bridgeState === "ready" && !chat.staleDocument && !chat.changed
+            session: chat.session
+            documentId: pageContext.documentId
+            pageNumber: pageContext.info.page || 0
+            hasComposerDraft: chat.hasText || chat.hasInk
+            composerTooLong: chat.tooLong
+            makeRequest: () => chat.createRequest()
+            checkOwner: () => chat.verifyDocument()
+            readScope: () => chat.tapScope()
+            readComposerDraft: () => ({
+                text: chat.draft,
+                ink: chat.hasInk ? ink.snapshot() : null,
+                mode: chat.mode === "ink" || (!chat.hasText && chat.hasInk) ? "ink" : "type"
+            })
+            onStaleSession: chat.bridgeChanged()
+            onDraftSaved: function(count, limit) {
+                chat.resetAccess()
+                chat.attachView = false
+                chat.needsSelection = false
+                chat.reviewOnly = false
+                chat.errorText = ""
+                keyboard.reset()
+                ink.clear()
+                chat.actionNote = "Draft saved locally (" + count + "/" + limit + "). Open Tools › Saved drafts to send later."
+            }
+            onSaveFailed: function(message) {
+                chat.actionNote = message
+            }
+            onDraftLoaded: function(saved) {
+                chat.resetAccess()
+                chat.attachView = false
+                chat.needsSelection = false
+                chat.reviewOnly = false
+                chat.errorText = ""
+                keyboard.reset()
+                ink.clear()
+                if (saved.text) {
+                    chat.draft = saved.text
+                    keyboard.hardwareKey({key: Qt.Key_End})
+                }
+                if (saved.ink)
+                    ink.restoreSnapshot(saved.ink)
+                chat.mode = saved.mode === "ink" && chat.hasInk ? "ink" : "type"
+                chat.reviewDraft = true
+                chat.actionNote = "Draft loaded. Review Sharing and tap Send when ready."
+                chat.forceActiveFocus()
+            }
+        }
+        SheetLayout { target: draftsPanel; bindEm: true }
+
+        PageContext.StudyPanel {
+            id: studyPanel
+            x: 20; y: 20; width: 400; height: 400
+            em: 20
+            active: chat.opened && chat.studySupported && chat.bridgeState === "ready" && !chat.staleDocument && !chat.changed
+            session: chat.session
+            documentId: pageContext.documentId
+            documentTitle: pageContext.titleText
+            pageNumber: pageContext.info.page || 0
+            pageCount: pageContext.info.pages || 0
+            pageId: pageContext.observedPageKey
+            savedTextAllowed: access.useText
+            selectionLocked: chat.needsSelection
+            hasSelection: pageContext.hasSelection
+            selectionPayload: function() {
+                if (!pageContext.hasSelection || pageContext.selecting || pageContext.selectionContact)
+                    return null
+                const crop = pageContext.cropSelection(pageContext.snapshot())
+                if (!crop || JSON.stringify(crop) !== JSON.stringify(pageContext.selectionCrop))
+                    return null
+                return crop
+            }
+            generateTimeoutMs: chat.chatTimeoutMs
+            makeRequest: () => chat.createRequest()
+            checkOwner: () => chat.verifyDocument()
+            readScope: () => chat.tapScope()
+            onStaleSession: chat.bridgeChanged()
+        }
+        SheetLayout { target: studyPanel; bindEm: true }
 
         DocumentAccess {
             id: access
@@ -1929,15 +2088,17 @@ Item {
                 Text {
                     objectName: "providerDetail"
                     text: chat.openRouterModel ? "Active model ID or alias" :
+                          chat.provider === "custom" && (chat.customName || chat.customModel) ?
+                              (chat.customName ? "Custom profile: " + chat.customName : "Custom server") :
                           chat.provider ? chat.providers[chat.provider].status : "No active provider"
                     font.pixelSize: chat.em
                     font.weight: Font.DemiBold
                 }
                 Text {
                     objectName: "modelId"
-                    visible: !!chat.openRouterModel
+                    visible: !!chat.openRouterModel || (chat.provider === "custom" && !!chat.customModel)
                     width: parent.width
-                    text: chat.openRouterModel
+                    text: chat.openRouterModel || chat.customModel
                     textFormat: Text.PlainText
                     wrapMode: Text.WrapAnywhere
                     font.pixelSize: Math.round(chat.em * 1.1)
@@ -2089,7 +2250,8 @@ Item {
                         textFormat: Text.PlainText
                         FontMetrics { id: modelMetrics; font: modelLabel.font }
                         text: {
-                            const id = chat.openRouterModel
+                            const id = chat.openRouterModel ? chat.openRouterModel :
+                                       chat.provider === "custom" ? [chat.customName, chat.customModel].filter(Boolean).join(" · ") : ""
                             return id.includes("/") && modelMetrics.advanceWidth(id) > width ?
                                    "…/" + id.slice(id.lastIndexOf("/") + 1) : id
                         }
@@ -2291,10 +2453,20 @@ Item {
                 available: true
                 onActivated: chat.leaveSheet()
             }
-            Column {
-                id: optionsColumn
+            Flickable {
+                id: optionsScroll
+                anchors.top: back.bottom
+                anchors.topMargin: options.gap
+                anchors.bottom: parent.bottom
                 width: parent.width
-                y: back.height + options.gap
+                contentWidth: width
+                contentHeight: optionsColumn.height
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                flickableDirection: Flickable.VerticalFlick
+                Column {
+                    id: optionsColumn
+                    width: optionsScroll.width
                 SheetAction {
                     objectName: "newChat"
                     sourceSheet: "menu"
@@ -2408,6 +2580,37 @@ Item {
                     }
                 }
                 SheetAction {
+                    objectName: "studyTool"
+                    sourceSheet: "tools"
+                    offered: chat.studySupported
+                    text: "Study"
+                    detail: !chat.documentId() ? "Open a saved document to study" :
+                            !access.useText ? "View or clear saved deck · Check Saved text in Sharing to generate" :
+                            "Quiz me & Flashcards from saved text"
+                    available: chat.actionsAvailable && !pageContext.selecting && !!chat.documentId()
+                    onActivated: {
+                        chat.leaveSheet()
+                        chat.actionNote = ""
+                        studyPanel.open()
+                    }
+                }
+                SheetAction {
+                    objectName: "savedDrafts"
+                    sourceSheet: "tools"
+                    offered: chat.draftsSupported
+                    text: draftsPanel.count > 0 ? "Saved drafts (" + draftsPanel.count + ")" : "Saved drafts"
+                    detail: !chat.documentId() ? "Open a saved document to queue drafts" :
+                            draftsPanel.count > 0 ? draftsPanel.count + " queued · Load to review Sharing and send" :
+                            (chat.hasText || chat.hasInk) ? "Save this draft locally to send later" :
+                            "Queue typed or ink drafts for later"
+                    available: chat.actionsAvailable && !pageContext.selecting && !!chat.documentId()
+                    onActivated: {
+                        chat.leaveSheet()
+                        chat.actionNote = ""
+                        draftsPanel.open()
+                    }
+                }
+                SheetAction {
                     objectName: "documentAccess"
                     sourceSheet: "sharing"
                     offered: chat.documentsAvailable
@@ -2455,6 +2658,15 @@ Item {
                     elide: Text.ElideRight
                     maximumLineCount: 4
                 }
+                }
+            }
+            Rectangle {
+                anchors.right: parent.right
+                width: Math.max(2, Math.round(options.em * 0.14))
+                height: Math.max(options.em, optionsScroll.visibleArea.heightRatio * optionsScroll.height)
+                y: optionsScroll.y + optionsScroll.visibleArea.yPosition * optionsScroll.height
+                visible: optionsScroll.contentHeight > optionsScroll.height
+                color: "#444444"
             }
         }
         SheetLayout { target: options; bindEm: true }
@@ -2529,15 +2741,16 @@ Item {
             x: chatPanel.panoramic ? chatPanel.centerX : chatPanel.spread ? chatPanel.margin : chatPanel.inputX
             width: chatPanel.panoramic ? chatPanel.centerWidth : chatPanel.inputWidth
             readonly property bool hasSwap: !!chat.otherDraft && !chat.changed
+            readonly property bool hasSaveDraft: !hasSwap && chat.canSaveDraft && !!chat.errorText && !chat.changed
             FontMetrics { id: noticeMetrics; font: status.font }
             readonly property int lineHeight: Math.ceil(noticeMetrics.height)
-            height: Math.max(status.text ? status.height : 0, hasSwap ? swap.height : 0)
+            height: Math.max(status.text ? status.height : 0, hasSwap ? swap.height : 0, hasSaveDraft ? saveDraftBtn.height : 0)
             y: footer ? chatPanel.height - chatPanel.margin - height : editorArea.y - (height ? height + chat.gap : 0)
             Text {
                 id: status
                 objectName: "chatError"
                 anchors.verticalCenter: parent.verticalCenter
-                width: parent.width - (feedback.hasSwap ? swap.width + chat.gap : 0)
+                width: parent.width - (feedback.hasSwap ? swap.width + chat.gap : feedback.hasSaveDraft ? saveDraftBtn.width + chat.gap : 0)
                 font.pixelSize: Math.round(chat.em * 0.84)
                 font.weight: Font.DemiBold
                 wrapMode: Text.Wrap
@@ -2584,6 +2797,17 @@ Item {
                 height: chat.buttonHeight
                 text: "Other draft"
                 onActivated: chat.swapDrafts()
+            }
+            InkAction {
+                id: saveDraftBtn
+                objectName: "saveDraftLater"
+                anchors.right: parent.right
+                visible: feedback.hasSaveDraft
+                available: chat.canSaveDraft
+                width: Math.round(chat.em * 7.2)
+                height: chat.buttonHeight
+                text: "Save draft"
+                onActivated: draftsPanel.saveCurrent(true)
             }
         }
         Row {

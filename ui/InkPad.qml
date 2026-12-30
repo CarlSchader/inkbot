@@ -42,6 +42,46 @@ Item {
         paper.redraw()
     }
 
+    function restoreSnapshot(saved) {
+        if (!saved || saved.width !== inkWidth || saved.height !== inkHeight
+                || !Array.isArray(saved.strokes) || !saved.strokes.length || saved.strokes.length > 1024) {
+            restoreDraft(null)
+            return false
+        }
+        const copy = []
+        let count = 0
+        let totalSteps = 0
+        for (let i = 0; i < saved.strokes.length; i++) {
+            const line = saved.strokes[i]
+            if (!Array.isArray(line) || !line.length || count + line.length > 16384) {
+                restoreDraft(null)
+                return false
+            }
+            const out = []
+            for (let j = 0; j < line.length; j++) {
+                const p = line[j]
+                if (!Array.isArray(p) || p.length !== 2 || !Number.isInteger(p[0]) || !Number.isInteger(p[1])
+                        || p[0] < 0 || p[0] > inkWidth || p[1] < 0 || p[1] > inkHeight) {
+                    restoreDraft(null)
+                    return false
+                }
+                if (j > 0) {
+                    totalSteps += steps(line[j - 1], p)
+                    if (totalSteps > 250000) {
+                        restoreDraft(null)
+                        return false
+                    }
+                }
+                out.push([p[0], p[1]])
+            }
+            count += out.length
+            copy.push(out)
+        }
+        restoreDraft({strokes: copy, count: count, steps: totalSteps,
+                      full: count >= 16384 || copy.length >= 1024 || totalSteps >= 250000})
+        return true
+    }
+
     function clear() {
         restoreDraft(null)
     }

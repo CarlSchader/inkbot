@@ -1219,4 +1219,665 @@ Item {
             }
         }
     }
+
+    // Lightweight per-document Study mode (Quiz me & Flashcards). Strictly enforces
+    // Document Access (Saved text ON) for generation; viewing & clearing saved decks stay local.
+    component StudyPanel: Item {
+        id: study
+        objectName: "studyPanel"
+        required property int em
+        required property bool active
+        required property string session
+        required property string documentId
+        required property string documentTitle
+        required property int pageNumber
+        required property int pageCount
+        required property string pageId
+        required property bool savedTextAllowed
+        required property bool selectionLocked
+        required property bool hasSelection
+        required property var selectionPayload
+        required property int generateTimeoutMs
+        required property var makeRequest
+        required property var checkOwner
+        required property var readScope
+        signal staleSession()
+
+        property bool editing: false
+        visible: editing
+        property var deck: null
+        property int cardIndex: 0
+        property bool showAnswer: false
+        property bool creating: false
+        property string selectedScope: "page"
+        property int cardCount: 5
+        property var request: null
+        property string action: ""
+        property string error: ""
+        property bool confirmClear: false
+        property string ownerSession: ""
+        property string ownerDoc: ""
+
+        readonly property bool pending: request !== null
+        readonly property bool hasDeck: !!deck && Array.isArray(deck.cards) && deck.cards.length > 0
+        readonly property bool viewingDeck: hasDeck && !creating
+        readonly property var currentCard: viewingDeck && cardIndex >= 0 && cardIndex < deck.cards.length ? deck.cards[cardIndex] : null
+        readonly property string effectiveScope: selectionLocked ? "selection" : selectedScope
+        readonly property bool canGenerate: active && !pending && savedTextAllowed && !!documentId && pageNumber > 0
+                                            && (!selectionLocked || hasSelection)
+        readonly property int gap: Math.max(4, Math.round(em * 0.5))
+        readonly property int buttonHeight: Math.round(em * 2.25)
+        readonly property var countChoices: [3, 5, 8, 12]
+
+        function syncLayout() {
+            studyHeader.forceLayout()
+            genColumn.forceLayout()
+            deckFooter.forceLayout()
+        }
+
+        function plain(text, maxLen = 1024) {
+            return typeof text === "string" ? text.slice(0, maxLen)
+                .replace(/[\x00-\x08\x0b-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g, " ").trim() : ""
+        }
+
+        function validDeck(d) {
+            if (d === null) return true
+            if (!d || (d.mode !== "quiz" && d.mode !== "flashcards")
+                    || !["page", "selection", "chapter"].includes(d.scope)
+                    || !Number.isInteger(d.page) || d.page < 0 || d.page > 10000000
+                    || typeof d.sourceLabel !== "string" || d.sourceLabel.length > 512
+                    || !Number.isSafeInteger(d.updated) || d.updated < 0
+                    || !Array.isArray(d.cards) || d.cards.length < 1 || d.cards.length > 12)
+                return false
+            return d.cards.every(c => !!c && typeof c.front === "string" && c.front.trim().length > 0 && c.front.length <= 512
+                                      && typeof c.back === "string" && c.back.trim().length > 0 && c.back.length <= 1024)
+        }
+
+        function pressScope() {
+            return [readScope ? readScope() : "", session, documentId, effectiveScope, cardCount,
+                    cardIndex, showAnswer, creating, confirmClear, width, height].join(":")
+        }
+
+        function detach() {
+            deadline.stop()
+            const xhr = request
+            request = null
+            action = ""
+            if (xhr && xhr.readyState !== XMLHttpRequest.DONE)
+                xhr.abort()
+        }
+
+        function hide() {
+            editing = false
+            confirmClear = false
+            creating = false
+            error = ""
+            if (pending)
+                detach()
+        }
+
+        function reset() {
+            detach()
+            editing = false
+            deck = null
+            cardIndex = 0
+            showAnswer = false
+            creating = false
+            selectedScope = "page"
+            error = ""
+            confirmClear = false
+            ownerSession = ""
+            ownerDoc = ""
+        }
+
+        function open() {
+            if (!active || !documentId || !checkOwner())
+                return
+            editing = true
+            error = ""
+            confirmClear = false
+            showAnswer = false
+            creating = false
+            selectedScope = selectionLocked ? "selection" : "page"
+            post("load", {})
+        }
+
+        function generate(mode) {
+            if (!canGenerate || !checkOwner() || (mode !== "quiz" && mode !== "flashcards"))
+                return
+            error = ""
+            confirmClear = false
+            const scope = effectiveScope
+            const extra = {
+                mode: mode,
+                scope: scope,
+                page: pageNumber,
+                count: cardCount
+            }
+            if (pageCount > 0)
+                extra.pages = pageCount
+            if (pageId)
+                extra.pageId = pageId
+            if (scope === "selection") {
+                const crop = selectionPayload ? selectionPayload() : null
+                if (!crop || !crop.region || !crop.viewport || !crop.pageAspect) {
+                    error = "Selection changed or unavailable. Circle the area again."
+                    return
+                }
+                extra.region = crop.region
+                extra.viewport = crop.viewport
+                extra.pageAspect = crop.pageAspect
+            }
+            post("generate", extra)
+        }
+
+        function clearDeck() {
+            if (!active || !documentId || pending || !hasDeck || !checkOwner())
+                return
+            error = ""
+            if (!confirmClear) {
+                confirmClear = true
+                return
+            }
+            confirmClear = false
+            post("clear", {})
+        }
+
+        function back() {
+            if (pending) {
+                detach()
+                error = ""
+                return
+            }
+            if (confirmClear) {
+                confirmClear = false
+                return
+            }
+            if (creating && hasDeck) {
+                creating = false
+                error = ""
+                return
+            }
+            hide()
+        }
+
+        function post(op, extra) {
+            if (!active || !session || !documentId || pending || !checkOwner())
+                return
+            const body = Object.assign({session: session, id: documentId, action: op}, extra || {})
+            ownerSession = session
+            ownerDoc = documentId
+            action = op
+            const xhr = makeRequest()
+            request = xhr
+            deadline.interval = op === "generate" ? Math.max(45000, generateTimeoutMs) : 5000
+            deadline.restart()
+            xhr.onreadystatechange = function() {
+                if (xhr === request && xhr.readyState === XMLHttpRequest.DONE)
+                    finish(op, xhr.status, xhr.responseText)
+            }
+            try {
+                xhr.open("POST", "http://127.0.0.1:47831/v1/study")
+                xhr.setRequestHeader("Content-Type", "application/json")
+                xhr.setRequestHeader("X-InkBot-Study", "1")
+                xhr.send(JSON.stringify(body))
+            } catch (e) {
+                finish(op, 0, "")
+            }
+        }
+
+        function finish(op, status, text) {
+            const expectedSession = ownerSession
+            const expectedDoc = ownerDoc
+            detach()
+            if (!active || expectedSession !== session || expectedDoc !== documentId || !checkOwner())
+                return
+            if (status === 409) {
+                reset()
+                staleSession()
+                return
+            }
+            let result = null
+            if (status === 200) {
+                try { result = JSON.parse(text) } catch (e) { /* invalid response */ }
+            }
+            if (op === "load" || op === "generate") {
+                if (status === 200 && result && result.deck !== undefined && validDeck(result.deck)) {
+                    deck = result.deck
+                    cardIndex = 0
+                    showAnswer = false
+                    creating = false
+                    confirmClear = false
+                    error = ""
+                    cardScroll.contentY = 0
+                    return
+                }
+                if (op === "generate") {
+                    error = status === 403 ? "Saved text is off. Turn on Saved text in Sharing › Document access to generate study cards." :
+                            status === 422 ? "No readable saved text found for this scope. Save the page or pick another scope." :
+                            status === 423 ? "Finish the active request before generating a study deck." :
+                            "Could not generate study cards. Check the connection and try again."
+                } else {
+                    error = "Could not read saved study deck."
+                }
+                return
+            }
+            if (op === "clear") {
+                if (status === 200 && result && result.ok === true) {
+                    deck = null
+                    cardIndex = 0
+                    showAnswer = false
+                    creating = false
+                    confirmClear = false
+                    error = ""
+                    return
+                }
+                error = "Could not clear saved study deck."
+            }
+        }
+
+        onActiveChanged: if (!active) reset()
+        onSessionChanged: if (ownerSession && session !== ownerSession) reset()
+        onDocumentIdChanged: if (ownerDoc && documentId !== ownerDoc) reset()
+        onSelectionLockedChanged: if (selectionLocked) selectedScope = "selection"
+        Component.onDestruction: detach()
+        Timer {
+            id: deadline
+            interval: 5000
+            onTriggered: if (study.pending) study.finish(study.action, 0, "")
+        }
+
+        Row {
+            id: studyHeader
+            width: parent.width
+            spacing: study.gap
+            Text {
+                objectName: "studyTitle"
+                width: parent.width - studyBackBtn.width - study.gap
+                height: study.buttonHeight
+                verticalAlignment: Text.AlignVCenter
+                text: study.viewingDeck
+                    ? (study.deck.mode === "quiz" ? "Quiz me" : "Flashcards") + " · " + (study.cardIndex + 1) + "/" + study.deck.cards.length
+                    : "Study"
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                font.pixelSize: Math.round(study.em * 1.22)
+                font.weight: Font.DemiBold
+            }
+            KeyButton {
+                id: studyBackBtn
+                objectName: "studyBack"
+                width: Math.round(study.em * 4.5)
+                height: study.buttonHeight
+                text: study.pending ? "Cancel" : "Back"
+                pressScope: () => study.pressScope()
+                onClicked: study.back()
+            }
+        }
+
+        // Deck view: calm high-contrast e-ink card surface + pinned navigation footer
+        Item {
+            visible: study.viewingDeck
+            anchors.top: studyHeader.bottom
+            anchors.topMargin: study.gap
+            anchors.bottom: parent.bottom
+            width: parent.width
+
+            Text {
+                id: deckSource
+                objectName: "studySource"
+                width: parent.width
+                visible: !!text
+                text: study.deck ? study.plain(study.deck.sourceLabel, 240) : ""
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                font.pixelSize: Math.round(study.em * 0.86)
+                color: "#444444"
+            }
+
+            Text {
+                id: deckError
+                objectName: "studyDeckError"
+                anchors.top: deckSource.visible ? deckSource.bottom : parent.top
+                anchors.topMargin: deckSource.visible ? study.gap : 0
+                visible: !!study.error
+                width: parent.width
+                text: study.error
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                font.pixelSize: Math.round(study.em * 0.9)
+                font.weight: Font.DemiBold
+            }
+
+            Rectangle {
+                id: cardBox
+                objectName: "studyCard"
+                anchors.top: deckError.visible ? deckError.bottom : deckSource.visible ? deckSource.bottom : parent.top
+                anchors.topMargin: study.gap
+                anchors.bottom: deckFooter.top
+                anchors.bottomMargin: study.gap
+                width: parent.width
+                color: "white"
+                border.width: Math.max(2, Math.round(study.em * 0.1))
+                border.color: "black"
+                radius: Math.round(study.em * 0.3)
+
+                Flickable {
+                    id: cardScroll
+                    anchors.fill: parent
+                    anchors.margins: Math.round(study.em * 0.8)
+                    contentWidth: width
+                    contentHeight: cardContent.height
+                    clip: true
+                    boundsBehavior: Flickable.StopAtBounds
+                    flickableDirection: Flickable.VerticalFlick
+                    Column {
+                        id: cardContent
+                        width: cardScroll.width
+                        spacing: study.gap
+                        Text {
+                            width: parent.width
+                            text: study.deck && study.deck.mode === "quiz" ? "QUESTION" : "FRONT"
+                            textFormat: Text.PlainText
+                            font.pixelSize: Math.round(study.em * 0.78)
+                            font.weight: Font.DemiBold
+                            font.letterSpacing: study.em * 0.06
+                            color: "#444444"
+                        }
+                        Text {
+                            objectName: "studyFront"
+                            width: parent.width
+                            text: study.currentCard ? study.plain(study.currentCard.front, 512) : ""
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
+                            font.pixelSize: Math.round(study.em * 1.12)
+                            font.weight: Font.DemiBold
+                        }
+                        Rectangle {
+                            visible: study.showAnswer
+                            width: parent.width
+                            height: Math.max(1, Math.round(study.em * 0.06))
+                            color: "#888888"
+                        }
+                        Text {
+                            visible: study.showAnswer
+                            width: parent.width
+                            text: study.deck && study.deck.mode === "quiz" ? "ANSWER" : "BACK"
+                            textFormat: Text.PlainText
+                            font.pixelSize: Math.round(study.em * 0.78)
+                            font.weight: Font.DemiBold
+                            font.letterSpacing: study.em * 0.06
+                            color: "#444444"
+                        }
+                        Text {
+                            objectName: "studyBackText"
+                            visible: study.showAnswer
+                            width: parent.width
+                            text: study.currentCard ? study.plain(study.currentCard.back, 1024) : ""
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
+                            font.pixelSize: study.em
+                        }
+                    }
+                }
+            }
+
+            Column {
+                id: deckFooter
+                anchors.bottom: parent.bottom
+                width: parent.width
+                spacing: study.gap
+                Column {
+                    visible: study.confirmClear
+                    width: parent.width
+                    spacing: study.gap
+                    Text {
+                        width: parent.width
+                        text: "Clear this saved study deck from the tablet?"
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        font.pixelSize: Math.round(study.em * 0.94)
+                        font.weight: Font.DemiBold
+                    }
+                    Row {
+                        width: parent.width
+                        spacing: study.gap
+                        KeyButton {
+                            objectName: "studyClearCancel"
+                            width: Math.floor((parent.width - study.gap) / 2)
+                            height: study.buttonHeight
+                            text: "Cancel"
+                            enabled: !study.pending
+                            pressScope: () => study.pressScope()
+                            onClicked: study.confirmClear = false
+                        }
+                        KeyButton {
+                            objectName: "studyClearConfirm"
+                            width: parent.width - Math.floor((parent.width - study.gap) / 2) - study.gap
+                            height: study.buttonHeight
+                            selected: true
+                            text: "Clear deck"
+                            enabled: !study.pending
+                            pressScope: () => study.pressScope()
+                            onClicked: study.clearDeck()
+                        }
+                    }
+                }
+                Row {
+                    visible: !study.confirmClear
+                    width: parent.width
+                    spacing: study.gap
+                    readonly property int navW: Math.round(study.em * 4.5)
+                    KeyButton {
+                        objectName: "studyPrev"
+                        width: parent.navW
+                        height: study.buttonHeight
+                        text: "Prev"
+                        enabled: !study.pending && study.cardIndex > 0
+                        pressScope: () => study.pressScope()
+                        onClicked: {
+                            study.cardIndex -= 1
+                            study.showAnswer = false
+                            cardScroll.contentY = 0
+                        }
+                    }
+                    KeyButton {
+                        objectName: "studyReveal"
+                        width: parent.width - 2 * parent.navW - 2 * study.gap
+                        height: study.buttonHeight
+                        selected: !study.showAnswer
+                        text: study.showAnswer ? "Hide answer" : "Show answer"
+                        enabled: !study.pending && !!study.currentCard
+                        pressScope: () => study.pressScope()
+                        onClicked: study.showAnswer = !study.showAnswer
+                    }
+                    KeyButton {
+                        objectName: "studyNext"
+                        width: parent.navW
+                        height: study.buttonHeight
+                        text: "Next"
+                        enabled: !study.pending && study.viewingDeck && study.cardIndex < study.deck.cards.length - 1
+                        pressScope: () => study.pressScope()
+                        onClicked: {
+                            study.cardIndex += 1
+                            study.showAnswer = false
+                            cardScroll.contentY = 0
+                        }
+                    }
+                }
+                Row {
+                    visible: !study.confirmClear
+                    width: parent.width
+                    spacing: study.gap
+                    KeyButton {
+                        objectName: "studyNew"
+                        width: Math.floor((parent.width - study.gap) / 2)
+                        height: study.buttonHeight
+                        text: "New deck"
+                        enabled: !study.pending
+                        pressScope: () => study.pressScope()
+                        onClicked: {
+                            study.creating = true
+                            study.error = ""
+                            study.confirmClear = false
+                        }
+                    }
+                    KeyButton {
+                        objectName: "studyClear"
+                        width: parent.width - Math.floor((parent.width - study.gap) / 2) - study.gap
+                        height: study.buttonHeight
+                        text: "Clear deck"
+                        enabled: !study.pending && study.hasDeck
+                        pressScope: () => study.pressScope()
+                        onClicked: study.clearDeck()
+                    }
+                }
+            }
+        }
+
+        // Generator view: scope, count, Document Access notice, Quiz me / Flashcards
+        Flickable {
+            visible: !study.viewingDeck
+            anchors.top: studyHeader.bottom
+            anchors.topMargin: study.gap
+            anchors.bottom: parent.bottom
+            width: parent.width
+            contentWidth: width
+            contentHeight: genColumn.height
+            clip: true
+            boundsBehavior: Flickable.StopAtBounds
+            flickableDirection: Flickable.VerticalFlick
+
+            Column {
+                id: genColumn
+                width: parent.width
+                spacing: study.gap
+                Text {
+                    width: parent.width
+                    visible: !!text
+                    text: (study.documentTitle ? study.plain(study.documentTitle, 160) : "Current document") +
+                          (study.pageNumber > 0 ? " · p. " + study.pageNumber + (study.pageCount > 0 ? "/" + study.pageCount : "") : "")
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                    font.pixelSize: study.em
+                    font.weight: Font.DemiBold
+                }
+                Text {
+                    objectName: "studyNotice"
+                    width: parent.width
+                    text: study.pending ? (study.action === "generate" ? "Generating study cards from saved text…" :
+                                           study.action === "clear" ? "Clearing saved deck…" : "Loading saved deck…") :
+                          study.error ? study.error :
+                          !study.savedTextAllowed ? "Saved text is off. Turn on Saved text in Sharing › Document access to generate study cards." :
+                          study.selectionLocked ? "Using your circled box only (saved text). Clear selection in Tools to study the full page." :
+                          "Uses saved text only (no images, library search, Web, or chat history). Deck saves locally on this tablet."
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    font.pixelSize: Math.round(study.em * 0.92)
+                    font.weight: (study.error || !study.savedTextAllowed) ? Font.DemiBold : Font.Normal
+                }
+                Row {
+                    visible: !study.selectionLocked && !study.pending
+                    width: parent.width
+                    spacing: study.gap
+                    readonly property int count: study.hasSelection ? 3 : 2
+                    readonly property int unit: Math.floor((width - (count - 1) * spacing) / count)
+                    KeyButton {
+                        objectName: "studyScopePage"
+                        width: parent.unit
+                        height: study.buttonHeight
+                        text: "This page"
+                        selected: study.selectedScope === "page"
+                        enabled: study.savedTextAllowed && !study.pending
+                        pressScope: () => study.pressScope()
+                        onClicked: { study.selectedScope = "page"; study.error = "" }
+                    }
+                    KeyButton {
+                        objectName: "studyScopeChapter"
+                        width: parent.unit
+                        height: study.buttonHeight
+                        text: "Chapter"
+                        selected: study.selectedScope === "chapter"
+                        enabled: study.savedTextAllowed && !study.pending
+                        pressScope: () => study.pressScope()
+                        onClicked: { study.selectedScope = "chapter"; study.error = "" }
+                    }
+                    KeyButton {
+                        objectName: "studyScopeSelection"
+                        visible: study.hasSelection
+                        width: parent.unit
+                        height: study.buttonHeight
+                        text: "Selection"
+                        selected: study.selectedScope === "selection"
+                        enabled: study.savedTextAllowed && !study.pending
+                        pressScope: () => study.pressScope()
+                        onClicked: { study.selectedScope = "selection"; study.error = "" }
+                    }
+                }
+                Row {
+                    id: countRow
+                    visible: !study.pending
+                    width: parent.width
+                    spacing: study.gap
+                    readonly property int countBtnW: Math.round(study.em * 2.9)
+                    Text {
+                        width: Math.max(0, countRow.width - 4 * (countRow.countBtnW + study.gap))
+                        height: study.buttonHeight
+                        verticalAlignment: Text.AlignVCenter
+                        text: "Cards"
+                        textFormat: Text.PlainText
+                        font.pixelSize: Math.round(study.em * 0.94)
+                        font.weight: Font.DemiBold
+                    }
+                    Repeater {
+                        model: study.countChoices
+                        delegate: KeyButton {
+                            required property int modelData
+                            objectName: "studyCount_" + modelData
+                            width: countRow.countBtnW
+                            height: study.buttonHeight
+                            text: String(modelData)
+                            selected: study.cardCount === modelData
+                            enabled: study.savedTextAllowed && !study.pending
+                            pressScope: () => study.pressScope()
+                            onClicked: study.cardCount = modelData
+                        }
+                    }
+                }
+                Row {
+                    width: parent.width
+                    spacing: study.gap
+                    KeyButton {
+                        objectName: "studyQuiz"
+                        width: Math.floor((parent.width - study.gap) / 2)
+                        height: Math.round(study.em * 2.6)
+                        selected: true
+                        text: "Quiz me"
+                        enabled: study.canGenerate
+                        pressScope: () => study.pressScope()
+                        onClicked: study.generate("quiz")
+                    }
+                    KeyButton {
+                        objectName: "studyFlashcards"
+                        width: parent.width - Math.floor((parent.width - study.gap) / 2) - study.gap
+                        height: Math.round(study.em * 2.6)
+                        selected: true
+                        text: "Flashcards"
+                        enabled: study.canGenerate
+                        pressScope: () => study.pressScope()
+                        onClicked: study.generate("flashcards")
+                    }
+                }
+                KeyButton {
+                    objectName: "studyReturnDeck"
+                    visible: study.hasDeck && study.creating && !study.pending
+                    width: parent.width
+                    height: study.buttonHeight
+                    text: "Back to saved deck"
+                    pressScope: () => study.pressScope()
+                    onClicked: { study.creating = false; study.error = "" }
+                }
+            }
+        }
+    }
 }

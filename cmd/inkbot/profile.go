@@ -19,10 +19,13 @@ import (
 // The only settings with a configurable destination belong to custom.
 type providerProfile struct {
 	Provider, Model  string
+	CustomName       string `json:"-"`
 	APIKey           string `json:"-"`
 	Endpoint         string `json:"-"`
 	Tools            bool
 	DisableStreaming bool
+	TimeoutSeconds   int
+	MaxTokens        int
 }
 
 type providerSettings struct {
@@ -32,37 +35,82 @@ type providerSettings struct {
 	AllowHTTP        bool   `json:"allow_http,omitempty"`
 	Tools            bool   `json:"tools"`
 	DisableStreaming bool   `json:"disable_streaming,omitempty"`
+	TimeoutSeconds   int    `json:"timeout_seconds,omitempty"`
+	MaxTokens        int    `json:"max_tokens,omitempty"`
 }
 
-const maxProfileBytes = 16 << 10
+const (
+	maxProfileBytes    = 16 << 10
+	customProfilesDir  = "inkbot-custom"
+	customActiveFile   = "_active.json"
+	maxCustomProfiles  = 8
+	defaultChatTimeout = 95
+	minTimeoutSeconds  = 30
+	maxTimeoutSeconds  = 600
+	defaultMaxTokens   = 1024
+	minMaxTokens       = 256
+	maxMaxTokens       = 16384
+)
 
 var (
-	errProfileName     = errors.New("select openai, openrouter or custom")
-	errProfileMissing  = errors.New("profile not found; run inkbot.sh setup first")
-	errProfileStorage  = errors.New("cannot use InkBot settings; check ownership, permissions (private directory 700, file 600), links and free space")
-	errProfileExisting = errors.New("existing settings are not recognized; check the private file before replacing it")
-	errProfileJSON     = errors.New("invalid provider settings; check JSON field names, types and duplicates")
-	errProfileModel    = errors.New("enter a model ID of up to 256 characters without spaces")
-	errProfileURL      = errors.New("enter a valid API base URL without credentials, query, fragment or /chat/completions suffix")
-	errProfileHTTP     = errors.New("HTTP requires a private, loopback or Tailscale IP literal and explicit allow_http consent")
-	modelID            = regexp.MustCompile(`^[a-zA-Z0-9_@./:+~-]{1,256}$`)
-	hostLabel          = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$`)
-	baseSegment        = regexp.MustCompile(`^[a-zA-Z0-9_.~-]+$`)
-	tailnetIPv4        = netip.MustParsePrefix("100.64.0.0/10")
+	errProfileName      = errors.New("select openai, openrouter or custom")
+	errProfileMissing   = errors.New("profile not found; run inkbot.sh setup first")
+	errProfileStorage   = errors.New("cannot use InkBot settings; check ownership, permissions (private directory 700, file 600), links and free space")
+	errProfileExisting  = errors.New("existing settings are not recognized; check the private file before replacing it")
+	errProfileJSON      = errors.New("invalid provider settings; check JSON field names, types and duplicates")
+	errProfileModel     = errors.New("enter a model ID of up to 256 characters without spaces")
+	errProfileURL       = errors.New("enter a valid API base URL without credentials, query, fragment or /chat/completions suffix")
+	errProfileHTTP      = errors.New("HTTP requires a private, loopback or Tailscale IP literal and explicit allow_http consent")
+	errProfileTimeout   = errors.New("timeout_seconds must be an integer between 30 and 600 seconds")
+	errProfileMaxTokens = errors.New("max_tokens must be an integer between 256 and 16384")
+	modelID             = regexp.MustCompile(`^[a-zA-Z0-9_@./:+~-]{1,256}$`)
+	hostLabel           = regexp.MustCompile(`^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?$`)
+	baseSegment         = regexp.MustCompile(`^[a-zA-Z0-9_.~-]+$`)
+	customSlugPattern   = regexp.MustCompile(`^[a-z0-9][a-z0-9_-]{0,31}$`)
+	strictPosInt        = regexp.MustCompile(`^[1-9][0-9]{0,9}$`)
+	tailnetIPv4         = netip.MustParsePrefix("100.64.0.0/10")
 )
 
 func validProfileName(name string) bool {
 	return name == "openai" || name == "openrouter" || name == "custom"
 }
 
+func parseCustomPreset(name string) (string, bool) {
+	slug, ok := strings.CutPrefix(name, "custom:")
+	if !ok || !customSlugPattern.MatchString(slug) {
+		return "", false
+	}
+	return slug, true
+}
+
+func isCustomProvider(name string) bool {
+	if name == "custom" {
+		return true
+	}
+	_, ok := parseCustomPreset(name)
+	return ok
+}
+
+func validProfileTarget(name string) bool {
+	return validProfileName(name) || isCustomProvider(name)
+}
+
+func validConnectionTarget(name string) bool {
+	return name == "demo" || name == "chatgpt" || name == "anthropic" || validProfileTarget(name)
+}
+
 func (s providerSettings) profile(name string) (providerProfile, error) {
-	var endpoint string
-	switch name {
-	case "openai":
+	var endpoint, provider, customName string
+	switch {
+	case name == "openai":
+		provider = "openai"
 		endpoint = "https://api.openai.com/v1/chat/completions"
-	case "openrouter":
+	case name == "openrouter":
+		provider = "openrouter"
 		endpoint = "https://openrouter.ai/api/v1/chat/completions"
-	case "custom":
+	case isCustomProvider(name):
+		provider = "custom"
+		customName, _ = parseCustomPreset(name)
 		var err error
 		endpoint, err = customEndpoint(s.BaseURL, s.AllowHTTP)
 		if err != nil {
@@ -71,21 +119,28 @@ func (s providerSettings) profile(name string) (providerProfile, error) {
 	default:
 		return providerProfile{}, errProfileName
 	}
-	if name != "custom" && (s.BaseURL != "" || s.AllowHTTP || s.DisableStreaming) {
-		return providerProfile{}, errors.New("only custom accepts server or streaming settings")
+	if provider != "custom" && (s.BaseURL != "" || s.AllowHTTP || s.DisableStreaming || s.TimeoutSeconds != 0 || s.MaxTokens != 0) {
+		return providerProfile{}, errors.New("only custom accepts server, streaming, timeout or token limit settings")
+	}
+	if s.TimeoutSeconds != 0 && (s.TimeoutSeconds < minTimeoutSeconds || s.TimeoutSeconds > maxTimeoutSeconds) {
+		return providerProfile{}, errProfileTimeout
+	}
+	if s.MaxTokens != 0 && (s.MaxTokens < minMaxTokens || s.MaxTokens > maxMaxTokens) {
+		return providerProfile{}, errProfileMaxTokens
 	}
 	if !modelID.MatchString(s.Model) {
 		return providerProfile{}, errProfileModel
 	}
-	if s.APIKey == "" && name != "custom" {
+	if s.APIKey == "" && provider != "custom" {
 		return providerProfile{}, errors.New("this provider requires its own API key; run inkbot.sh configure for this profile")
 	}
 	if len(s.APIKey) > 4096 || strings.IndexFunc(s.APIKey, func(r rune) bool { return r < '!' || r > '~' }) >= 0 {
 		return providerProfile{}, errors.New("invalid API key format; use one token without spaces or line breaks")
 	}
 	return providerProfile{
-		Provider: name, Model: s.Model, APIKey: s.APIKey, Endpoint: endpoint,
+		Provider: provider, CustomName: customName, Model: s.Model, APIKey: s.APIKey, Endpoint: endpoint,
 		Tools: s.Tools, DisableStreaming: s.DisableStreaming,
+		TimeoutSeconds: s.TimeoutSeconds, MaxTokens: s.MaxTokens,
 	}, nil
 }
 
@@ -144,12 +199,22 @@ func customEndpoint(base string, allowHTTP bool) (string, error) {
 	return u.String(), nil
 }
 
+func parseStrictProfileInt(v any) (int, bool) {
+	num, ok := v.(json.Number)
+	if !ok || !strictPosInt.MatchString(string(num)) {
+		return 0, false
+	}
+	n, err := strconv.Atoi(string(num))
+	return n, err == nil && n > 0
+}
+
 // The file format is a single flat object. Reject duplicate keys (particularly
 // tools/allow_http), nulls and unknown options. Never propagate decoder errors:
 // they can quote a secret copied into the wrong place.
 func decodeProfile(name string, data []byte) (providerSettings, error) {
 	s := providerSettings{Tools: true}
 	d := json.NewDecoder(bytes.NewReader(data))
+	d.UseNumber()
 	if t, err := d.Token(); err != nil || t != json.Delim('{') {
 		return providerSettings{}, errProfileJSON
 	}
@@ -175,6 +240,10 @@ func decodeProfile(name string, data []byte) (providerSettings, error) {
 			s.Tools, ok = value.(bool)
 		case "disable_streaming":
 			s.DisableStreaming, ok = value.(bool)
+		case "timeout_seconds":
+			s.TimeoutSeconds, ok = parseStrictProfileInt(value)
+		case "max_tokens":
+			s.MaxTokens, ok = parseStrictProfileInt(value)
 		default:
 			ok = false
 		}
@@ -185,7 +254,7 @@ func decodeProfile(name string, data []byte) (providerSettings, error) {
 	if t, err := d.Token(); err != nil || t != json.Delim('}') || len(bytes.TrimSpace(data[d.InputOffset():])) != 0 {
 		return providerSettings{}, errProfileJSON
 	}
-	if name != "custom" && (seen["base_url"] || seen["allow_http"] || seen["disable_streaming"]) {
+	if !isCustomProvider(name) && (seen["base_url"] || seen["allow_http"] || seen["disable_streaming"] || seen["timeout_seconds"] || seen["max_tokens"]) {
 		return providerSettings{}, errProfileJSON
 	}
 	return s, nil
@@ -225,6 +294,14 @@ func checkProfileDir(dir string, create, private bool) error {
 }
 
 func providerProfilePath(name string, create bool) (string, error) {
+	if slug, ok := parseCustomPreset(name); ok {
+		config, err := profileConfigDir(create)
+		if err != nil {
+			return "", err
+		}
+		private := filepath.Join(config, customProfilesDir)
+		return filepath.Join(private, slug+".json"), checkProfileDir(private, create, true)
+	}
 	if !validProfileName(name) {
 		return "", errProfileName
 	}

@@ -21,6 +21,9 @@ type completionsClient struct {
 
 func newCompletionsClient(profile providerProfile) *completionsClient {
 	client := openAIHTTP()
+	if profile.TimeoutSeconds > 0 {
+		client.Timeout = time.Duration(profile.TimeoutSeconds) * time.Second
+	}
 	// A private endpoint (including explicitly approved HTTP) must not be
 	// routed through a proxy selected by a process environment variable.
 	client.Transport = &http.Transport{
@@ -84,11 +87,15 @@ func chatCompletionsMessages(t *modelTurn) []any {
 func (c *completionsClient) step(ctx context.Context, t *modelTurn) (string, *problem) {
 	stream := t.stream != nil && !c.profile.DisableStreaming
 	payload := map[string]any{"model": c.profile.Model, "messages": chatCompletionsMessages(t), "stream": stream}
+	maxTokens := defaultMaxTokens
+	if c.profile.MaxTokens > 0 {
+		maxTokens = c.profile.MaxTokens
+	}
 	if c.profile.Provider == "openai" {
-		payload["max_completion_tokens"] = 1024
+		payload["max_completion_tokens"] = maxTokens
 		payload["store"] = false
 	} else {
-		payload["max_tokens"] = 1024
+		payload["max_tokens"] = maxTokens
 	}
 	t.addTools(payload, c.profile.Provider)
 	// OpenRouter otherwise treats tools as a preference and may silently

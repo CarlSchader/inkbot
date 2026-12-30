@@ -70,6 +70,8 @@ func main() {
 	}
 	handler.updates = localUpdateManager()
 	handler.history = localHistory(handler)
+	handler.drafts = localDrafts(handler)
+	handler.study = localStudy(handler)
 	handler.search = searchExa
 	active, closeActive := connectionHandler(handler)
 	server := http.Server{
@@ -92,6 +94,8 @@ func main() {
 func (b *bridge) close() {
 	b.reviews.invalidate()
 	b.history.close()
+	b.drafts.close()
+	b.study.close()
 	b.updates.close()
 	b.views.close()
 }
@@ -120,8 +124,12 @@ func selectBridge(demo, plan bool, provider string, check, configure bool) (*bri
 		if configure {
 			return nil, configureProviderProfile(provider)
 		}
-		profile, err := loadProviderProfile(provider)
-		if err != nil || check {
+		if check {
+			_, err := loadProviderProfile(provider)
+			return nil, err
+		}
+		profile, err := loadStartupProviderProfile(provider)
+		if err != nil {
 			return nil, err
 		}
 		return &bridge{completions: newCompletionsClient(profile), session: randomHex(16), views: newViewServer()}, nil
