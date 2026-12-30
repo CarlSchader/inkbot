@@ -41,13 +41,36 @@ Item {
         return style === "bold" ? strong : style === "italic" ? italic : style === "code" ? mono : regular
     }
 
+    // Bounded per-scale advance-width cache so resizing long rich/math threads
+    // avoids redundant FontMetrics queries without changing glyph metrics.
+    property var widthCache: null
+    property int widthCacheCount: 0
+    property int widthCacheEm: -1
+    function advance(style, text) {
+        if (widthCacheEm !== em || !widthCache) {
+            widthCache = Object.create(null)
+            widthCacheCount = 0
+            widthCacheEm = em
+        }
+        const key = style + "\x00" + text
+        let w = widthCache[key]
+        if (w === undefined) {
+            w = face(style).advanceWidth(text)
+            if (widthCacheCount < 2048) {
+                widthCache[key] = w
+                ++widthCacheCount
+            }
+        }
+        return w
+    }
+
     // Coordinates within a box are relative to its baseline.
     function box() {
         return {w: 0, up: 0, down: 0, runs: [], rules: []}
     }
     function glyph(text, style, size) {
         const b = box(), font = face(style), ratio = size / em
-        b.w = font.advanceWidth(text) * ratio
+        b.w = advance(style, text) * ratio
         b.up = font.ascent * ratio
         b.down = font.descent * ratio
         b.runs.push({x: 0, y: 0, text: text, style: style, size: size})
@@ -465,7 +488,7 @@ Item {
             for (const token of value.match(/\s+|\S+/g) || []) {
                 if (/^\s/.test(token)) {
                     space = token.replace(/\t/g, "    ")
-                    spaceWidth = face(style).advanceWidth(space) * size / em
+                    spaceWidth = advance(style, space) * size / em
                     continue
                 }
                 const word = glyph(token, style, size)
@@ -708,6 +731,7 @@ Item {
     property bool following: true
     property bool pending: false
     property bool sawPartial: false
+    property bool reflowing: false
     property var bookmark: null
     function rememberPosition() {
         if (!following) {
@@ -721,22 +745,59 @@ Item {
         }
         bookmark = null
     }
-    function reflow() {
-        // A Loader can retire this panel before the queued resize runs.
-        // Do not invoke methods on hidden delegates. Reflow when shown.
-        if (!visible) return
-        // The outer stack cannot settle its rows until wrapped text and
-        // credits have laid out at the new width. Do this only on resize.
-        for (let i = 0; i < bubbles.count; i++) {
-            const b = bubbles.itemAt(i)
-            if (b) b.layoutContents()
-        }
+    function positionAfterReflow() {
         if (following) {
             revealLatest()
         } else if (bookmark && !list.moving) {
             stack.forceLayout()
             const b = bubbles.itemAt(bookmark.index)
             if (b) list.contentY = Math.max(0, Math.min(b.y + b.height * bookmark.offset, list.contentHeight - list.height))
+        }
+    }
+    function batchReflow(fn) {
+        const prior = reflowing
+        reflowing = true
+        try {
+            fn()
+            reflow()
+        } finally {
+            reflowing = prior
+        }
+    }
+    function reflow() {
+        // A Loader can retire this panel before the queued resize runs.
+        // Do not invoke methods on hidden delegates. Reflow when shown.
+        if (!visible) return
+        let dirty = false
+        for (let i = 0; i < bubbles.count; i++) {
+            const b = bubbles.itemAt(i)
+            if (b && !b.layoutCurrent) {
+                dirty = true
+                break
+            }
+        }
+        if (!dirty) {
+            for (let i = 0; i < bubbles.count; i++) {
+                const b = bubbles.itemAt(i)
+                if (b) b.layoutContents()
+            }
+            positionAfterReflow()
+            return
+        }
+        // Hold off recreating rich glyph runs until every bubble height and
+        // the final scroll offset have settled, avoiding mid-loop churn.
+        const prior = reflowing
+        reflowing = true
+        try {
+            // The outer stack cannot settle its rows until wrapped text and
+            // credits have laid out at the new width. Do this only on resize.
+            for (let i = 0; i < bubbles.count; i++) {
+                const b = bubbles.itemAt(i)
+                if (b) b.layoutContents()
+            }
+            positionAfterReflow()
+        } finally {
+            reflowing = prior
         }
     }
     onWidthChanged: Qt.callLater(reflow)
@@ -884,6 +945,7 @@ Item {
                                                        && Array.isArray(original.sources) && original.sources.length > 0
                     readonly property var targets: hasSources ? thread.sourceTargets(original) : []
                     readonly property real padding: thread.inset * 1.3
+                    readonly property real targetWidth: stack.width * 0.93 - padding * 2
                     // A dock change cascades through several widths and font
                     // metrics. Measure only the final geometry in reflow(),
                     // but never show one row's rich layout for new content.
@@ -891,6 +953,7 @@ Item {
                     property var layout: null
                     property real measuredWidth: -1
                     property int measuredEm: -1
+                    readonly property bool layoutCurrent: measuredWidth === targetWidth && measuredEm === thread.em
                     onRichTextChanged: if (measuredEm >= 0) layoutContents(true)
                     Component.onCompleted: layoutContents(true)
                     // Layout heights remain stable while offscreen. Only keep
@@ -922,7 +985,7 @@ Item {
                     }
 
                     function layoutContents(changed = false) {
-                        const target = stack.width * 0.93 - padding * 2
+                        const target = targetWidth
                         if (changed || target !== measuredWidth || thread.em !== measuredEm) {
                             measuredWidth = target
                             measuredEm = thread.em
@@ -1009,7 +1072,7 @@ Item {
                                 lineHeight: 1.08
                             }
                             Repeater {
-                                model: bubble.layout && bubble.nearby ? bubble.layout.rules : []
+                                model: !thread.reflowing && bubble.layout && bubble.nearby ? bubble.layout.rules : []
                                 Rectangle {
                                     required property var modelData
                                     objectName: modelData.kind
@@ -1025,7 +1088,7 @@ Item {
                                 }
                             }
                             Repeater {
-                                model: bubble.layout && bubble.nearby ? bubble.layout.runs : []
+                                model: !thread.reflowing && bubble.layout && bubble.nearby ? bubble.layout.runs : []
                                 Text {
                                     required property var modelData
                                     objectName: "replyRun"

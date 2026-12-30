@@ -26,6 +26,45 @@ Rectangle {
         width: surface.width * Screen.devicePixelRatio
         height: surface.height * Screen.devicePixelRatio
     }
+    Item {
+        id: host
+        width: 1024
+        height: 760
+        visible: false
+        readonly property var rmSceneView: paper
+        readonly property bool rmAllowQtGrab: true
+        Item {
+            id: paper
+            anchors.fill: parent
+            property var document: ({id: "11111111-1111-4111-8111-111111111111", visibleName: "Notes", pageCount: 8,
+                                     idForPage: i => "00000000-0000-4000-8000-" + (100000000001 + i)})
+            property int page: 0
+            readonly property rect pageBorderRect: Qt.rect(0, 0, width, height)
+            function viewToScene(p) { return Qt.point(p.x - width / 2, p.y) }
+            function goToPageId(id) { return true }
+        }
+    }
+    Component {
+        id: overlayComponent
+        ChatOverlay {
+            property var sent: []
+            function createRequest() {
+                const xhr = {
+                    open: function(method, url) { xhr.method = method; xhr.url = url },
+                    setRequestHeader: function() {},
+                    send: function(body) { xhr.body = body; sent.push(xhr) },
+                    abort: function() {},
+                    reply: function(value, status = 200) {
+                        xhr.status = status
+                        xhr.responseText = JSON.stringify(value)
+                        xhr.readyState = XMLHttpRequest.DONE
+                        xhr.onreadystatechange()
+                    }
+                }
+                return xhr
+            }
+        }
+    }
     TestCase {
         name: "ReflowWork"
         when: windowShown
@@ -148,6 +187,125 @@ Rectangle {
             thread.messages = next
             tryVerify(() => Math.abs(bubbles()[39].y - list.contentY) <= 1 && list.contentY > 0)
             tryVerify(() => rendered.equals(grabImage(frame)), 1000, "Queued resize left a stale or mis-sized reply")
+        }
+        function test_dockAndResizeWork() {
+            host.visible = true
+            const chat = createTemporaryObject(overlayComponent, host)
+            try {
+                const panel = findChild(chat, "chatPanel")
+                const overlayList = findChild(chat, "transcript")
+                const overlayThread = overlayList.parent
+                const access = panel.children.find(c => c instanceof DocumentAccess)
+                const updates = findChild(chat, "updatePanel")
+                const keyQ = findChild(chat, "key_q")
+                const pad = findChild(chat, "inkSurface")
+                const inkCanvas = pad.children.find(c => c instanceof Canvas)
+                verify(!!panel && !!access && !!updates && !!keyQ && !!inkCanvas)
+
+                chat.opened = true
+                chat.sent.shift().reply({ok: true, session: "a".repeat(32), demo: false, provider: "openrouter",
+                                         version: "0.14.0", updates: false, webEngine: "exa", webSearch: true, webPending: false,
+                                         documents: true, documentAccess: {text: true, library: true, images: true},
+                                         documentActions: true, layout: {dock: "side", side: 0, bottom: 0}})
+                const mathRows = []
+                for (let i = 0; i < 9; ++i) {
+                    mathRows.push({role: "user", text: "Question " + i},
+                                  {role: "assistant", text: "## Solution " + i + "\n" +
+                                      "Evaluate $\\sqrt[3]{27}=3$ and $\\frac{a+b}{2}$.\n" +
+                                      "$$\\boxed{x = \\frac{-b \\pm \\sqrt{b^2 - 4ac}}{2a}}$$\n" +
+                                      "Compare **these routes** and check the map. ".repeat(3),
+                                   sources: ["Page 1", "Page 2"],
+                                   sourceDocumentKey: "11111111-1111-4111-8111-111111111111",
+                                   sourcePages: [1, 2]})
+                }
+                chat.messages = mathRows
+                chat.mode = "read"
+                waitForRendering(chat, 100)
+
+                const rows = overlayList.contentItem.children[0].children.filter(c => !!c.modelData)
+                compare(rows.length, 18)
+                let emChanges = 0, menuEmChanges = 0, accessEmChanges = 0, updatesEmChanges = 0
+                let keyWChanges = 0, inkPaints = 0, runAdds = 0
+                const layoutCounts = rows.map(() => 0)
+                chat.emChanged.connect(() => ++emChanges)
+                panel.menuEmChanged.connect(() => ++menuEmChanges)
+                access.emChanged.connect(() => ++accessEmChanges)
+                updates.emChanged.connect(() => ++updatesEmChanges)
+                keyQ.widthChanged.connect(() => ++keyWChanges)
+                inkCanvas.painted.connect(() => ++inkPaints)
+                rows.forEach((b, i) => {
+                    b.layoutChanged.connect(() => ++layoutCounts[i])
+                    const body = findChild(b, "assistantMessage")
+                    if (body) {
+                        const reps = body.children.filter(c => c.count !== undefined && c.itemAdded !== undefined)
+                        if (reps[1]) reps[1].itemAdded.connect(() => ++runAdds)
+                    }
+                })
+                function resetCounters() {
+                    emChanges = menuEmChanges = accessEmChanges = updatesEmChanges = keyWChanges = inkPaints = runAdds = 0
+                    for (let i = 0; i < layoutCounts.length; ++i) layoutCounts[i] = 0
+                }
+                function expectedNearbyRuns() {
+                    let n = 0
+                    for (const b of rows) if (b.layout && b.nearby) n += b.layout.runs.length
+                    return n
+                }
+
+                // Side -> Bottom and Bottom -> Side via real Menu -> dockToggle.
+                for (const expectBottom of [true, false]) {
+                    mouseClick(findChild(chat, "menuButton"))
+                    waitForRendering(chat, 80)
+                    resetCounters()
+                    mouseClick(findChild(chat, "dockToggle"))
+                    compare(chat.bottomDocked, expectBottom)
+                    // Synchronous reflow must have settled before the next paint.
+                    verify(rows.every(b => b.layoutCurrent), "Dock switch left unreflowed bubbles")
+                    waitForRendering(chat, 100)
+                    if (chat.sent.length) chat.sent.shift().reply({dock: expectBottom ? "bottom" : "side", side: 0, bottom: 0})
+                    compare(emChanges, 1, "Intermediate scale thrash on dock switch")
+                    compare(menuEmChanges, 1, "Intermediate menu scale thrash on dock switch")
+                    compare(accessEmChanges, 0, "Hidden DocumentAccess relaid out during dock switch")
+                    compare(updatesEmChanges, 0, "Hidden Updates relaid out during dock switch")
+                    compare(keyWChanges, 0, "Hidden TextKeyboard relaid out during Read dock switch")
+                    compare(inkPaints, 0, "Hidden InkPad Canvas painted during Read dock switch")
+                    compare(runAdds, expectedNearbyRuns(), "Mid-reflow bubble delegate churn on dock switch")
+                    for (let i = 0; i < rows.length; ++i)
+                        compare(layoutCounts[i], rows[i].mine ? 0 : 1, "Reformatted bubble " + i)
+                }
+
+                // Direct Side resize commit via resizeHandle.
+                const grip = findChild(chat, "resizeHandle")
+                const gx = Math.round(panel.x + grip.width / 2), gy = Math.round(host.height / 2)
+                mousePress(host, gx, gy)
+                mouseMove(host, gx - 160, gy)
+                wait(80)
+                resetCounters()
+                mouseRelease(host, gx - 160, gy)
+                verify(rows.every(b => b.layoutCurrent), "Resize commit left unreflowed bubbles")
+                waitForRendering(chat, 100)
+                if (chat.sent.length) chat.sent.shift().reply({dock: "side", side: Math.round(panel.widthRatio * 10000), bottom: 0})
+                compare(emChanges, 1)
+                compare(accessEmChanges, 0)
+                compare(updatesEmChanges, 0)
+                compare(keyWChanges, 0)
+                compare(inkPaints, 0)
+                compare(runAdds, expectedNearbyRuns(), "Mid-reflow bubble delegate churn on resize")
+
+                // Opening deferred sheets and editors after resizing snaps to final geometry.
+                mouseClick(findChild(chat, "sharingButton"))
+                waitForRendering(chat, 50)
+                mouseClick(findChild(chat, "documentAccess"))
+                compare(access.width, panel.innerWidth)
+                compare(access.em, panel.menuEm)
+                mouseClick(findChild(chat, "accessDone"))
+                mouseClick(findChild(chat, "typeMode"))
+                compare(keyQ.parent.parent.parent.em, chat.em)
+                compare(keyQ.parent.parent.parent.width, findChild(chat, "editorArea").width)
+                chat.opened = false
+            } finally {
+                chat.opened = false
+                host.visible = false
+            }
         }
     }
 }

@@ -209,6 +209,12 @@ Item {
         }
     }
 
+    function syncLayout() {
+        top.forceLayout()
+        description.forceLayout()
+        footer.forceLayout()
+    }
+
     onActiveChanged: if (!active) reset()
     Component.onDestruction: detach()
     Timer {
