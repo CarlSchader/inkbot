@@ -27,6 +27,7 @@ Item {
             if (mapping === "flat") return Qt.point(0, p.y)
             if (mapping === "skew") return Qt.point(p.x / 2 + p.y / 4, p.y / 2 - p.x / 4)
             if (mapping === "flip") return Qt.point((300 - p.x) / 2 + scroll.x, p.y / 2 + 10)
+            if (mapping === "stretch") return Qt.point(p.x / 2 + scroll.x, p.y + 10)
             return Qt.point(p.x / 2 + scroll.x, p.y / 2 + 10)
         }
         Rectangle {
@@ -206,7 +207,8 @@ Item {
                 {tag: "empty", border: Qt.rect(0, 0, 0, 0)},
                 {tag: "nan", border: {x: NaN, y: 0, width: 5, height: 5}},
                 {tag: "flip", border: Qt.rect(0, 0, 1404, 1872)},
-                {tag: "skew", border: Qt.rect(0, 0, 1404, 1872)}
+                {tag: "skew", border: Qt.rect(0, 0, 1404, 1872)},
+                {tag: "stretch", border: Qt.rect(0, 0, 1404, 1872)}
             ]
         }
         function test_documentRegion(row) {
@@ -308,7 +310,8 @@ Item {
                 compare(fields, {
                     context: {title: "Notes", page: 3, pages: 3, viewport: {x: 20, y: 40, width: 55, height: 40}},
                     documents: {id: bookId, pageId: sheetId, selection: true, library: false, images,
-                                region: {left: 100/640, top: 60/480, right: 210/640, bottom: 140/480}}
+                                region: {left: 100/640, top: 60/480, right: 210/640, bottom: 140/480},
+                                pageAspect: 480/640}
                 })
             }
             mouseClick(host, 110, 120)
@@ -354,19 +357,21 @@ Item {
             const whole = context.reviewSource("whole", false, owner)
             verify(!!whole && context.sameReviewSource(whole, owner))
             compare([whole.id, whole.pageId, whole.page, whole.pages], [bookId, sheetId, 3, 3])
-            verify(!whole.viewport && !whole.region && !whole.image && !JSON.stringify(whole).includes("Notes"))
+            verify(!whole.viewport && !whole.region && whole.pageAspect === undefined && !whole.image && !JSON.stringify(whole).includes("Notes"))
             compare(context.reviewSource("whole", true, owner), null)
             compare(context.reviewSource("box", false, owner), null)
             const area = context.reviewSource("area", true, owner)
             verify(area.image && context.sameReviewSource(area, owner))
             compare(area.region, {left: 0, top: 0, right: below ? 1 : 220/400, bottom: below ? 260/360 : 1})
             compare(area.viewport, {x: 10, y: 30, width: below ? 200 : 110, height: below ? 130 : 180})
+            compare(area.pageAspect, 360/400)
             verify(!context.sameReviewSource(area, owner + ":changed"))
             drawBox()
             verify(!context.sameReviewSource(area, owner) && !context.sameReviewSource(whole, owner))
             const box = context.reviewSource("box", false, owner)
             compare(box.viewport, {x: 20, y: 40, width: 55, height: 40})
             compare(box.region, {left: 20/400, top: 20/360, right: 130/400, bottom: 100/360})
+            compare(box.pageAspect, 360/400)
             verify(context.sameReviewSource(box, owner))
             view.scroll.x += 0.25 // no notification before confirmation
             verify(!context.sameReviewSource(box, owner))
@@ -375,9 +380,39 @@ Item {
             verify(!context.sameReviewSource(whole, owner))
             view.mapping = "flip"
             compare(context.reviewSource("area", false, owner), null)
+            view.mapping = "stretch"
+            compare(context.reviewSource("area", false, owner), null)
+            verify(!!context.reviewSource("whole", false, owner))
             view.document.id = sheetId
             compare(context.reviewSource("whole", false, owner), null)
             compare(context.pending, null)
+        }
+
+        function test_scrolledPageAspect() {
+            selectable()
+            const owner = "session:thread:draft:grant"
+            // Vertically scrolled continuous notebook page: height expanded 3x while width stays fixed.
+            view.pageBorderRect = Qt.rect(0, -1000, 640, 1920)
+            const area = context.reviewSource("area", true, owner)
+            verify(!!area && context.sameReviewSource(area, owner))
+            compare(area.region, {left: 0, top: 1000/1920, right: 300/640, bottom: 1480/1920})
+            compare(area.viewport, {x: -30, y: 10, width: 150, height: 240})
+            compare(area.pageAspect, 1920/640)
+            drawBox()
+            const box = context.reviewSource("box", true, owner)
+            verify(!!box && context.sameReviewSource(box, owner))
+            compare(box.region, {left: 100/640, top: 1060/1920, right: 210/640, bottom: 1140/1920})
+            compare(box.pageAspect, 1920/640)
+            context.prepare(false, receive, selectedGrant)
+            compare(failure, "")
+            compare(fields.documents.region, {left: 100/640, top: 1060/1920, right: 210/640, bottom: 1140/1920})
+            compare(fields.documents.pageAspect, 1920/640)
+            // Expanding scroll further invalidates both review source and selection.
+            view.pageBorderRect = Qt.rect(0, -1000, 640, 2100)
+            verify(!context.sameReviewSource(box, owner))
+            context.prepare(false, receive, selectedGrant)
+            compare(fields, null)
+            verify(!context.hasSelection)
         }
 
         function test_bottomMappedViewportAndSelection() {
@@ -551,7 +586,7 @@ Item {
         }
 
         function test_invalidSelection_data() {
-            return ["flip", "skew", "throw", "nan", "emptyBorder", "invalidKey", "missingId", "offPage", "rotation"].map(tag => ({tag}))
+            return ["flip", "skew", "stretch", "throw", "nan", "emptyBorder", "invalidKey", "missingId", "offPage", "rotation"].map(tag => ({tag}))
         }
         function test_invalidSelection(row) {
             selectable()

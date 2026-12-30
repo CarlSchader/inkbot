@@ -96,7 +96,7 @@ func TestContextReviewedBytesOnly(t *testing.T) {
 					if err != nil || shown.Ticket == "" || !bytes.Contains(data, []byte(reviewPrompt.Text)) || !bytes.Contains(data, []byte("untrusted reference")) {
 						t.Fatal("premature request or wrong question")
 					}
-					for _, bad := range []string{"search_web", "search_documents", "read_document", `"tools"`, "Current notebook location", "Book", "viewport", "synthetic-session", root, s.ID, s.PageID, s.Stamp, shown.Ticket} {
+					for _, bad := range []string{"search_web", "search_documents", "read_document", `"tools"`, "Current notebook location", "Book", "viewport", "pageAspect", "synthetic-session", root, s.ID, s.PageID, s.Stamp, shown.Ticket} {
 						if bytes.Contains(data, []byte(bad)) {
 							t.Fatal("sent metadata, capabilities or tools")
 						}
@@ -248,12 +248,28 @@ func TestContextProtocol(t *testing.T) {
 	health([]string{"1"}, false)
 	checkResponse(t, reviewPost(b, reviewPath, base), 403, "unavailable")
 	b.completions.profile.Tools = true
+	for _, edit := range [][2]string{
+		{`"pageAspect":1.33`, `"pageAspect":null`}, {`"pageAspect":1.33`, `"pageAspect":0`},
+		{`"pageAspect":1.33`, `"pageAspect":-1`}, {`"pageAspect":1.33`, `"pageAspect":1e7`},
+	} {
+		box := reviewChoice("box")
+		box.Image = true
+		a := 1.33
+		box.PageAspect = &a
+		boxBody := reviewBody(b, box)
+		body := strings.Replace(boxBody, edit[0], edit[1], 1)
+		if body == boxBody {
+			t.Fatal("unchanged box aspect case", edit)
+		}
+		checkResponse(t, reviewPost(b, reviewPath, body), 400, "Invalid")
+	}
 	checkResponse(t, reviewPost(b, reviewPath, strings.Replace(base, b.session, "stale", 1)), 409, "changed")
 	checkResponse(t, reviewPost(b, reviewPath, base+strings.Repeat(" ", maxContextRequest)), 413, "size")
 	for _, edit := range [][2]string{
 		{"{", `{"documents":{},`}, {`"message":`, `"message":{},"message":`}, {`"text":`, `"text":"private","text":`},
 		{`"image":false`, `"image":true`}, {`"image":false,`, ``}, {`"image":false`, `"image":true,"image":false`},
-		{`"image":false`, `"image":false,"region":null`}, {`"scope":"whole"`, `"scope":"area"`}, {s.ID, "../private"},
+		{`"image":false`, `"image":false,"region":null`}, {`"image":false`, `"image":false,"pageAspect":1.5`},
+		{`"image":false`, `"image":false,"pageAspect":null`}, {`"scope":"whole"`, `"scope":"area"`}, {s.ID, "../private"},
 		{s.ID, "00000000-0000-0000-0000-000000000000"}, {s.Stamp, ""}, {s.Stamp, strings.Repeat("x", 2049)},
 	} {
 		body := strings.Replace(base, edit[0], edit[1], 1)
@@ -286,7 +302,7 @@ func TestContextProtocol(t *testing.T) {
 }
 
 func TestContextRejectChanged(t *testing.T) {
-	for _, kind := range []string{"profile", "generation", "draft", "thread", "stamp", "image", "geometry", "page", "save", "hidden", "access", "off", "web-off", "web-on", "expire", "other", "cancel"} {
+	for _, kind := range []string{"profile", "generation", "draft", "thread", "stamp", "image", "geometry", "aspect", "page", "save", "hidden", "access", "off", "web-off", "web-on", "expire", "other", "cancel"} {
 		t.Run(kind, func(t *testing.T) {
 			root := selectedNotebook(t)
 			provider := "custom"
@@ -296,6 +312,10 @@ func TestContextRejectChanged(t *testing.T) {
 			b := reviewBridge(t, provider, nil)
 			s := reviewChoice("box")
 			s.Image = true
+			if kind == "aspect" {
+				a := 1872.0 / 1404
+				s.PageAspect = &a
+			}
 			if kind == "thread" {
 				dir := filepath.Join(os.Getenv("HOME"), ".config", historyDirName)
 				if err := os.MkdirAll(dir, 0700); err != nil {
@@ -317,6 +337,8 @@ func TestContextRejectChanged(t *testing.T) {
 				s.Image = false
 			case "geometry":
 				*s.Region.Top += 0.01
+			case "aspect":
+				*s.PageAspect += 0.01
 			case "page":
 				s.Page++
 			case "thread":

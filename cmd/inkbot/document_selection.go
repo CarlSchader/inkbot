@@ -50,7 +50,7 @@ func (t *documentTools) prepareSelection(ctx context.Context, dir *os.File, page
 		t.pageID != "" && b.pages[t.page-1].id != t.pageID || ctx.Err() != nil {
 		return errSelection
 	}
-	e, err := b.selection(ctx, t.page, t.images, t.focus, page.Viewport)
+	e, err := b.selection(ctx, t.page, t.images, t.focus, page.Viewport, t.pageAspect)
 	if err != nil {
 		return err
 	}
@@ -61,7 +61,7 @@ func (t *documentTools) prepareSelection(ctx context.Context, dir *os.File, page
 	return nil
 }
 
-func (b *savedBook) selection(ctx context.Context, n int, render bool, region *pdfRegion, box *viewport) (savedExcerpt, error) {
+func (b *savedBook) selection(ctx context.Context, n int, render bool, region *pdfRegion, box *viewport, pageAspect float64) (savedExcerpt, error) {
 	var e savedExcerpt
 	if n < 1 || n > len(b.pages) || region == nil || box == nil {
 		return e, errSelection
@@ -90,7 +90,7 @@ func (b *savedBook) selection(ctx context.Context, n int, render bool, region *p
 			return e, errSelectionInk
 		}
 		defer f.Close()
-		data, err := readSceneSelection(ctx, f, box, region)
+		data, err := readSceneSelection(ctx, f, box, region, pageAspect)
 		if err != nil {
 			return e, errSelectionInk
 		}

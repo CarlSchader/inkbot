@@ -157,6 +157,11 @@ func TestDocumentSelectionBeforeProvider(t *testing.T) {
 		{`"documents":`, `"documents":{},"documents":`}, {`"session":`, `"session":"other","session":`},
 		{`"left":0.5,`, ``}, {`"left":0.5`, `"left":0.75`}, {`"top":0`, `"top":-1`}, {`"right":0.75`, `"right":1.1`},
 		{`"region":{"left":0.5,"right":0.75,"top":0,"bottom":0.25}`, `"region":null`},
+		{`"selection":true`, `"selection":true,"pageAspect":null`},
+		{`"selection":true`, `"selection":true,"pageAspect":0`},
+		{`"selection":true`, `"selection":true,"pageAspect":-1`},
+		{`"selection":true`, `"selection":true,"pageAspect":1e7`},
+		{`"selection":true`, `"selection":true,"pageAspect":1,"pageAspect":2`},
 	} {
 		changed := strings.Replace(body, tc[0], tc[1], 1)
 		if changed == body {
@@ -296,7 +301,7 @@ func TestPDFDocumentSelection(t *testing.T) {
 	box := &viewport{X: new(float64), Y: new(float64), Width: 400, Height: 450}
 	region := &pdfRegion{Right: .44, Bottom: .5}
 	for _, render := range []bool{false, true} {
-		e, err := book.selection(ctx, 1, render, region, box)
+		e, err := book.selection(ctx, 1, render, region, box, 0)
 		if err != nil || e.text != "UPPER Résumé" || len(e.images) > 1 || (len(e.images) == 1) != render {
 			t.Fatal("wrong PDF crop, annotation leak or unsolicited image", err)
 		}
@@ -311,13 +316,13 @@ func TestPDFDocumentSelection(t *testing.T) {
 			}
 		}
 	}
-	if _, err := book.selection(ctx, 2, false, region, box); err != errSelectionImage {
+	if _, err := book.selection(ctx, 2, false, region, box, 0); err != errSelectionImage {
 		t.Fatal("image-only scan accepted without grant")
 	}
-	if _, err := book.selection(ctx, 3, true, region, box); err == nil {
+	if _, err := book.selection(ctx, 3, true, region, box, 0); err == nil {
 		t.Fatal("inserted page without PDF accepted")
 	}
-	if _, err := book.selection(ctx, 1, true, nil, box); err == nil {
+	if _, err := book.selection(ctx, 1, true, nil, box, 0); err == nil {
 		t.Fatal("missing crop fell back to full page")
 	}
 }

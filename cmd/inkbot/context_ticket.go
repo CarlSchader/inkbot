@@ -17,15 +17,16 @@ import (
 // document serial, geometry and grant revisions), never a permission. Compare
 // the actual parsed question, coordinates and bridge-owned state independently.
 type contextSource struct {
-	Scope    string          `json:"scope"`
-	ID       string          `json:"id"`
-	Page     int             `json:"page"`
-	Pages    int             `json:"pages"`
-	PageID   string          `json:"pageId,omitempty"`
-	Image    bool            `json:"image"`
-	Stamp    string          `json:"stamp"`
-	Region   *documentRegion `json:"region,omitempty"`
-	Viewport *viewport       `json:"viewport,omitempty"`
+	Scope      string          `json:"scope"`
+	ID         string          `json:"id"`
+	Page       int             `json:"page"`
+	Pages      int             `json:"pages"`
+	PageID     string          `json:"pageId,omitempty"`
+	Image      bool            `json:"image"`
+	Stamp      string          `json:"stamp"`
+	Region     *documentRegion `json:"region,omitempty"`
+	Viewport   *viewport       `json:"viewport,omitempty"`
+	PageAspect *float64        `json:"pageAspect,omitempty"`
 }
 
 func (s contextSource) focus() *pdfRegion {
@@ -37,6 +38,13 @@ func (s contextSource) focus() *pdfRegion {
 	return &pdfRegion{*r.Left, *r.Top, *r.Right, *r.Bottom}
 }
 
+func (s contextSource) aspect() float64 {
+	if s.PageAspect == nil {
+		return 0
+	}
+	return *s.PageAspect
+}
+
 func (s contextSource) valid() bool {
 	if s.ID == "" || historyUUID(s.ID) != s.ID || historyUUID(s.PageID) != s.PageID ||
 		s.Page < 1 || s.Page > s.Pages || s.Pages > maxDocumentPages || len(s.Stamp) > 2048 || strings.TrimSpace(s.Stamp) == "" {
@@ -44,9 +52,12 @@ func (s contextSource) valid() bool {
 	}
 	switch s.Scope {
 	case "whole":
-		return !s.Image && s.Region == nil && s.Viewport == nil
+		return !s.Image && s.Region == nil && s.Viewport == nil && s.PageAspect == nil
 	case "area", "box":
-		t := documentTools{page: s.Page, pageID: s.PageID, focus: s.focus()}
+		if s.PageAspect != nil && !(*s.PageAspect > 0 && *s.PageAspect <= 1e6) {
+			return false
+		}
+		t := documentTools{page: s.Page, pageID: s.PageID, focus: s.focus(), pageAspect: s.aspect()}
 		return t.validSelection(s.ID, &pageContext{Page: &s.Page, Pages: &s.Pages, Viewport: s.Viewport})
 	}
 	return false

@@ -106,6 +106,27 @@ func TestContextAreaAndBoxAreOnlySavedInk(t *testing.T) {
 		s.Pages, s.Viewport.Width = 2, 350
 		checkedContext(t, root, s, contextUnmapped)
 	}
+	// Vertically scrolled continuous notebook page: stroke below nominal height 1872.
+	docWrite(t, root, name, v6Join(page, v6Line(2, -11, 20, 15, 0, 15, 2200, 120, 2200)))
+	for _, scope := range []string{"area", "box"} {
+		const hEff = 1872.0 + 1400.0
+		l, top, r, bot := 0.5, 2100.0/hEff, 0.75, 2500.0/hEff
+		aspect := hEff / 1404.0
+		y := 2100.0
+		s := reviewChoice(scope)
+		s.Image = true
+		s.Region = &documentRegion{Left: &l, Top: &top, Right: &r, Bottom: &bot}
+		s.Viewport = &viewport{X: new(float64), Y: &y, Width: 351, Height: 400}
+		checkedContext(t, root, s, contextUnmapped) // omitted pageAspect still fails closed
+		s.PageAspect = &aspect
+		got := checkedContext(t, root, s, nil)
+		if got.text != "" || got.units != 1 || len(got.png) == 0 {
+			t.Fatal("scrolled notebook review failed")
+		}
+		shrunk := 1620.0 / 2160.0
+		s.PageAspect = &shrunk
+		checkedContext(t, root, s, contextUnmapped)
+	}
 }
 
 func TestContextLinearEPUB(t *testing.T) {

@@ -30,11 +30,11 @@ func contextObject(data []byte, fields map[string]any) bool {
 func (s *contextSource) UnmarshalJSON(data []byte) error {
 	fields := map[string]any{
 		"scope": &s.Scope, "id": &s.ID, "page": &s.Page, "pages": &s.Pages, "pageId": &s.PageID,
-		"image": &s.Image, "region": &s.Region, "viewport": &s.Viewport, "stamp": &s.Stamp,
+		"image": &s.Image, "region": &s.Region, "viewport": &s.Viewport, "pageAspect": &s.PageAspect, "stamp": &s.Stamp,
 	}
 	if !contextObject(data, fields) || !s.valid() || fields["image"] != nil ||
 		(fields["pageId"] == nil && s.PageID == "") || (fields["region"] == nil && s.Region == nil) ||
-		(fields["viewport"] == nil && s.Viewport == nil) {
+		(fields["viewport"] == nil && s.Viewport == nil) || (fields["pageAspect"] == nil && s.PageAspect == nil) {
 		return errChatObject
 	}
 	return nil

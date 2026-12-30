@@ -21,6 +21,7 @@ type documentRequest struct {
 	Library     bool            `json:"library"`
 	Images      bool            `json:"images"`
 	Region      *documentRegion `json:"region,omitempty"`
+	PageAspect  *float64        `json:"pageAspect,omitempty"`
 	Selection   bool            `json:"selection,omitempty"`
 	SourcePages bool            `json:"sourcePages,omitempty"`
 
@@ -36,11 +37,18 @@ type documentRegion struct {
 }
 
 func (r *documentRequest) UnmarshalJSON(raw []byte) error {
-	return readChatObject(json.NewDecoder(bytes.NewReader(raw)), map[string]any{
+	fields := map[string]any{
 		"id": &r.ID, "pageId": &r.PageID, "library": &r.Library, "images": &r.Images,
-		"region": &r.Region, "selection": &r.Selection, "sourcePages": &r.SourcePages,
+		"region": &r.Region, "pageAspect": &r.PageAspect, "selection": &r.Selection, "sourcePages": &r.SourcePages,
 		"requireCurrent": &r.RequireCurrent,
-	})
+	}
+	if err := readChatObject(json.NewDecoder(bytes.NewReader(raw)), fields); err != nil {
+		return err
+	}
+	if fields["pageAspect"] == nil && r.PageAspect == nil {
+		return errChatObject
+	}
+	return nil
 }
 
 func (r *documentRegion) UnmarshalJSON(raw []byte) error {
@@ -76,6 +84,7 @@ type documentTools struct {
 	page                       int
 	pageID                     string
 	focus                      *pdfRegion
+	pageAspect                 float64
 	selected                   *savedExcerpt // pinned crop, only for this question
 	library, images, imageUsed bool
 	calls, searches            int
@@ -122,6 +131,12 @@ func newDocumentTools(ctx context.Context, root string, req *documentRequest, pa
 			return nil, invalid
 		}
 		t.focus = &pdfRegion{Left: *r.Left, Top: *r.Top, Right: *r.Right, Bottom: *r.Bottom}
+	}
+	if req.PageAspect != nil {
+		if !req.Selection || !(*req.PageAspect > 0 && *req.PageAspect <= 1e6) {
+			return nil, invalid
+		}
+		t.pageAspect = *req.PageAspect
 	}
 	if req.Selection && !t.validSelection(id, page) {
 		return nil, errSelection
