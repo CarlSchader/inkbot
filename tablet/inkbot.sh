@@ -312,6 +312,14 @@ layout_setting() {
         printf '%s\n' "$layout" | cmp -s - "$1"
 }
 
+# Exact launcher visibility preference, fixed field name and one LF.
+launcher_setting() {
+    for value in true false; do
+        if printf '{"hideWithToolbar":%s}\n' "$value" | cmp -s - "$1"; then return 0; fi
+    done
+    return 1
+}
+
 # Remove only known, singly linked private files.
 purge_profiles() {
     dir=$HOME/.config/$1
@@ -324,6 +332,7 @@ purge_profiles() {
                     "$HOME/.config/inkbot-web") web_setting "$dir/$name" || continue ;;
                     "$HOME/.config/inkbot-access") access_setting "$dir/$name" || continue ;;
                     "$HOME/.config/inkbot-layout") layout_setting "$dir/$name" || continue ;;
+                    "$HOME/.config/inkbot-launcher") launcher_setting "$dir/$name" || continue ;;
                 esac
                 rm "$dir/$name"
             fi
@@ -355,6 +364,7 @@ case "$1" in
                     purge_profiles inkbot-web settings.json
                     purge_profiles inkbot-access settings.json
                     purge_profiles inkbot-layout settings.json
+                    purge_profiles inkbot-launcher settings.json
                 fi
                 if ! purge_history; then
                     echo 'InkBot: Could not safely clear all chats, drafts or study decks. Check /home/root/.config/inkbot-{history,drafts,study} before removing anything.' >&2

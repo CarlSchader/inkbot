@@ -40,6 +40,7 @@ type bridge struct {
 	drafts      *draftStore
 	study       *studyStore
 	layout      layoutSettings
+	launcher    launcherSettings
 	access      documentSettings
 	web         webSettings
 	search      webLookup // only real startup installs the network transport
@@ -253,6 +254,9 @@ func (b *bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if v := r.Header.Values("X-InkBot-Layout"); len(v) == 1 && v[0] == "1" {
 			health["layout"] = b.layout.current()
 		}
+		if v := r.Header.Values("X-InkBot-Launcher"); len(v) == 1 && v[0] == "1" {
+			health["launcher"] = b.launcher.current()
+		}
 		// Older panels name a different recipient. Don't offer them Web,
 		// even as false: that would still show a misleading enable switch.
 		if v := r.Header.Values("X-InkBot-Web"); len(v) == 1 && v[0] == "2" {
@@ -292,6 +296,8 @@ func (b *bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		b.views.serve(w, r)
 	case "/v1/layout":
 		b.serveLayout(w, r)
+	case "/v1/launcher":
+		b.serveLauncher(w, r)
 	case "/v1/document-preview", "/v1/document-discard":
 		b.serveContext(w, r)
 	case "/v1/document-access":
