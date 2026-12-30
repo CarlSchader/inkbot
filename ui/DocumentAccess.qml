@@ -2285,4 +2285,667 @@ Item {
             }
         }
     }
+
+    // 100% local offline ranked BM25 / phrase library search. Never contacts an AI
+    // provider or external network; inserting an excerpt populates the draft only.
+    component LibrarySearchPanel: Item {
+        id: search
+        objectName: "librarySearchPanel"
+        required property int em
+        property bool wide: false
+        required property bool active
+        required property string session
+        required property var makeRequest
+        required property var checkOwner
+        required property var readScope
+        signal staleSession()
+        signal insertExcerpt(string excerpt, var result)
+
+        property bool editing: false
+        visible: editing
+        property string queryText: ""
+        property bool showKeyboard: true
+        property string searchedQuery: ""
+        property int totalMatches: 0
+        property bool truncated: false
+        property var results: []
+        property int selectedIndex: -1
+        property var request: null
+        property string ownerSession: ""
+        property string error: ""
+        property bool searched: false
+
+        readonly property bool pending: request !== null
+        readonly property var selectedResult: selectedIndex >= 0 && selectedIndex < results.length ? results[selectedIndex] : null
+        readonly property string trimmedQuery: queryText.trim()
+        readonly property bool queryValid: trimmedQuery.length > 0 && trimmedQuery.length <= 128 && !/[\x00-\x1f\x7f]/.test(trimmedQuery)
+        readonly property int gap: Math.max(4, Math.round(em * 0.5))
+        readonly property int buttonHeight: Math.round(em * 2.25)
+        readonly property int kbdWidth: wide ? Math.min(Math.round(width * 0.56), Math.round(em * 34)) : width
+
+        function syncLayout() {
+            searchHeader.forceLayout()
+            searchBarCol.forceLayout()
+            detailFooter.forceLayout()
+        }
+
+        function plain(text, maxLen = 256) {
+            return typeof text === "string" ? text.slice(0, maxLen)
+                .replace(/[\x00-\x09\x0b-\x1f\x7f\u202a-\u202e\u2066-\u2069]/g, " ").trim() : ""
+        }
+
+        function validUuid(v) {
+            return typeof v === "string" && /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v)
+        }
+
+        function validResult(row) {
+            return !!row && validUuid(row.docId)
+                && typeof row.title === "string" && row.title.length <= 512
+                && Number.isInteger(row.page) && row.page >= 0 && row.page <= 10000000
+                && (row.unit === "page" || row.unit === "chapter")
+                && typeof row.snippet === "string" && row.snippet.length <= 2048
+                && typeof row.score === "number" && Number.isFinite(row.score) && row.score >= 0
+        }
+
+        function locationBadge(row) {
+            if (!row || row.page <= 0)
+                return "Title match"
+            return (row.unit === "chapter" ? "ch. " : "p. ") + row.page
+        }
+
+        function locationHeading(row) {
+            if (!row || row.page <= 0)
+                return "Matched document title"
+            return (row.unit === "chapter" ? "Chapter " : "Page ") + row.page
+        }
+
+        function formatExcerpt(row) {
+            if (!row) return ""
+            const title = plain(row.title, 180) || "Library note"
+            const loc = row.page > 0 ? ", " + (row.unit === "chapter" ? "ch. " : "p. ") + row.page : ""
+            const snippet = plain(row.snippet, 1024)
+            return snippet ? "[" + title + loc + "]\n> " + snippet : "[" + title + loc + "]"
+        }
+
+        function pressScope() {
+            return [readScope ? readScope() : "", session, showKeyboard, selectedIndex,
+                    searchedQuery, results.length, width, height].join(":")
+        }
+
+        function detach() {
+            deadline.stop()
+            const xhr = request
+            request = null
+            if (xhr && xhr.readyState !== XMLHttpRequest.DONE)
+                xhr.abort()
+        }
+
+        function hide() {
+            if (pending)
+                detach()
+            editing = false
+            selectedIndex = -1
+            error = ""
+        }
+
+        function reset() {
+            detach()
+            editing = false
+            queryText = ""
+            showKeyboard = true
+            searchedQuery = ""
+            totalMatches = 0
+            truncated = false
+            results = []
+            selectedIndex = -1
+            error = ""
+            searched = false
+            ownerSession = ""
+        }
+
+        function open() {
+            if (!active || !session || !checkOwner())
+                return
+            editing = true
+            error = ""
+            selectedIndex = -1
+            showKeyboard = !searched || results.length === 0
+        }
+
+        function back() {
+            if (pending) {
+                detach()
+                error = ""
+                return
+            }
+            if (selectedIndex >= 0) {
+                selectedIndex = -1
+                return
+            }
+            if (showKeyboard && searched && results.length > 0) {
+                showKeyboard = false
+                return
+            }
+            hide()
+        }
+
+        function runSearch() {
+            if (!active || !session || pending || !queryValid || !checkOwner())
+                return
+            const q = trimmedQuery
+            error = ""
+            selectedIndex = -1
+            showKeyboard = false
+            ownerSession = session
+            const xhr = makeRequest()
+            request = xhr
+            deadline.restart()
+            xhr.onreadystatechange = function() {
+                if (xhr === request && xhr.readyState === XMLHttpRequest.DONE)
+                    finish(q, xhr.status, xhr.responseText)
+            }
+            try {
+                xhr.open("POST", "http://127.0.0.1:47831/v1/library-search")
+                xhr.setRequestHeader("Content-Type", "application/json")
+                xhr.setRequestHeader("X-InkBot-LibrarySearch", "1")
+                xhr.send(JSON.stringify({session: session, query: q, limit: 10}))
+            } catch (e) {
+                finish(q, 0, "")
+            }
+        }
+
+        function finish(q, status, text) {
+            const expectedSession = ownerSession
+            detach()
+            if (!active || expectedSession !== session || !checkOwner())
+                return
+            if (status === 409) {
+                reset()
+                staleSession()
+                return
+            }
+            let result = null
+            if (status === 200) {
+                try { result = JSON.parse(text) } catch (e) { /* invalid response */ }
+            }
+            if (status === 200 && result
+                    && typeof result.query === "string" && result.query.length <= 256
+                    && Number.isInteger(result.totalMatches) && result.totalMatches >= 0
+                    && typeof result.truncated === "boolean"
+                    && Array.isArray(result.results) && result.results.length <= 20
+                    && result.results.every(validResult)) {
+                searchedQuery = plain(result.query, 128) || q
+                totalMatches = result.totalMatches
+                truncated = result.truncated
+                results = result.results
+                searched = true
+                selectedIndex = -1
+                error = ""
+                resultsList.contentY = 0
+                return
+            }
+            error = status === 400 ? "Enter a search query up to 128 characters." :
+                    status === 403 ? "Local library search is unavailable for this bridge." :
+                    status === 423 ? "Finish or cancel the active update before searching." :
+                    "Could not search the local library. Check the local bridge."
+        }
+
+        function insertSelected() {
+            if (!selectedResult || pending || !checkOwner())
+                return
+            const row = selectedResult
+            const excerpt = formatExcerpt(row)
+            if (!excerpt)
+                return
+            hide()
+            insertExcerpt(excerpt, row)
+        }
+
+        function hardwareKey(event) {
+            if (event.key === Qt.Key_Escape && !event.isAutoRepeat) {
+                back()
+                return
+            }
+            if (event.modifiers & (Qt.ControlModifier | Qt.MetaModifier))
+                return
+            if (selectedIndex >= 0 || pending)
+                return
+            if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                if (queryValid) runSearch()
+                return
+            }
+            if (queryKeyboard.item) {
+                queryKeyboard.item.hardwareKey(event)
+                return
+            }
+            if (event.key === Qt.Key_Backspace) {
+                queryText = queryText.slice(0, -1)
+            } else if (event.text && event.text.charCodeAt(0) >= 32 && event.text.charCodeAt(0) !== 127) {
+                const next = queryText + event.text
+                if (next.length <= 128)
+                    queryText = next
+            }
+        }
+
+        onActiveChanged: if (!active) reset()
+        onSessionChanged: if (ownerSession && session !== ownerSession) reset()
+        Component.onDestruction: detach()
+        Timer {
+            id: deadline
+            interval: 10000
+            onTriggered: if (search.pending) search.finish(search.trimmedQuery, 0, "")
+        }
+
+        Row {
+            id: searchHeader
+            width: parent.width
+            spacing: search.gap
+            Text {
+                objectName: "librarySearchTitle"
+                width: parent.width - searchBackBtn.width - search.gap
+                height: search.buttonHeight
+                verticalAlignment: Text.AlignVCenter
+                text: search.selectedResult ? "Search result" : "Search library"
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                font.pixelSize: Math.round(search.em * 1.22)
+                font.weight: Font.DemiBold
+            }
+            KeyButton {
+                id: searchBackBtn
+                objectName: "librarySearchBack"
+                width: Math.round(search.em * 4.8)
+                height: search.buttonHeight
+                text: search.pending ? "Cancel" : "Back"
+                pressScope: () => search.pressScope()
+                onClicked: search.back()
+            }
+        }
+
+        // Keyboard entry view (splits side-by-side on wide bottom docks).
+        Item {
+            visible: search.selectedIndex < 0 && search.showKeyboard
+            anchors.top: searchHeader.bottom
+            anchors.topMargin: search.gap
+            anchors.bottom: parent.bottom
+            width: parent.width
+
+            Column {
+                id: queryEntryTools
+                width: search.wide ? parent.width - search.kbdWidth - search.gap : parent.width
+                spacing: search.gap
+                Text {
+                    objectName: "librarySearchDisclosure"
+                    width: parent.width
+                    text: "Local search — nothing sent to AI. Use \"quotes\" for exact phrases."
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    font.pixelSize: Math.round(search.em * 0.86)
+                    color: "#333333"
+                }
+                Text {
+                    visible: !!search.error || (search.queryText.length > 128)
+                    width: parent.width
+                    text: search.queryText.length > 128 ? "Query must be 128 characters or fewer." : search.error
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    font.pixelSize: Math.round(search.em * 0.88)
+                    font.weight: Font.DemiBold
+                }
+                Row {
+                    width: parent.width
+                    spacing: search.gap
+                    readonly property int count: search.searched && search.results.length > 0 ? 3 : 2
+                    readonly property int unit: Math.floor((width - (count - 1) * spacing) / count)
+                    KeyButton {
+                        objectName: "librarySearchClear"
+                        width: parent.unit
+                        height: search.buttonHeight
+                        text: "Clear"
+                        enabled: !!search.queryText && !search.pending
+                        pressScope: () => search.pressScope()
+                        onClicked: {
+                            search.queryText = ""
+                            search.error = ""
+                            if (queryKeyboard.item) queryKeyboard.item.reset()
+                        }
+                    }
+                    KeyButton {
+                        objectName: "librarySearchShowResults"
+                        visible: search.searched && search.results.length > 0
+                        width: parent.unit
+                        height: search.buttonHeight
+                        text: "Results (" + search.results.length + ")"
+                        enabled: !search.pending
+                        pressScope: () => search.pressScope()
+                        onClicked: search.showKeyboard = false
+                    }
+                    KeyButton {
+                        objectName: "librarySearchGo"
+                        width: parent.width - (parent.count - 1) * (parent.unit + search.gap)
+                        height: search.buttonHeight
+                        selected: true
+                        text: "Search"
+                        enabled: search.active && !search.pending && search.queryValid
+                        pressScope: () => search.pressScope()
+                        onClicked: search.runSearch()
+                    }
+                }
+            }
+
+            Loader {
+                id: queryKeyboard
+                objectName: "librarySearchKeyboard"
+                active: search.editing && search.showKeyboard && search.selectedIndex < 0
+                width: search.kbdWidth
+                height: item ? Math.min(item.implicitHeight, search.wide ? parent.height : Math.max(0, parent.height - queryEntryTools.height - search.gap)) : 0
+                anchors.right: parent.right
+                anchors.bottom: parent.bottom
+                onLoaded: {
+                    item.text = search.queryText
+                    item.hardwareKey({key: Qt.Key_End})
+                }
+                sourceComponent: TextKeyboard {
+                    em: search.em
+                    placeholder: "Keywords or \"exact phrase\"…"
+                    pressScope: () => search.pressScope()
+                    onTextChanged: {
+                        if (text.includes("\n")) {
+                            const stripped = text.replace(/[\r\n]+/g, "")
+                            text = stripped
+                            search.queryText = stripped
+                            if (search.queryValid)
+                                search.runSearch()
+                            return
+                        }
+                        search.queryText = text
+                        if (search.error)
+                            search.error = ""
+                    }
+                }
+            }
+        }
+
+        // Ranked results list view.
+        Item {
+            visible: search.selectedIndex < 0 && !search.showKeyboard
+            anchors.top: searchHeader.bottom
+            anchors.topMargin: search.gap
+            anchors.bottom: parent.bottom
+            width: parent.width
+
+            Column {
+                id: searchBarCol
+                width: parent.width
+                spacing: search.gap
+                Text {
+                    objectName: "librarySearchResultsDisclosure"
+                    width: parent.width
+                    text: "Local search — nothing sent to AI."
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                    font.pixelSize: Math.round(search.em * 0.84)
+                    color: "#333333"
+                }
+                Row {
+                    width: parent.width
+                    spacing: search.gap
+                    KeyButton {
+                        objectName: "librarySearchQueryBox"
+                        width: parent.width - editQueryBtn.width - retrySearchBtn.width - 2 * search.gap
+                        height: search.buttonHeight
+                        customLabel: true
+                        enabled: !search.pending
+                        pressScope: () => search.pressScope()
+                        onClicked: search.showKeyboard = true
+                        Text {
+                            anchors.fill: parent
+                            anchors.leftMargin: Math.round(search.em * 0.45)
+                            anchors.rightMargin: Math.round(search.em * 0.45)
+                            verticalAlignment: Text.AlignVCenter
+                            text: search.queryText.trim() ? search.plain(search.queryText, 128) : "Tap to enter query…"
+                            textFormat: Text.PlainText
+                            elide: Text.ElideRight
+                            font.pixelSize: Math.round(search.em * 0.94)
+                            color: parent.pressed ? "white" : (search.queryText.trim() ? "black" : "#444444")
+                        }
+                    }
+                    KeyButton {
+                        id: editQueryBtn
+                        objectName: "librarySearchToggleKeys"
+                        width: Math.round(search.em * 4.8)
+                        height: search.buttonHeight
+                        text: "Edit"
+                        enabled: !search.pending
+                        pressScope: () => search.pressScope()
+                        onClicked: search.showKeyboard = true
+                    }
+                    KeyButton {
+                        id: retrySearchBtn
+                        objectName: "librarySearchAgain"
+                        width: Math.round(search.em * 5.2)
+                        height: search.buttonHeight
+                        selected: true
+                        text: "Search"
+                        enabled: search.active && !search.pending && search.queryValid
+                        pressScope: () => search.pressScope()
+                        onClicked: search.runSearch()
+                    }
+                }
+                Text {
+                    objectName: "librarySearchStatus"
+                    visible: !!text
+                    width: parent.width
+                    text: search.pending ? "Searching local library…" :
+                          search.error ? search.error :
+                          !search.searched ? "" :
+                          search.totalMatches === 0 ? "No matches for \"" + search.searchedQuery + "\"." :
+                          search.totalMatches + (search.totalMatches === 1 ? " match" : " matches") +
+                              (search.truncated ? " · showing top " + search.results.length : "") +
+                              " · Tap a result to inspect or insert"
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    font.pixelSize: Math.round(search.em * 0.86)
+                    font.weight: (search.error || search.pending) ? Font.DemiBold : Font.Normal
+                    color: (search.error || search.pending) ? "black" : "#333333"
+                }
+            }
+
+            ListView {
+                id: resultsList
+                objectName: "librarySearchList"
+                anchors.top: searchBarCol.bottom
+                anchors.topMargin: search.gap
+                anchors.bottom: parent.bottom
+                width: parent.width
+                model: search.results
+                clip: true
+                boundsBehavior: Flickable.StopAtBounds
+                flickDeceleration: 6500
+                maximumFlickVelocity: search.em * 45
+                pixelAligned: true
+                spacing: Math.max(3, Math.round(search.gap * 0.6))
+                delegate: KeyButton {
+                    id: resultCard
+                    required property var modelData
+                    required property int index
+                    objectName: "libraryResult_" + index
+                    width: resultsList.width
+                    height: Math.round(search.em * 4.7)
+                    customLabel: true
+                    enabled: !search.pending
+                    pressScope: () => search.pressScope()
+                    onClicked: {
+                        search.selectedIndex = resultCard.index
+                        detailScroll.contentY = 0
+                    }
+                    Column {
+                        anchors.fill: parent
+                        anchors.margins: Math.round(search.em * 0.45)
+                        spacing: Math.round(search.em * 0.2)
+                        Item {
+                            width: parent.width
+                            height: Math.round(search.em * 1.3)
+                            Text {
+                                objectName: "libraryResultTitle_" + resultCard.index
+                                anchors.left: parent.left
+                                anchors.right: badge.left
+                                anchors.rightMargin: search.gap
+                                height: parent.height
+                                verticalAlignment: Text.AlignVCenter
+                                text: search.plain(resultCard.modelData.title, 180) || "Untitled"
+                                textFormat: Text.PlainText
+                                font.pixelSize: Math.round(search.em * 0.96)
+                                font.weight: Font.DemiBold
+                                elide: Text.ElideMiddle
+                                color: resultCard.pressed ? "white" : "black"
+                            }
+                            Text {
+                                id: badge
+                                objectName: "libraryResultPage_" + resultCard.index
+                                anchors.right: parent.right
+                                height: parent.height
+                                verticalAlignment: Text.AlignVCenter
+                                text: search.locationBadge(resultCard.modelData)
+                                textFormat: Text.PlainText
+                                font.pixelSize: Math.round(search.em * 0.84)
+                                font.weight: Font.DemiBold
+                                color: resultCard.pressed ? "white" : "#333333"
+                            }
+                        }
+                        Text {
+                            objectName: "libraryResultSnippet_" + resultCard.index
+                            width: parent.width
+                            text: search.plain(resultCard.modelData.snippet, 260) || "Matched document title — tap to inspect or insert"
+                            textFormat: Text.PlainText
+                            wrapMode: Text.Wrap
+                            maximumLineCount: 2
+                            elide: Text.ElideRight
+                            font.pixelSize: Math.round(search.em * 0.84)
+                            color: resultCard.pressed ? "white" : "#333333"
+                        }
+                    }
+                }
+                Text {
+                    objectName: "librarySearchEmpty"
+                    anchors.centerIn: parent
+                    width: parent.width
+                    visible: !resultsList.count && !search.pending && !search.error
+                    horizontalAlignment: Text.AlignHCenter
+                    wrapMode: Text.Wrap
+                    textFormat: Text.PlainText
+                    font.pixelSize: search.em
+                    color: "#444444"
+                    text: search.searched ? "No local matches found. Tap Edit to refine your query." :
+                          "Tap Edit to search your local notebooks."
+                }
+            }
+        }
+
+        // Result detail inspection & explicit insert into draft view.
+        Item {
+            objectName: "librarySearchDetail"
+            visible: search.selectedIndex >= 0 && !!search.selectedResult
+            anchors.top: searchHeader.bottom
+            anchors.topMargin: search.gap
+            anchors.bottom: parent.bottom
+            width: parent.width
+
+            Column {
+                id: detailHeading
+                width: parent.width
+                spacing: Math.round(search.em * 0.2)
+                Text {
+                    objectName: "libraryDetailTitle"
+                    width: parent.width
+                    text: search.selectedResult ? (search.plain(search.selectedResult.title, 240) || "Untitled") : ""
+                    textFormat: Text.PlainText
+                    wrapMode: Text.Wrap
+                    maximumLineCount: 2
+                    elide: Text.ElideRight
+                    font.pixelSize: Math.round(search.em * 1.08)
+                    font.weight: Font.DemiBold
+                }
+                Text {
+                    objectName: "libraryDetailLocation"
+                    width: parent.width
+                    text: search.selectedResult ? search.locationHeading(search.selectedResult) : ""
+                    textFormat: Text.PlainText
+                    font.pixelSize: Math.round(search.em * 0.86)
+                    color: "#444444"
+                }
+            }
+
+            Rectangle {
+                anchors.top: detailHeading.bottom
+                anchors.topMargin: search.gap
+                anchors.bottom: detailNote.top
+                anchors.bottomMargin: search.gap
+                width: parent.width
+                color: "white"
+                border.width: Math.max(1, Math.round(search.em * 0.08))
+                border.color: "black"
+                radius: Math.round(search.em * 0.28)
+                Flickable {
+                    id: detailScroll
+                    anchors.fill: parent
+                    anchors.margins: Math.round(search.em * 0.65)
+                    contentWidth: width
+                    contentHeight: detailExcerpt.height
+                    clip: true
+                    boundsBehavior: Flickable.StopAtBounds
+                    flickableDirection: Flickable.VerticalFlick
+                    Text {
+                        id: detailExcerpt
+                        objectName: "libraryDetailExcerpt"
+                        width: detailScroll.width
+                        text: search.selectedResult ?
+                              (search.plain(search.selectedResult.snippet, 2048) ||
+                               "Matched document title (no saved text excerpt on this page).") : ""
+                        textFormat: Text.PlainText
+                        wrapMode: Text.Wrap
+                        font.pixelSize: search.em
+                    }
+                }
+            }
+
+            Text {
+                id: detailNote
+                anchors.bottom: detailFooter.top
+                anchors.bottomMargin: search.gap
+                width: parent.width
+                text: "Inserting copies this excerpt into your draft for review. Nothing is sent until you tap Send."
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                font.pixelSize: Math.round(search.em * 0.82)
+                color: "#333333"
+            }
+
+            Row {
+                id: detailFooter
+                objectName: "libraryDetailFooter"
+                anchors.bottom: parent.bottom
+                width: parent.width
+                spacing: search.gap
+                KeyButton {
+                    objectName: "libraryDetailBack"
+                    width: Math.floor((parent.width - search.gap) * 0.36)
+                    height: search.buttonHeight
+                    text: "Results"
+                    pressScope: () => search.pressScope()
+                    onClicked: search.selectedIndex = -1
+                }
+                KeyButton {
+                    objectName: "libraryInsertExcerpt"
+                    width: parent.width - Math.floor((parent.width - search.gap) * 0.36) - search.gap
+                    height: search.buttonHeight
+                    selected: true
+                    text: "Insert excerpt into draft"
+                    enabled: !!search.selectedResult && !search.pending
+                    pressScope: () => search.pressScope()
+                    onClicked: search.insertSelected()
+                }
+            }
+        }
+    }
 }

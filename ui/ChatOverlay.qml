@@ -52,6 +52,8 @@ Item {
     property string customModel: ""
     property int chatTimeoutMs: 120000
     property bool studySupported: false
+    property bool exportPdfSupported: false
+    property bool librarySearchSupported: false
     property string sheet: ""
     onSheetChanged: {
         ++draftRevision
@@ -102,10 +104,12 @@ Item {
     readonly property bool busy: preparing || request !== null || cancelRequest !== null || updates.installing
                                  || history.pending || web.pending || access.saving
                                  || studyPanel.pending || (draftsPanel.pending && draftsPanel.action !== "list")
+                                 || exportPdfPanel.pending || librarySearchPanel.pending
     readonly property bool reviewingView: opened && preparing && !!pageContext.viewPreview
     readonly property bool composing: !reviewingView && !reviewSheet.active && !access.editing && !access.choosing && !updates.editing
                                       && !history.editing && !web.editing && !showModel && !sheet && !providerPanel.visible
                                       && !draftsPanel.visible && !studyPanel.visible
+                                      && !exportPdfPanel.visible && !librarySearchPanel.visible
     readonly property bool draftsAvailable: opened && draftsSupported && bridgeState === "ready" && !changed && !staleDocument && !!documentId()
     readonly property bool canSaveDraft: draftsAvailable && actionsAvailable && !tooLong && (hasText || hasInk) && !draftsPanel.pending
     // Reserve at most two drafts. If a failed turn is already parked, the
@@ -353,6 +357,55 @@ Item {
         forceActiveFocus()
     }
 
+    function latestReplyPair() {
+        if (!Array.isArray(messages) || !messages.length)
+            return null
+        for (let i = messages.length - 1; i >= 0; --i) {
+            const m = messages[i]
+            if (m && m.role === "assistant" && !m.pending && typeof m.text === "string" && m.text.trim().length > 0) {
+                let question = ""
+                for (let j = i - 1; j >= 0; --j) {
+                    const prev = messages[j]
+                    if (prev && prev.role === "user") {
+                        question = typeof prev.text === "string" ? prev.text.trim() : ""
+                        break
+                    }
+                    if (prev && prev.role === "assistant")
+                        break
+                }
+                return {reply: m.text.trim(), question: question}
+            }
+        }
+        return null
+    }
+    readonly property bool hasCompletedReply: {
+        if (!Array.isArray(messages) || !messages.length)
+            return false
+        for (let i = messages.length - 1; i >= 0; --i) {
+            const m = messages[i]
+            if (m && m.role === "assistant" && !m.pending && typeof m.text === "string" && m.text.trim().length > 0)
+                return true
+        }
+        return false
+    }
+
+    function insertSearchExcerpt(excerpt) {
+        if (!excerpt || typeof excerpt !== "string")
+            return
+        const next = draft.trim().length ? draft + "\n\n" + excerpt : excerpt
+        if (overDraftLimit(next)) {
+            actionNote = "Not inserted. Shorten your draft to fit within 4,096 UTF-8 bytes."
+            return
+        }
+        errorText = ""
+        draft = next
+        mode = "type"
+        keyboard.hardwareKey({key: Qt.Key_End})
+        reviewDraft = true
+        actionNote = "Excerpt inserted into draft. Review and tap Send when ready."
+        forceActiveFocus()
+    }
+
     function clearConversation() {
         sheet = ""
         confirmClear = false
@@ -404,7 +457,7 @@ Item {
         if (!connectionsSupported || !composing || !actionsAvailable || penDown || pageContext.selecting || !verifyDocument())
             return
         if (history.unsaved || updates.ready || updates.preparing || updates.pending || layoutSaving || launcherSaving
-                || draftsPanel.pending || studyPanel.pending) {
+                || draftsPanel.pending || studyPanel.pending || exportPdfPanel.pending || librarySearchPanel.pending) {
             errorText = history.unsaved ? "Resolve the unsaved reply in Chats before switching." : "Finish saving or cancel the update first."
             return
         }
@@ -421,6 +474,8 @@ Item {
         history.reset()
         draftsPanel.reset()
         studyPanel.reset()
+        exportPdfPanel.reset()
+        librarySearchPanel.reset()
         web.identify(null)
         historySupported = historyThreads = false
         streamingAvailable = false
@@ -433,6 +488,8 @@ Item {
         customModel = ""
         chatTimeoutMs = 120000
         studySupported = false
+        exportPdfSupported = false
+        librarySearchSupported = false
         provider = nextProvider
         openRouterModel = ""
         session = nextSession
@@ -489,6 +546,8 @@ Item {
         providerPanel.dismiss()
         draftsPanel.reset()
         studyPanel.reset()
+        exportPdfPanel.reset()
+        librarySearchPanel.reset()
         showModel = false
         // Do this synchronously even when the tab is hidden. Neither a late
         // model answer nor a previous visit's local write may reach this view.
@@ -946,6 +1005,8 @@ Item {
             xhr.setRequestHeader("X-InkBot-Drafts", "1")
             xhr.setRequestHeader("X-InkBot-Custom", "1")
             xhr.setRequestHeader("X-InkBot-Study", "1")
+            xhr.setRequestHeader("X-InkBot-Export", "1")
+            xhr.setRequestHeader("X-InkBot-LibrarySearch", "1")
             if (preparing)
                 xhr.setRequestHeader("X-InkBot-Cancel", "1")
             else
@@ -990,8 +1051,12 @@ Item {
             customModel = ""
             chatTimeoutMs = 120000
             studySupported = false
+            exportPdfSupported = false
+            librarySearchSupported = false
             draftsPanel.reset()
             studyPanel.reset()
+            exportPdfPanel.reset()
+            librarySearchPanel.reset()
             contextSupported = false
             placement.disconnect()
             launcherPref.disconnect()
@@ -1037,6 +1102,8 @@ Item {
         chatTimeoutMs = Number.isInteger(info.chatTimeoutSeconds) && info.chatTimeoutSeconds >= 30
                         && info.chatTimeoutSeconds <= 600 ? Math.max(45000, (info.chatTimeoutSeconds + 15) * 1000) : 120000
         studySupported = !info.demo && info.study === true
+        exportPdfSupported = info.exportPdf === true
+        librarySearchSupported = info.librarySearch === true
         openRouterModel = runningModel(info)
         session = info.session
         bridgeState = "ready"
@@ -1099,6 +1166,8 @@ Item {
         history.reset()
         draftsPanel.reset()
         studyPanel.reset()
+        exportPdfPanel.reset()
+        librarySearchPanel.reset()
         web.identify(null)
         historySupported = historyThreads = false
         bridgeState = "changed"
@@ -1109,6 +1178,8 @@ Item {
         customModel = ""
         chatTimeoutMs = 120000
         studySupported = false
+        exportPdfSupported = false
+        librarySearchSupported = false
         contextSupported = false
         placement.disconnect()
         launcherPref.disconnect()
@@ -1180,6 +1251,8 @@ Item {
                 updates.reset()
                 draftsPanel.reset()
                 studyPanel.reset()
+                exportPdfPanel.reset()
+                librarySearchPanel.reset()
                 bridgeState = "offline"
                 connectionsSupported = false
                 draftsSupported = false
@@ -1188,6 +1261,8 @@ Item {
                 customModel = ""
                 chatTimeoutMs = 120000
                 studySupported = false
+                exportPdfSupported = false
+                librarySearchSupported = false
                 contextSupported = false
                 placement.disconnect()
                 launcherPref.disconnect()
@@ -1730,6 +1805,8 @@ Item {
             web.hide()
             draftsPanel.hide()
             studyPanel.hide()
+            exportPdfPanel.hide()
+            librarySearchPanel.hide()
             disarmView()
         }
     }
@@ -1806,6 +1883,14 @@ Item {
         if (studyPanel.visible) {
             if (event.key === Qt.Key_Escape && !event.isAutoRepeat)
                 studyPanel.back()
+            return
+        }
+        if (exportPdfPanel.visible) {
+            exportPdfPanel.hardwareKey(event)
+            return
+        }
+        if (librarySearchPanel.visible) {
+            librarySearchPanel.hardwareKey(event)
             return
         }
         if (updates.editing) {
@@ -2187,6 +2272,7 @@ Item {
             active: chat.opened && chat.connectionsSupported && chat.bridgeState === "ready" && !chat.staleDocument
                     && !inkSheet.visible && !reviewSheet.active && !chat.sheet && !chat.showModel
                     && !draftsPanel.visible && !studyPanel.visible
+                    && !exportPdfPanel.visible && !librarySearchPanel.visible
             provider: chat.provider
             session: chat.session
             currentModel: chat.openRouterModel
@@ -2292,6 +2378,40 @@ Item {
             onStaleSession: chat.bridgeChanged()
         }
         SheetLayout { target: studyPanel; bindEm: true }
+
+        PageContext.ExportPdfPanel {
+            id: exportPdfPanel
+            x: 20; y: 20; width: 400; height: 400
+            em: 20
+            wide: false
+            active: chat.opened && chat.exportPdfSupported && chat.bridgeState === "ready" && !chat.staleDocument && !chat.changed
+            canCancel: chat.exportPdfSupported && chat.bridgeState === "ready" && !chat.changed
+            session: chat.session
+            sourceDocId: pageContext.documentId
+            makeRequest: () => chat.createRequest()
+            checkOwner: () => chat.verifyDocument()
+            readScope: () => chat.tapScope()
+            onStaleSession: chat.bridgeChanged()
+            onExported: function(title, pages, folderLabel) {
+                chat.actionNote = "Saved PDF: " + title + " (" + pages + (pages === 1 ? " page" : " pages") + ")."
+            }
+        }
+        SheetLayout { target: exportPdfPanel; bindEm: true; bindWide: true }
+
+        DocumentAccess.LibrarySearchPanel {
+            id: librarySearchPanel
+            x: 20; y: 20; width: 400; height: 400
+            em: 20
+            wide: false
+            active: chat.opened && chat.librarySearchSupported && chat.bridgeState === "ready" && !chat.staleDocument && !chat.changed
+            session: chat.session
+            makeRequest: () => chat.createRequest()
+            checkOwner: () => chat.verifyDocument()
+            readScope: () => chat.tapScope()
+            onStaleSession: chat.bridgeChanged()
+            onInsertExcerpt: function(excerpt, result) { chat.insertSearchExcerpt(excerpt) }
+        }
+        SheetLayout { target: librarySearchPanel; bindEm: true; bindWide: true }
 
         DocumentAccess {
             id: access
@@ -2920,6 +3040,34 @@ Item {
                         chat.leaveSheet()
                         chat.actionNote = ""
                         draftsPanel.open()
+                    }
+                }
+                SheetAction {
+                    objectName: "exportPdfTool"
+                    sourceSheet: "tools"
+                    offered: chat.exportPdfSupported
+                    text: "Save reply as PDF"
+                    detail: !chat.hasCompletedReply ? "Ask a question first to save a reply" :
+                            "Preview and save the latest reply as a new PDF"
+                    available: chat.actionsAvailable && !pageContext.selecting && chat.hasCompletedReply
+                    onActivated: {
+                        chat.leaveSheet()
+                        chat.actionNote = ""
+                        const pair = chat.latestReplyPair()
+                        if (pair) exportPdfPanel.open(pair.reply, pair.question)
+                    }
+                }
+                SheetAction {
+                    objectName: "librarySearchTool"
+                    sourceSheet: "tools"
+                    offered: chat.librarySearchSupported
+                    text: "Search library"
+                    detail: "Local search across your notebooks — nothing sent to AI"
+                    available: chat.actionsAvailable && !pageContext.selecting
+                    onActivated: {
+                        chat.leaveSheet()
+                        chat.actionNote = ""
+                        librarySearchPanel.open()
                     }
                 }
                 SheetAction {
