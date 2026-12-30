@@ -10,13 +10,13 @@ Ask about a notebook, PDF or EPUB. Type a question or use the whole screen to sk
 
 **History is on by default** on supported tablets, even in demo. InkBot stores chat text, ink, activity times and page references locally, **without encryption**. Turning off saving in **Chats → Settings** deletes **all chats for this document and profile**. Ordinary live questions include available document details (title or path, page and position) and up to five recent exchanges, even with saving off. [How history works][history]
 
-**Before sending in [0.16.0](docs/manual.md#release-notes), tap Sharing.** In eligible live chats, **Saved text, Search library and Saved images default on**. For ordinary questions, the model can request excerpts from other files and images of one saved page, including scans or handwriting, without preview. Turn off **Sharing → Document access → Saved text** to block all three.
+**Before sending in [0.17.0](docs/manual.md#release-notes), tap Sharing.** In eligible live chats, **Saved text, Search library and Saved images default on**. For ordinary questions, the model can request excerpts from other files and images of one saved page, including scans or handwriting, without preview. Turn off **Sharing → Document access → Saved text** to block all three.
 
 **[Web search](docs/manual.md#web-search) is a separate choice.** Under **Sharing → Web: Choose**, tap **Use Exa** or **Keep Web off**. A previous **Off** stays off. Even with a local model, searches can reveal details from chat or notes to Exa. With Web on, OpenRouter requires tool support, which can change routes, prices and availability. Check reply notices before relying on current information. To opt out later, choose **Sharing → Web: On → Turn off**.
 
 ## Quick install from macOS or Linux
 
-Already using a standalone release from 0.6.0 through 0.15.0? [Update from the panel][updates] if eligible.
+Already using a standalone release from 0.6.0 through 0.16.0? [Update from the panel][updates] if eligible.
 For a new install, an upgrade from 0.4.0 or 0.5.0, or an unregistered official build, use the steps below. No Vellum or build tools needed. Setup offers XOVI if missing.
 
 1. **Back up first.** Enabling Developer Mode on a Paper Pro, Move or Pure **factory-resets it and erases local data**.
@@ -43,7 +43,7 @@ For a new install, an upgrade from 0.4.0 or 0.5.0, or an unregistered official b
 
    ```sh
    curl -qfsSL --proto '=https' --proto-redir '=https' \
-     https://github.com/CarlSchader/inkbot/releases/download/v0.16.0/inkbot-setup \
+     https://github.com/CarlSchader/inkbot/releases/download/v0.17.0/inkbot-setup \
      -o inkbot-setup && bash inkbot-setup
    ```
 
@@ -62,7 +62,7 @@ For ordinary chat, tap **Send**. If asked about Web, choose first, then tap **Se
 - **Tools → [Study](docs/manual.md#study-mode-quiz-me-and-flashcards)** generates local **Quiz me** Q/A items or **Flashcards** over saved text from the open page, selection or chapter when document tools and **Saved text** are on.
 - **Tools → [Review saved content](docs/manual.md#review-saved-content)** (when available): **Preview** reads locally. **Send once** sends your draft with the reviewed text or crop, without earlier messages, automatic location details, Web or document tools. History settings still apply. Sending can cost extra.
 - **Tools → [Circle](docs/manual.md#circle-and-ask)** limits ordinary saved reads to a box. To allow one crop without preview, choose **Sharing → Selection access → Crop image**. Use **Tools → Quick actions** for editable prompts. [Attach view](docs/manual.md#optional-paper-pro-page-images) needs separate setup on supported tablets.
-- **Menu → Bottom** moves chat below the page. **Menu → Side** puts it back on the right. Drag the divider to resize or double-tap to reset. InkBot remembers each size.
+- **Menu → Bottom** moves chat below the page. **Menu → Side** puts it back on the right. Drag the divider to resize or double-tap to reset. InkBot remembers each size. Optional **Menu → Hide launcher with toolbar** hides the top-right **InkBot** icon when the native toolbar collapses (off by default, fails open).
 - **Menu → New chat** starts a separate conversation. Tap **Chats** to browse this profile’s chats by document or page. Other documents’ chats are read-only until you reopen the original. Switching documents discards drafts. [What gets shared?][privacy]
 
 With the installer matching your InkBot version:
