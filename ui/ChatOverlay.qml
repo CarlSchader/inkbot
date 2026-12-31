@@ -11,11 +11,14 @@ Item {
     readonly property bool layoutSaving: placement.queued || !!placement.request
     readonly property string layoutError: placement.error
     property bool hideLauncherWithToolbar: false
+    property string launcherPlacement: "corner" // "corner" | "rail"
     readonly property bool launcherAvailable: !!launcherPref.owner && launcherPref.owner === session && bridgeState === "ready"
     readonly property bool launcherSaving: launcherPref.queued || !!launcherPref.request
     readonly property string launcherError: launcherPref.error
     readonly property bool nativeToolbarDetected: toolbarSync.detected
     readonly property bool nativeToolbarExpanded: toolbarSync.launcherAllowed
+    readonly property bool nativeToolbarRailAvailable: toolbarSync.railEligible
+    readonly property bool nativeToolbarRailActive: launcherPlacement === "rail" && toolbarSync.railSlotValid
     property string mode: "type"
     property alias draft: keyboard.text
     property var messages: []
@@ -712,7 +715,19 @@ Item {
         onIdleChanged: if (idle && queued) launcherSettle.restart()
 
         function valid(value) {
-            return !!value && Object.keys(value).length === 1 && typeof value.hideWithToolbar === "boolean"
+            if (!value || typeof value !== "object" || Array.isArray(value))
+                return false
+            const keys = Object.keys(value)
+            return keys.length === 2
+                && typeof value.hideWithToolbar === "boolean"
+                && (value.placement === "corner" || value.placement === "rail")
+                && (value.placement !== "rail" || value.hideWithToolbar === true)
+        }
+
+        function apply(value) {
+            chat.hideLauncherWithToolbar = value.hideWithToolbar
+            chat.launcherPlacement = value.placement
+            toolbarSync.scheduleRailRecompute()
         }
 
         function identify(info, token) {
@@ -727,12 +742,12 @@ Item {
             synced = true
             if (dirty || token !== revision || chat.request || chat.penDown || chatPanel.resizing)
                 return
-            chat.hideLauncherWithToolbar = info.launcher.hideWithToolbar
+            apply(info.launcher)
         }
 
         // On a tablet document view with a verified native toolbar, perform at
         // most one lightweight local preference check before the panel opens so
-        // an opted-in user gets toolbar-synced hiding immediately.
+        // an opted-in user gets toolbar-synced hiding or rail placement immediately.
         function maybeProbe() {
             if (!alive || !toolbarSync.detected || probed || synced || dirty
                     || probeRequest || request || chat.opened || chat.changed || chat.checking)
@@ -755,11 +770,11 @@ Item {
                         || !valid(info.launcher))
                     return
                 synced = true
-                chat.hideLauncherWithToolbar = info.launcher.hideWithToolbar
+                apply(info.launcher)
             }
             try {
                 xhr.open("GET", "http://127.0.0.1:47831/health")
-                xhr.setRequestHeader("X-InkBot-Launcher", "1")
+                xhr.setRequestHeader("X-InkBot-Launcher", "2")
                 xhr.send()
             } catch (e) {
                 cancelProbe()
@@ -784,7 +799,8 @@ Item {
                 return
             queued = false
             const current = revision
-            const value = {session: owner, hideWithToolbar: chat.hideLauncherWithToolbar}
+            const placement = chat.launcherPlacement === "rail" && chat.hideLauncherWithToolbar ? "rail" : "corner"
+            const value = {session: owner, hideWithToolbar: chat.hideLauncherWithToolbar, placement: placement}
             const xhr = chat.createRequest()
             request = xhr
             launcherDeadline.restart()
@@ -801,7 +817,9 @@ Item {
                 if (xhr.status === 200) {
                     try { saved = JSON.parse(xhr.responseText) } catch (e) { /* unconfirmed */ }
                 }
-                finish(current === revision && valid(saved) && saved.hideWithToolbar === value.hideWithToolbar)
+                finish(current === revision && valid(saved)
+                       && saved.hideWithToolbar === value.hideWithToolbar
+                       && saved.placement === value.placement)
             }
             try {
                 xhr.open("POST", "http://127.0.0.1:47831/v1/launcher")
@@ -853,10 +871,11 @@ Item {
         Timer { id: launcherSettle; interval: 100; onTriggered: launcherPref.flush() }
     }
 
-    // Strict fail-open native toolbar discovery (Paper Pro OS 3.27.1.0+).
-    // Walk only chat.parent (Loader) -> chat.parent.parent (DocumentView) ->
-    // docRoot.uiContainer.children and match a unique Toolbar by structural
-    // duck-typing. Never bind to Toolbar.visible (always true on OS 3.27.1.0).
+    // Strict fail-open native toolbar discovery and read-only in-rail slot
+    // measurement (Paper Pro OS 3.27.1.0+). Walk only chat.parent (Loader) ->
+    // chat.parent.parent (DocumentView) -> docRoot.uiContainer.children and
+    // match a unique Toolbar + toolbarLayout + empty flex spacer by structural
+    // duck-typing. Never mutate xochitl's QML tree or poll with timers.
     Item {
         id: toolbarSync
         visible: false
@@ -864,9 +883,24 @@ Item {
         property QtObject docRootWatched: null
         property QtObject container: null
         property QtObject toolbar: null
+        property Item railContainer: null
+        property Item toolbarLayout: null
+        property Item spacerItem: null
         property bool nativeExpanded: true
+        property bool railVerticalMode: false
+        property bool railSlotValid: false
+        property real railSlotX: 0
+        property real railSlotY: 0
+        property real railSlotSize: 0
+        property bool railRecomputeQueued: false
         readonly property bool detected: toolbar !== null
         readonly property bool launcherAllowed: !toolbar || nativeExpanded
+        readonly property bool railEligible: railSlotValid || railVerticalMode
+        readonly property bool railVerticalHidden: !railSlotValid && railVerticalMode
+
+        function hasSignal(obj, name) {
+            try { return !!obj && typeof obj[name] === "function" } catch (e) { return false }
+        }
 
         function isNativeToolbar(candidate) {
             if (!candidate || !(candidate instanceof QtObject))
@@ -897,6 +931,253 @@ Item {
                 }
             }
             return match
+        }
+
+        function findToolbarLayout(root) {
+            if (!root || !(root instanceof Item))
+                return null
+            const queue = [{node: root, depth: 0}]
+            let byName = null, byNameCount = 0
+            let byDuck = null, byDuckCount = 0
+            while (queue.length > 0) {
+                const cur = queue.shift()
+                if (cur.depth > 0) {
+                    const n = cur.node
+                    if (n instanceof Item) {
+                        let isName = false
+                        try { isName = n.objectName === "toolbarLayout" } catch (e) {}
+                        if (isName) { byName = n; byNameCount++ }
+                        let isDuck = false
+                        try {
+                            isDuck = typeof n.flow === "number"
+                                && typeof n.rowSpacing === "number"
+                                && n.children && n.children.length >= 4
+                        } catch (e) {}
+                        if (isDuck) { byDuck = n; byDuckCount++ }
+                    }
+                }
+                if (cur.depth < 3) {
+                    let kids = null
+                    try { kids = cur.node.children } catch (e) {}
+                    if (kids && typeof kids.length === "number") {
+                        for (let i = 0; i < kids.length; ++i) {
+                            if (kids[i]) queue.push({node: kids[i], depth: cur.depth + 1})
+                        }
+                    }
+                }
+            }
+            if (byNameCount === 1) return byName
+            if (byNameCount === 0 && byDuckCount === 1) return byDuck
+            return null
+        }
+
+        function itemHasHandlers(item) {
+            try {
+                const d = item.data
+                if (!d || typeof d.length !== "number")
+                    return false
+                for (let i = 0; i < d.length; ++i) {
+                    const s = String(d[i])
+                    if (s.indexOf("Handler") !== -1 || s.indexOf("MouseArea") !== -1
+                            || s.indexOf("TouchArea") !== -1 || s.indexOf("Blocker") !== -1)
+                        return true
+                }
+            } catch (e) {
+                return true
+            }
+            return false
+        }
+
+        // Keep attached to the unique structural empty spacer inside toolbarLayout
+        // across horizontal <-> vertical edge transitions so QQuickGridLayout::updatePolish()
+        // wakes recomputeRail() reactively without polling timers.
+        function findStructuralSpacer(tl) {
+            if (!tl)
+                return null
+            let kids
+            try { kids = tl.children } catch (e) { return null }
+            if (!kids || typeof kids.length !== "number")
+                return null
+            let match = null, count = 0
+            for (let i = 0; i < kids.length; ++i) {
+                const c = kids[i]
+                if (!c || !(c instanceof Item))
+                    continue
+                try {
+                    if (c.model !== undefined)
+                        continue // Skip QQuickRepeater delegates metadata.
+                    const chCount = c.children ? c.children.length : 0
+                    const iw = c.implicitWidth || 0
+                    const ih = c.implicitHeight || 0
+                    if (chCount === 0 && iw === 0 && ih === 0 && !itemHasHandlers(c)) {
+                        match = c
+                        count++
+                    }
+                } catch (e) {}
+            }
+            return count === 1 ? match : null
+        }
+
+        function rectsOverlap(ax, ay, aw, ah, bx, by, bw, bh) {
+            return ax < bx + bw - 0.5 && ax + aw > bx + 0.5 && ay < by + bh - 0.5 && ay + ah > by + 0.5
+        }
+
+        function clearRail(keepVerticalMode) {
+            railSlotValid = false
+            if (!keepVerticalMode)
+                railVerticalMode = false
+        }
+
+        function scheduleRailRecompute() {
+            if (!alive || railRecomputeQueued)
+                return
+            railRecomputeQueued = true
+            Qt.callLater(function() {
+                railRecomputeQueued = false
+                if (alive)
+                    recomputeRail()
+            })
+        }
+
+        function recomputeRail() {
+            if (!alive)
+                return
+            const tb = toolbar
+            if (!tb || !(tb instanceof Item)) {
+                toolbarLayout = null
+                railContainer = null
+                spacerItem = null
+                clearRail(false)
+                return
+            }
+            const tl = findToolbarLayout(tb)
+            if (toolbarLayout !== tl)
+                toolbarLayout = tl
+            const rc = (tl && tl.parent && tl.parent instanceof Item && tl.parent !== tb) ? tl.parent : null
+            if (railContainer !== rc)
+                railContainer = rc
+            if (!tl) {
+                spacerItem = null
+                clearRail(false)
+                return
+            }
+            const spNode = findStructuralSpacer(tl)
+            if (spacerItem !== spNode)
+                spacerItem = spNode
+
+            let tlRect
+            try { tlRect = tl.mapToItem(chat, 0, 0, tl.width, tl.height) } catch (e) { clearRail(false); return }
+            const isFlowVertical = (typeof tl.flow !== "number") || tl.flow === 1
+            const isGeomVertical = tlRect.width >= 64 && tlRect.width <= 160 && tlRect.height >= tlRect.width * 4
+            if (!isFlowVertical || !isGeomVertical) {
+                clearRail(false) // Horizontal bar or unknown geometry: strict fail-open.
+                return
+            }
+
+            let tbVis = false, tbExp = false, tbShown = true, tbDrag = false, rcVis = true, tlVis = true
+            try {
+                tbVis = !!tb.visible
+                tbExp = !!tb.expanded
+                tbShown = (typeof tb.shown === "boolean") ? tb.shown : true
+                tbDrag = (typeof tb.dragging === "boolean") ? tb.dragging : false
+                rcVis = rc ? !!rc.visible : true
+                tlVis = !!tl.visible
+            } catch (e) {
+                clearRail(false)
+                return
+            }
+            if (!tbVis || !tbExp || !tbShown || tbDrag || !rcVis || !tlVis) {
+                // Collapsed, dragging, Page Overview, or Typing OSK: hide rail cleanly
+                // without flashing the corner launcher if vertical rail was verified.
+                clearRail(railVerticalMode)
+                return
+            }
+            if (!spNode || !spNode.visible) {
+                clearRail(false)
+                return
+            }
+
+            let spRect
+            try { spRect = spNode.mapToItem(chat, 0, 0, spNode.width, spNode.height) } catch (e) { clearRail(false); return }
+            const slot = Math.round(tlRect.width)
+            if (!(spRect.width > 1 && spRect.height > 1 && Math.abs(spRect.width - tlRect.width) <= 4)) {
+                clearRail(false)
+                return
+            }
+
+            let kids
+            try { kids = tl.children } catch (e) { clearRail(false); return }
+            const tools = []
+            for (let i = 0; i < kids.length; ++i) {
+                const c = kids[i]
+                if (!c || c === spNode)
+                    continue
+                let vis = false
+                try { vis = !!c.visible } catch (e) { continue }
+                if (!vis)
+                    continue
+                let r
+                try { r = c.mapToItem(chat, 0, 0, c.width, c.height) } catch (e) { continue }
+                if (!(r.width > 1 && r.height > 1))
+                    continue
+                tools.push(r)
+            }
+
+            let upperBottom = -1, lowerTop = 1e9, upperCount = 0, lowerCount = 0
+            for (let i = 0; i < tools.length; ++i) {
+                const tr = tools[i]
+                const tTop = tr.y, tBot = tr.y + tr.height
+                if (tBot <= spRect.y + 1.5) {
+                    upperCount++
+                    if (tBot > upperBottom) upperBottom = tBot
+                } else if (tTop >= spRect.y + spRect.height - 1.5) {
+                    lowerCount++
+                    if (tTop < lowerTop) lowerTop = tTop
+                } else {
+                    clearRail(false) // An interactive tool intersects the spacer: strict fail-open.
+                    return
+                }
+            }
+            if (upperCount < 1 || lowerCount < 2 || (lowerTop - upperBottom) < slot + 16) {
+                clearRail(false)
+                return
+            }
+
+            const candX = Math.round(spRect.x)
+            const candY = Math.round(lowerTop - slot)
+            if (candX < 0 || candY < 0 || candX + slot > chat.width + 1 || candY + slot > chat.height + 1) {
+                clearRail(false)
+                return
+            }
+            for (let i = 0; i < tools.length; ++i) {
+                const tr = tools[i]
+                if (rectsOverlap(candX, candY, slot, slot, tr.x, tr.y, tr.width, tr.height)) {
+                    clearRail(false)
+                    return
+                }
+            }
+            try {
+                const tbKids = tb.children
+                for (let i = 0; i < tbKids.length; ++i) {
+                    const k = tbKids[i]
+                    if (!k || k === rc || k === tl || !k.visible)
+                        continue
+                    const kr = k.mapToItem(chat, 0, 0, k.width, k.height)
+                    if (kr.width >= chat.width - 2 && kr.height >= chat.height - 2)
+                        continue // Ignore full-screen drop-zone overlays.
+                    if (kr.width > 1 && kr.height > 1
+                            && rectsOverlap(candX, candY, slot, slot, kr.x, kr.y, kr.width, kr.height)) {
+                        clearRail(false)
+                        return
+                    }
+                }
+            } catch (e) {}
+
+            railSlotX = candX
+            railSlotY = candY
+            railSlotSize = slot
+            railVerticalMode = true
+            railSlotValid = true
         }
 
         function syncExpanded() {
@@ -939,11 +1220,15 @@ Item {
             if (toolbar !== nextToolbar)
                 toolbar = nextToolbar
             syncExpanded()
+            recomputeRail()
             if (toolbar !== null && !chat.opened && !launcherPref.probed)
                 Qt.callLater(launcherPref.maybeProbe)
         }
 
-        onToolbarChanged: syncExpanded()
+        onToolbarChanged: {
+            syncExpanded()
+            recomputeRail()
+        }
         Component.onCompleted: {
             resolve()
             Qt.callLater(resolve)
@@ -952,6 +1237,8 @@ Item {
         Connections {
             target: chat
             function onParentChanged() { toolbarSync.resolve() }
+            function onWidthChanged() { toolbarSync.scheduleRailRecompute() }
+            function onHeightChanged() { toolbarSync.scheduleRailRecompute() }
         }
         Connections {
             target: chat.parent
@@ -967,7 +1254,66 @@ Item {
         }
         Connections {
             target: toolbarSync.toolbar
-            function onExpandedChanged() { toolbarSync.syncExpanded() }
+            function onExpandedChanged() {
+                toolbarSync.syncExpanded()
+                toolbarSync.recomputeRail()
+                toolbarSync.scheduleRailRecompute()
+            }
+        }
+        Connections {
+            target: toolbarSync.toolbar instanceof Item ? toolbarSync.toolbar : null
+            function onVisibleChanged() {
+                toolbarSync.recomputeRail()
+                toolbarSync.scheduleRailRecompute()
+            }
+            function onStateChanged() { toolbarSync.scheduleRailRecompute() }
+            function onWidthChanged() { toolbarSync.scheduleRailRecompute() }
+            function onHeightChanged() { toolbarSync.scheduleRailRecompute() }
+            function onChildrenChanged() { toolbarSync.scheduleRailRecompute() }
+        }
+        Connections {
+            target: toolbarSync.hasSignal(toolbarSync.toolbar, "shownChanged") ? toolbarSync.toolbar : null
+            function onShownChanged() {
+                toolbarSync.recomputeRail()
+                toolbarSync.scheduleRailRecompute()
+            }
+        }
+        Connections {
+            target: toolbarSync.hasSignal(toolbarSync.toolbar, "draggingChanged") ? toolbarSync.toolbar : null
+            function onDraggingChanged() {
+                toolbarSync.recomputeRail()
+                toolbarSync.scheduleRailRecompute()
+            }
+        }
+        Connections {
+            target: toolbarSync.railContainer
+            function onXChanged() { toolbarSync.scheduleRailRecompute() }
+            function onYChanged() { toolbarSync.scheduleRailRecompute() }
+            function onWidthChanged() { toolbarSync.scheduleRailRecompute() }
+            function onHeightChanged() { toolbarSync.scheduleRailRecompute() }
+            function onVisibleChanged() { toolbarSync.scheduleRailRecompute() }
+            function onChildrenChanged() { toolbarSync.scheduleRailRecompute() }
+        }
+        Connections {
+            target: toolbarSync.toolbarLayout
+            function onXChanged() { toolbarSync.scheduleRailRecompute() }
+            function onYChanged() { toolbarSync.scheduleRailRecompute() }
+            function onWidthChanged() { toolbarSync.scheduleRailRecompute() }
+            function onHeightChanged() { toolbarSync.scheduleRailRecompute() }
+            function onVisibleChanged() { toolbarSync.scheduleRailRecompute() }
+            function onChildrenChanged() { toolbarSync.scheduleRailRecompute() }
+        }
+        Connections {
+            target: toolbarSync.hasSignal(toolbarSync.toolbarLayout, "flowChanged") ? toolbarSync.toolbarLayout : null
+            function onFlowChanged() { toolbarSync.scheduleRailRecompute() }
+        }
+        Connections {
+            target: toolbarSync.spacerItem
+            function onXChanged() { toolbarSync.scheduleRailRecompute() }
+            function onYChanged() { toolbarSync.scheduleRailRecompute() }
+            function onWidthChanged() { toolbarSync.scheduleRailRecompute() }
+            function onHeightChanged() { toolbarSync.scheduleRailRecompute() }
+            function onVisibleChanged() { toolbarSync.scheduleRailRecompute() }
         }
     }
 
@@ -1005,7 +1351,7 @@ Item {
             xhr.setRequestHeader("X-InkBot-Context", "1")
             xhr.setRequestHeader("X-InkBot-Access", "1")
             xhr.setRequestHeader("X-InkBot-Layout", "1")
-            xhr.setRequestHeader("X-InkBot-Launcher", "1")
+            xhr.setRequestHeader("X-InkBot-Launcher", "2")
             xhr.setRequestHeader("X-InkBot-Connections", "1")
             xhr.setRequestHeader("X-InkBot-Web", "2")
             xhr.setRequestHeader("X-InkBot-Drafts", "1")
@@ -2023,10 +2369,116 @@ Item {
         inkChat: true
         inkChatBusy: chat.busy
         inkChatView: pageContext.sceneView
-        visible: !chat.opened && (!chat.hideLauncherWithToolbar || toolbarSync.launcherAllowed)
+        visible: !chat.opened
+                 && !(chat.launcherPlacement === "rail" && (toolbarSync.railSlotValid || toolbarSync.railVerticalHidden))
+                 && (!chat.hideLauncherWithToolbar || toolbarSync.launcherAllowed)
         text: "InkBot"
         selected: true
         onClicked: chat.opened = true
+    }
+
+    // Opt-in in-rail square launcher aligned directly above xochitl's bottom
+    // tools inside the verified vertical spacer without mutating Toolbar.
+    Rectangle {
+        id: chatRailTab
+        objectName: "chatRailTab"
+        property bool validPress: false
+        readonly property bool pressed: railTap.pressed && validPress
+        visible: !chat.opened && chat.launcherPlacement === "rail"
+                 && toolbarSync.railSlotValid && toolbarSync.railSlotSize >= 48
+        onVisibleChanged: if (!visible) validPress = false
+        onEnabledChanged: if (!enabled) validPress = false
+        x: toolbarSync.railSlotX
+        y: toolbarSync.railSlotY
+        width: toolbarSync.railSlotSize
+        height: toolbarSync.railSlotSize
+        color: pressed ? "black" : "transparent"
+        border.width: 0
+        radius: 0
+
+        Component.onCompleted: {
+            if (typeof Accessible !== "undefined") {
+                chatRailTab.Accessible.role = Accessible.Button
+                chatRailTab.Accessible.name = "InkBot"
+                chatRailTab.Accessible.description = Qt.binding(() => chat.busy ? "InkBot is working" : "Open InkBot")
+                chatRailTab.Accessible.pressAction.connect(() => {
+                    if (chatRailTab.visible && chatRailTab.enabled)
+                        chat.opened = true
+                })
+            }
+        }
+
+        Loader {
+            active: chatRailTab.visible
+            visible: active
+            anchors.centerIn: parent
+            width: active ? Math.round(parent.width * 0.5) : 0
+            height: width
+            sourceComponent: Canvas {
+                objectName: "inkChatRailMark"
+                readonly property bool pressed: chatRailTab.pressed
+                readonly property bool busy: chat.busy
+                onAvailableChanged: if (available && visible) requestPaint()
+                onVisibleChanged: if (visible && available) requestPaint()
+                onWidthChanged: if (visible && available) requestPaint()
+                onPressedChanged: if (visible && available) requestPaint()
+                onBusyChanged: if (visible && available) requestPaint()
+                onPaint: {
+                    const ctx = getContext("2d")
+                    ctx.reset()
+                    ctx.clearRect(0, 0, width, height)
+                    ctx.setTransform(width / 64, 0, 0, height / 64, 0, 0)
+                    ctx.strokeStyle = pressed ? "white" : "black"
+                    ctx.fillStyle = pressed ? "white" : "black"
+                    ctx.lineJoin = "round"
+                    ctx.lineCap = "round"
+                    ctx.lineWidth = 4.2
+                    ctx.beginPath()
+                    ctx.moveTo(21, 9)
+                    ctx.lineTo(43, 9)
+                    ctx.quadraticCurveTo(59, 9, 59, 25)
+                    ctx.lineTo(59, 32)
+                    ctx.quadraticCurveTo(59, 48, 43, 48)
+                    ctx.lineTo(28, 48)
+                    ctx.lineTo(12, 58)
+                    ctx.lineTo(15, 47)
+                    ctx.quadraticCurveTo(5, 44, 5, 32)
+                    ctx.lineTo(5, 25)
+                    ctx.quadraticCurveTo(5, 9, 21, 9)
+                    ctx.closePath()
+                    ctx.stroke()
+                    if (busy) {
+                        for (let bx = 20; bx <= 44; bx += 12) {
+                            ctx.beginPath()
+                            ctx.arc(bx, 28.5, 3.6, 0, 2 * Math.PI)
+                            ctx.fill()
+                        }
+                    } else {
+                        ctx.lineWidth = 4.5
+                        ctx.beginPath()
+                        ctx.moveTo(15, 32)
+                        ctx.bezierCurveTo(21, 29, 24, 19, 27.5, 21)
+                        ctx.bezierCurveTo(31, 23, 22.5, 38, 29.5, 33.5)
+                        ctx.bezierCurveTo(36.5, 29, 38.5, 20.5, 40.5, 25)
+                        ctx.bezierCurveTo(42.5, 29.5, 37.5, 36, 49, 28.5)
+                        ctx.stroke()
+                    }
+                }
+            }
+        }
+
+        TapHandler {
+            id: railTap
+            gesturePolicy: TapHandler.ReleaseWithinBounds
+            grabPermissions: PointerHandler.TakeOverForbidden
+            onPressedChanged: if (pressed) chatRailTab.validPress = chatRailTab.visible && chatRailTab.enabled
+            onCanceled: chatRailTab.validPress = false
+            onTapped: {
+                const ok = chatRailTab.validPress && chatRailTab.visible && chatRailTab.enabled
+                chatRailTab.validPress = false
+                if (ok) chat.opened = true
+            }
+        }
     }
 
     Rectangle {
@@ -2945,18 +3397,33 @@ Item {
                 SheetAction {
                     objectName: "launcherToggle"
                     sourceSheet: "menu"
-                    offered: chat.launcherAvailable || toolbarSync.detected || chat.hideLauncherWithToolbar
+                    offered: chat.launcherAvailable || toolbarSync.detected
+                             || chat.hideLauncherWithToolbar || chat.launcherPlacement === "rail"
                     available: !chat.preparing && !chat.checking && !chat.changed && !chatPanel.resizing
                                && !pageContext.selecting && !chat.history.pending && !updates.installing
-                    selected: chat.hideLauncherWithToolbar
-                    text: chat.hideLauncherWithToolbar ? "Hide launcher with toolbar: On" : "Hide launcher with toolbar: Off"
+                    selected: chat.hideLauncherWithToolbar || chat.launcherPlacement === "rail"
+                    text: chat.launcherPlacement === "rail" ? "Launcher: In toolbar rail" :
+                          chat.hideLauncherWithToolbar ? "Launcher: Top right (hide with toolbar)" :
+                          "Launcher: Top right (always)"
                     detail: chat.launcherError ? chat.launcherError :
                             !toolbarSync.detected ? "Native toolbar not detected · InkBot icon stays visible" :
-                            chat.hideLauncherWithToolbar ? "InkBot icon hides when the native toolbar collapses" :
-                            "Keep the InkBot icon visible when the toolbar hides"
+                            chat.launcherPlacement === "rail" ?
+                                (toolbarSync.railEligible ? "Square button above the bottom tools · Hides with toolbar" :
+                                 "Vertical toolbar slot unavailable here · Using top-right icon") :
+                            chat.hideLauncherWithToolbar ? "Top-right icon hides when the toolbar collapses · Tap for rail" :
+                            "Tap to hide with the toolbar or dock in its vertical rail"
                     onActivated: {
                         chat.actionNote = ""
-                        chat.hideLauncherWithToolbar = !chat.hideLauncherWithToolbar
+                        if (chat.launcherPlacement === "rail") {
+                            chat.launcherPlacement = "corner"
+                            chat.hideLauncherWithToolbar = false
+                        } else if (chat.hideLauncherWithToolbar) {
+                            chat.launcherPlacement = "rail"
+                            chat.hideLauncherWithToolbar = true
+                        } else {
+                            chat.launcherPlacement = "corner"
+                            chat.hideLauncherWithToolbar = true
+                        }
                         toolbarSync.resolve()
                         launcherPref.remember()
                     }

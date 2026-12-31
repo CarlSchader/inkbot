@@ -509,18 +509,21 @@ for dock in side bottom; do
     done
 done
 printf '{"dock":"side","side":0,"bottom":9999}\n' > "$position"; purge; absent "$position"
-# Only exact launcher visibility records with a single LF.
+# Only exact launcher visibility/placement records with a single LF.
 for other in "$launcher_pref" "$launcher_pref\n\n" "$launcher_pref\r\n" "$launcher_pref\nX" \
              '{"hideWithToolbar":true}\0\n' \
              '{"hideWithToolbar":null}\n' \
              '{"hideWithToolbar":"true"}\n' \
              '{"hideWithToolbar":1}\n' \
              '{"hideWithToolbar": true}\n' \
+             '{"hideWithToolbar":false,"placement":"rail"}\n' \
+             '{"hideWithToolbar":true,"placement":"corner"}\n' \
+             '{"hideWithToolbar":true,"placement":"left"}\n' \
              '{"hideWithToolbar":true,"extra":1}\n'; do
     printf '%b' "$other" > "$launcher_file"; purge; printf '%b' "$other" | cmp -s - "$launcher_file"
 done
-for value in true false; do
-    printf '{"hideWithToolbar":%s}\n' "$value" > "$launcher_file"
+for value in '{"hideWithToolbar":true}' '{"hideWithToolbar":false}' '{"hideWithToolbar":true,"placement":"rail"}'; do
+    printf '%s\n' "$value" > "$launcher_file"
     purge; absent "$launcher_file"
 done
 [ -f "$access/keep" ] && [ -f "$web/keep" ] && [ -f "$layout/keep" ] && [ -f "$launcher/keep" ]
