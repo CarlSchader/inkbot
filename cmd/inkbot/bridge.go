@@ -40,6 +40,7 @@ type bridge struct {
 	history     *historyStore
 	drafts      *draftStore
 	study       *studyStore
+	semantic    *semanticStore
 	layout      layoutSettings
 	launcher    launcherSettings
 	access      documentSettings
@@ -313,6 +314,14 @@ func (b *bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			if v := r.Header.Values("X-InkBot-LibrarySearch"); len(v) == 1 && v[0] == "1" {
 				health["librarySearch"] = true
 			}
+			if !b.demo && b.semantic != nil {
+				if v := r.Header.Values("X-InkBot-Semantic"); len(v) == 1 && v[0] == "1" {
+					summary := b.semantic.healthSummary()
+					health["semantic"] = true
+					health["semanticEnabled"] = summary.enabled
+					health["semanticIndexedDocs"] = summary.indexedDocs
+				}
+			}
 		}
 		writeJSON(w, http.StatusOK, health)
 	case "/v1/view/reserve", "/v1/view/claim", "/v1/view/discard":
@@ -329,6 +338,8 @@ func (b *bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		b.serveExportPDF(w, r)
 	case "/v1/library-search":
 		b.serveLibrarySearch(w, r)
+	case "/v1/semantic":
+		b.serveSemantic(w, r)
 	case "/v1/web":
 		b.serveWeb(w, r)
 	case "/v1/history":
@@ -466,6 +477,9 @@ func (b *bridge) chat(w http.ResponseWriter, r *http.Request) {
 				fail(w, http.StatusBadRequest, err.Error())
 				return
 			}
+			if docs != nil && docs.library && !b.demo && b.semantic != nil {
+				docs.semantic = b.semantic
+			}
 		}
 		// Never fall back to a library-wide search when the open item is
 		// unavailable. Older callers can still explicitly request library only.
@@ -596,4 +610,55 @@ func fail(w http.ResponseWriter, status int, text string) {
 func writeJSON(w http.ResponseWriter, status int, body any) {
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(body)
+}
+
+func runHealthCheck() bool {
+	return checkBridgeHealth("http://"+listenAddr+"/health", nil)
+}
+
+// Strict loopback-only health check for tablet autostart settle verification.
+// Zero env proxy, no redirects, 2s hard timeout, never prints response bytes.
+func checkBridgeHealth(endpoint string, transport http.RoundTripper) bool {
+	ctx, cancel := context.WithTimeout(context.Background(), 2*time.Second)
+	defer cancel()
+	req, err := http.NewRequestWithContext(ctx, http.MethodGet, endpoint, nil)
+	if err != nil {
+		return false
+	}
+	req.Host = listenAddr
+	req.Header.Set("Accept", "application/json")
+	if transport == nil {
+		transport = &http.Transport{
+			Proxy:                 nil,
+			DisableKeepAlives:     true,
+			ResponseHeaderTimeout: 2 * time.Second,
+		}
+	}
+	client := &http.Client{
+		Transport: transport,
+		Timeout:   2 * time.Second,
+		CheckRedirect: func(*http.Request, []*http.Request) error {
+			return http.ErrUseLastResponse
+		},
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return false
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != http.StatusOK {
+		return false
+	}
+	body, err := io.ReadAll(io.LimitReader(resp.Body, 4096+1))
+	if err != nil || len(body) == 0 || len(body) > 4096 || !utf8.Valid(body) {
+		return false
+	}
+	var payload struct {
+		OK bool `json:"ok"`
+	}
+	dec := json.NewDecoder(bytes.NewReader(body))
+	if err := dec.Decode(&payload); err != nil || len(bytes.TrimSpace(body[dec.InputOffset():])) != 0 {
+		return false
+	}
+	return payload.OK
 }

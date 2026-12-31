@@ -54,6 +54,9 @@ Item {
     property bool studySupported: false
     property bool exportPdfSupported: false
     property bool librarySearchSupported: false
+    property bool semanticSupported: false
+    property bool semanticEnabled: false
+    property int semanticIndexedDocs: 0
     property string sheet: ""
     onSheetChanged: {
         ++draftRevision
@@ -490,6 +493,9 @@ Item {
         studySupported = false
         exportPdfSupported = false
         librarySearchSupported = false
+        semanticSupported = false
+        semanticEnabled = false
+        semanticIndexedDocs = 0
         provider = nextProvider
         openRouterModel = ""
         session = nextSession
@@ -1007,6 +1013,7 @@ Item {
             xhr.setRequestHeader("X-InkBot-Study", "1")
             xhr.setRequestHeader("X-InkBot-Export", "1")
             xhr.setRequestHeader("X-InkBot-LibrarySearch", "1")
+            xhr.setRequestHeader("X-InkBot-Semantic", "1")
             if (preparing)
                 xhr.setRequestHeader("X-InkBot-Cancel", "1")
             else
@@ -1053,6 +1060,9 @@ Item {
             studySupported = false
             exportPdfSupported = false
             librarySearchSupported = false
+            semanticSupported = false
+            semanticEnabled = false
+            semanticIndexedDocs = 0
             draftsPanel.reset()
             studyPanel.reset()
             exportPdfPanel.reset()
@@ -1104,6 +1114,10 @@ Item {
         studySupported = !info.demo && info.study === true
         exportPdfSupported = info.exportPdf === true
         librarySearchSupported = info.librarySearch === true
+        semanticSupported = !info.demo && librarySearchSupported && info.semantic === true
+        semanticEnabled = semanticSupported && info.semanticEnabled === true
+        semanticIndexedDocs = semanticSupported && Number.isInteger(info.semanticIndexedDocs) && info.semanticIndexedDocs >= 0
+                              ? info.semanticIndexedDocs : 0
         openRouterModel = runningModel(info)
         session = info.session
         bridgeState = "ready"
@@ -1180,6 +1194,9 @@ Item {
         studySupported = false
         exportPdfSupported = false
         librarySearchSupported = false
+        semanticSupported = false
+        semanticEnabled = false
+        semanticIndexedDocs = 0
         contextSupported = false
         placement.disconnect()
         launcherPref.disconnect()
@@ -1263,6 +1280,9 @@ Item {
                 studySupported = false
                 exportPdfSupported = false
                 librarySearchSupported = false
+                semanticSupported = false
+                semanticEnabled = false
+                semanticIndexedDocs = 0
                 contextSupported = false
                 placement.disconnect()
                 launcherPref.disconnect()
@@ -2405,11 +2425,20 @@ Item {
             wide: false
             active: chat.opened && chat.librarySearchSupported && chat.bridgeState === "ready" && !chat.staleDocument && !chat.changed
             session: chat.session
+            semanticSupported: chat.semanticSupported
+            initialSemanticEnabled: chat.semanticEnabled
+            initialSemanticIndexedDocs: chat.semanticIndexedDocs
             makeRequest: () => chat.createRequest()
             checkOwner: () => chat.verifyDocument()
             readScope: () => chat.tapScope()
             onStaleSession: chat.bridgeChanged()
             onInsertExcerpt: function(excerpt, result) { chat.insertSearchExcerpt(excerpt) }
+            onSemanticStateChanged: function(enabled, indexedDocs) {
+                if (chat.semanticSupported) {
+                    chat.semanticEnabled = enabled
+                    chat.semanticIndexedDocs = indexedDocs
+                }
+            }
         }
         SheetLayout { target: librarySearchPanel; bindEm: true; bindWide: true }
 
@@ -3062,7 +3091,9 @@ Item {
                     sourceSheet: "tools"
                     offered: chat.librarySearchSupported
                     text: "Search library"
-                    detail: "Local search across your notebooks — nothing sent to AI"
+                    detail: chat.semanticSupported && chat.semanticEnabled
+                            ? "Hybrid search (local server) · " + chat.semanticIndexedDocs + (chat.semanticIndexedDocs === 1 ? " doc indexed" : " docs indexed")
+                            : "Local search across your notebooks — nothing sent to AI"
                     available: chat.actionsAvailable && !pageContext.selecting
                     onActivated: {
                         chat.leaveSheet()

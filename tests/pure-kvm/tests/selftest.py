@@ -113,6 +113,24 @@ def run_protocol_security_tests() -> None:
     dummy_manifest = GuestManifest("/nonexistent", "/nonexistent", "0", "/nonexistent", "/nonexistent")
     assert_raises(ValueError, lambda: PureKvmSession(dummy_manifest, ram_mb=4096, vcpus=2), "ram_mb > 2048 cap")
     assert_raises(ValueError, lambda: PureKvmSession(dummy_manifest, ram_mb=512, vcpus=8), "vcpus > 4 cap")
+    # Unpaired virtio-blk image rejected
+    assert_raises(
+        ValueError,
+        lambda: PureKvmSession(dummy_manifest, ram_mb=512, vcpus=2, rootfs_image=Path("/dev/null")),
+        "unpaired rootfs_image without seed_image",
+    )
+    # Non-regular file / symlink virtio-blk image rejected
+    import tempfile
+    with tempfile.TemporaryDirectory() as td:
+        real_f = Path(td) / "real.img"
+        real_f.write_bytes(b"")
+        sym_f = Path(td) / "sym.img"
+        sym_f.symlink_to(real_f)
+        assert_raises(
+            ValueError,
+            lambda: PureKvmSession(dummy_manifest, ram_mb=512, vcpus=2, rootfs_image=sym_f, seed_image=real_f),
+            "symlink rootfs_image refused",
+        )
 
 
 def run_live_kvm_selftest(manifest_path: Path) -> None:

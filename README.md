@@ -10,13 +10,13 @@ Ask about a notebook, PDF or EPUB. Type a question or use the whole screen to sk
 
 **History is on by default** on supported tablets, even in demo. InkBot stores chat text, ink, activity times and page references locally, **without encryption**. Turning off saving in **Chats → Settings** deletes **all chats for this document and profile**. Ordinary live questions include available document details (title or path, page and position) and up to five recent exchanges, even with saving off. [How history works][history]
 
-**Before sending in [0.18.0](docs/manual.md#release-notes), tap Sharing.** In eligible live chats, **Saved text, Search library and Saved images default on**. For ordinary questions, the model can request excerpts from other files and images of one saved page, including scans or handwriting, without preview. Turn off **Sharing → Document access → Saved text** to block all three.
+**Before sending in [0.19.0](docs/manual.md#release-notes), tap Sharing.** In eligible live chats, **Saved text, Search library and Saved images default on**. For ordinary questions, the model can request excerpts from other files and images of one saved page, including scans or handwriting, without preview. Turn off **Sharing → Document access → Saved text** to block all three.
 
 **[Web search](docs/manual.md#web-search) is a separate choice.** Under **Sharing → Web: Choose**, tap **Use Exa** or **Keep Web off**. A previous **Off** stays off. Even with a local model, searches can reveal details from chat or notes to Exa. With Web on, OpenRouter requires tool support, which can change routes, prices and availability. Check reply notices before relying on current information. To opt out later, choose **Sharing → Web: On → Turn off**.
 
 ## Quick install from macOS or Linux
 
-Already using a standalone release from 0.6.0 through 0.17.0? [Update from the panel][updates] if eligible.
+Already using a standalone release from 0.6.0 through 0.18.0? [Update from the panel][updates] if eligible.
 For a new install, an upgrade from 0.4.0 or 0.5.0, or an unregistered official build, use the steps below. No Vellum or build tools needed. Setup offers XOVI if missing.
 
 1. **Back up first.** Enabling Developer Mode on a Paper Pro, Move or Pure **factory-resets it and erases local data**.
@@ -43,7 +43,7 @@ For a new install, an upgrade from 0.4.0 or 0.5.0, or an unregistered official b
 
    ```sh
    curl -qfsSL --proto '=https' --proto-redir '=https' \
-     https://github.com/CarlSchader/inkbot/releases/download/v0.18.0/inkbot-setup \
+     https://github.com/CarlSchader/inkbot/releases/download/v0.19.0/inkbot-setup \
      -o inkbot-setup && bash inkbot-setup
    ```
 
@@ -59,7 +59,7 @@ Tap the provider name to check which mode is active, or choose **Connections** o
 For ordinary chat, tap **Send**. If asked about Web, choose first, then tap **Send** again. Keep drafting while the reply streams, tap **Read** for more space or **Stop** to cancel. Tap **Go →** beside a supported source to jump to its page.
 
 - **Tools → [Save reply as PDF](docs/manual.md#save-a-reply-as-a-standalone-pdf)** previews a completed reply purely in memory and saves it as a brand-new standalone PDF document in your library after explicit **Save new PDF** confirmation, never modifying existing notebooks.
-- **Tools → [Search library](docs/manual.md#local-library-search)** runs 100% offline BM25 and quoted `"exact phrase"` search over locally saved documents (zero AI calls) and lets you review excerpts or **Insert excerpt into draft** without auto-sending.
+- **Tools → [Search library](docs/manual.md#local-library-search)** runs 100% offline BM25 and quoted `"exact phrase"` search over locally saved documents (zero AI calls) and lets you review excerpts or **Insert excerpt into draft** without auto-sending. Optional **Semantic** search (off by default) uses only a saved Custom server’s `/embeddings` endpoint with automatic offline BM25 fallback.
 - **Tools → [Saved drafts](docs/manual.md#offline-draft-queue)** saves typed or ink drafts locally (up to 8 per document and profile) when offline or writing ahead, and loads them back into the composer for explicit **Send** (never auto-sends).
 - **Tools → [Study](docs/manual.md#study-mode-quiz-me-and-flashcards)** generates local **Quiz me** Q/A items or **Flashcards** over saved text from the open page, selection or chapter when document tools and **Saved text** are on.
 - **Tools → [Review saved content](docs/manual.md#review-saved-content)** (when available): **Preview** reads locally. **Send once** sends your draft with the reviewed text or crop, without earlier messages, automatic location details, Web or document tools. History settings still apply. Sending can cost extra.
@@ -70,7 +70,7 @@ For ordinary chat, tap **Send**. If asked about Web, choose first, then tap **Se
 With the installer matching your InkBot version:
 
 - `bash inkbot-setup --login` — change provider or account. New ChatGPT sign-ins require a browser.
-- `bash inkbot-setup --resume` — after reboot, restart with your previous choice.
+- `bash inkbot-setup --resume` — after reboot, restart with your previous choice (or opt in to [guarded startup after reboot](docs/setup.md#optional-startup-after-reboot) on the tablet).
 
 [Switch from ChatGPT to OpenRouter](docs/providers.md#switch-from-chatgpt-to-openrouter) without reinstalling, or [pick and check the running model](docs/providers.md#choose-an-openrouter-model).
 

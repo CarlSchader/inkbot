@@ -20,6 +20,21 @@ let
     '';
   };
 
+  pureRmemudBridge = pkgs.stdenv.mkDerivation {
+    pname = "pure-rmemud-bridge";
+    version = "0.1.0";
+    src = ./guest;
+    buildPhase = ''
+      $CC -O2 -Wall -Wextra -Werror -o pure-rmemud-bridge pure_rmemud_bridge.c
+    '';
+    installPhase = ''
+      mkdir -p $out/bin
+      cp pure-rmemud-bridge $out/bin/
+    '';
+  };
+
+  qemuAarch64Static = pkgs.pkgsStatic.qemu-user;
+
   initrd =
     pkgs.runCommand "pure-kvm-initrd.cpio.gz"
       {
@@ -33,13 +48,15 @@ let
       }
       ''
         root=$TMPDIR/initrd
-        mkdir -p "$root"/{bin,sbin,lib,lib64,lib/modules,proc,sys,dev,run,tmp,etc}
+        mkdir -p "$root"/{bin,sbin,lib,lib64,lib/modules,proc,sys,dev,run,tmp,etc,mnt}
         mkdir -p "$root"/opt/rmemu/root/sys/{class/hwmon/hwmon0,class/input,class/power_supply,devices/platform/lpgpr,devices/platform/suspend-event,devices/soc0,firmware/devicetree/base/display-info,nfc/info,nfc/status,power}
 
-        # Copy busybox + pure-mock-guest and ONLY their exact shared libraries
+        # Copy busybox, pure-mock-guest, pure-rmemud-bridge, and static qemu-aarch64
         cp ${pkgs.busybox}/bin/busybox "$root/bin/busybox"
         cp ${pureMockGuest}/bin/pure-mock-guest "$root/bin/pure-mock-guest"
-        chmod 0755 "$root/bin/busybox" "$root/bin/pure-mock-guest"
+        cp ${pureRmemudBridge}/bin/pure-rmemud-bridge "$root/bin/pure-rmemud-bridge"
+        cp ${qemuAarch64Static}/bin/qemu-aarch64 "$root/bin/qemu-aarch64"
+        chmod 0755 "$root/bin/busybox" "$root/bin/pure-mock-guest" "$root/bin/pure-rmemud-bridge" "$root/bin/qemu-aarch64"
 
         copy_libs() {
           bin="$1"
@@ -61,13 +78,15 @@ let
 
         copy_libs "$root/bin/busybox"
         copy_libs "$root/bin/pure-mock-guest"
+        copy_libs "$root/bin/pure-rmemud-bridge"
 
         loader=$(basename "$root"/lib64/ld-linux-*.so*)
         patchelf --set-interpreter "/lib64/$loader" --set-rpath /lib "$root/bin/busybox"
         patchelf --set-interpreter "/lib64/$loader" --set-rpath /lib "$root/bin/pure-mock-guest"
+        patchelf --set-interpreter "/lib64/$loader" --set-rpath /lib "$root/bin/pure-rmemud-bridge"
 
-        # Install busybox applets needed by /init
-        for applet in sh mount umount mkdir cp ln ls cat basename dirname tr seq sleep kill sync poweroff insmod ip ifconfig echo; do
+        # Install busybox applets needed by /init (mock + Tatsu mode)
+        for applet in sh mount umount mkdir cp ln ls cat basename dirname tr seq sleep kill killall sync poweroff insmod ip ifconfig echo chroot chmod rm mv hostname grep head tail dd md5sum cut ps awk sed touch mknod; do
           ln -sf busybox "$root/bin/$applet"
         done
 
@@ -79,6 +98,12 @@ let
           kernel/drivers/virtio/virtio_pci_modern_dev.ko.xz \
           kernel/drivers/virtio/virtio_pci.ko.xz \
           kernel/drivers/char/virtio_console.ko.xz \
+          kernel/drivers/block/virtio_blk.ko.xz \
+          kernel/lib/crc/crc16.ko.xz \
+          kernel/crypto/crc32c-cryptoapi.ko.xz \
+          kernel/fs/mbcache.ko.xz \
+          kernel/fs/jbd2/jbd2.ko.xz \
+          kernel/fs/ext4/ext4.ko.xz \
           kernel/drivers/acpi/tiny-power-button.ko.xz \
           kernel/fs/overlayfs/overlay.ko.xz; do
           src="${modulesDir}/$rel"
@@ -86,13 +111,12 @@ let
           xz -dc "$src" > "$dst"
         done
 
-        # Synthetic Paper Pure (Tatsu) fake hardware tree (metadata only, zero proprietary binaries)
+        # Synthetic Paper Pure (Tatsu) fake hardware tree for mock mode (metadata only)
         S="$root/opt/rmemu/root/sys"
         printf 'reMarkable Tatsu\n' > "$S/devices/soc0/machine"
         printf '00000000000000000000000000000000\n' > "$S/devices/soc0/serial_number"
         printf 'reMarkable Tatsu\0' > "$S/firmware/devicetree/base/model"
         printf 'rm,tatsu\0' > "$S/firmware/devicetree/base/compatible"
-        # Big-endian u32 display-info values: 1404x1872, 226 dpi, 24 bpp
         printf '\x00\x00\x05\x7c' > "$S/firmware/devicetree/base/display-info/display-width"
         printf '\x00\x00\x07\x50' > "$S/firmware/devicetree/base/display-info/display-height"
         printf '\x00\x00\x00\xe2' > "$S/firmware/devicetree/base/display-info/display-dpi"
@@ -143,7 +167,7 @@ let
       kernel_version = kernel.modDirVersion;
       initrd = "${initrd}";
       python3 = "${pkgs.python3}/bin/python3";
-      qemu_user_aarch64 = "${pkgs.qemu-user}/bin/qemu-aarch64";
+      qemu_user_aarch64 = "${qemuAarch64Static}/bin/qemu-aarch64";
     }
   );
 in
@@ -153,4 +177,5 @@ pkgs.runCommand "inkbot-pure-kvm-harness" { } ''
   ln -s ${initrd} $out/share/pure-kvm/initrd.cpio.gz
   ln -s ${kernel}/bzImage $out/share/pure-kvm/bzImage
   ln -s ${pureMockGuest}/bin/pure-mock-guest $out/share/pure-kvm/pure-mock-guest
+  ln -s ${pureRmemudBridge}/bin/pure-rmemud-bridge $out/share/pure-kvm/pure-rmemud-bridge
 ''
