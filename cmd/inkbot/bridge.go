@@ -270,8 +270,13 @@ func (b *bridge) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 		if v := r.Header.Values("X-InkBot-Layout"); len(v) == 1 && v[0] == "1" {
 			health["layout"] = b.layout.current()
 		}
-		if v := r.Header.Values("X-InkBot-Launcher"); len(v) == 1 && v[0] == "1" {
-			health["launcher"] = b.launcher.current()
+		if v := r.Header.Values("X-InkBot-Launcher"); len(v) == 1 {
+			switch v[0] {
+			case "1":
+				health["launcher"] = b.launcher.current().v1()
+			case "2":
+				health["launcher"] = b.launcher.current().v2()
+			}
 		}
 		// Older panels name a different recipient. Don't offer them Web,
 		// even as false: that would still show a misleading enable switch.

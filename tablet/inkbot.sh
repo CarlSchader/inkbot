@@ -188,7 +188,7 @@ esac
 
 # Reject a competing manual lifecycle action while a confirmed in-app
 # update owns this installation. The managed layouts never enroll.
-app_version=0.19.0
+app_version=0.20.0
 marker=$app/.inkbot-install
 if [ "$base" = "$app" ] && exists "$marker"; then
     case "$1" in
@@ -335,12 +335,12 @@ layout_setting() {
         printf '%s\n' "$layout" | cmp -s - "$1"
 }
 
-# Exact launcher visibility preference, fixed field name and one LF.
+# Exact launcher visibility/placement preference, fixed field order and one LF.
 launcher_setting() {
     for value in true false; do
         if printf '{"hideWithToolbar":%s}\n' "$value" | cmp -s - "$1"; then return 0; fi
     done
-    return 1
+    printf '%s\n' '{"hideWithToolbar":true,"placement":"rail"}' | cmp -s - "$1"
 }
 
 # Remove only known, singly linked private files.
