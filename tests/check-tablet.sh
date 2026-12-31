@@ -592,6 +592,8 @@ rm "$as_unit"
 "$helper" autostart enable >/dev/null
 calls enable-autostart
 [ -f "$as_unit" ] && [ "$(stat -c %a "$as_unit")" = 644 ]
+grep -Fxq 'After=local-fs.target xochitl.service home.mount' "$as_unit"
+grep -Fxq "RequiresMountsFor=$home" "$as_unit"
 grep -Fxq 'Type=simple' "$as_unit"
 grep -Fxq 'RuntimeMaxSec=90' "$as_unit"
 [ -L "$as_wants" ]

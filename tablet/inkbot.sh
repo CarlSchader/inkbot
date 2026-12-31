@@ -371,7 +371,8 @@ autostart_unit_body() {
     cat <<'EOF'
 [Unit]
 Description=InkBot opt-in startup after reboot (guarded)
-After=local-fs.target xochitl.service
+After=local-fs.target xochitl.service home.mount
+RequiresMountsFor=/home/root
 Wants=xochitl.service
 
 [Service]
